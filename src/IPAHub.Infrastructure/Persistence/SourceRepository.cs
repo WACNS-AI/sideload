@@ -206,15 +206,25 @@ public sealed class SourceRepository(Db db) : ISourceRepository
             new { sourceId, since = (now - window).UtcDateTime }, cancellationToken: ct));
     }
 
+    /// <summary>Idempotency key prefix of a source's fetch job ("fetch:{id}", the scheduler's and the admin module's key).</summary>
+    public const string FetchJobKeyPrefix = "fetch:";
+
+    /// <summary>
+    /// Sources due for a fetch, publisher-verified first, then longest overdue. Sources whose fetch job is Dead or
+    /// Cancelled are skipped: the scheduler would not revive that job anyway (only an operator retry or an explicit
+    /// request does), so listing them would let a few hundred such sources fill every page and starve the rest.
+    /// </summary>
     public async Task<IReadOnlyList<(long Id, DateTimeOffset DueAt)>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
         var rows = await c.QueryAsync<(long Id, DateTime DueAt)>(new CommandDefinition("""
-            SELECT Id, COALESCE(NextRunAt, CreatedAt) AS DueAt FROM Sources
-            WHERE Status IN ('Active','Degraded','Offline','Validating') AND (NextRunAt IS NULL OR NextRunAt <= @now)
-            ORDER BY (TrustState = 'PublisherVerified') DESC, NextRunAt
+            SELECT s.Id, COALESCE(s.NextRunAt, s.CreatedAt) AS DueAt FROM Sources s
+            WHERE s.Status IN ('Active','Degraded','Offline','Validating') AND (s.NextRunAt IS NULL OR s.NextRunAt <= @now)
+              AND NOT EXISTS (SELECT 1 FROM ScheduledJobs j
+                              WHERE j.IdempotencyKey = CONCAT(@prefix, s.Id) AND j.State IN ('Dead','Cancelled'))
+            ORDER BY (s.TrustState = 'PublisherVerified') DESC, s.NextRunAt, s.Id
             LIMIT @max
-            """, new { now = now.UtcDateTime, max }, cancellationToken: ct));
+            """, new { now = now.UtcDateTime, max, prefix = FetchJobKeyPrefix }, cancellationToken: ct));
         return rows.Select(r => (r.Id, new DateTimeOffset(DateTime.SpecifyKind(r.DueAt, DateTimeKind.Utc)))).ToList();
     }
 

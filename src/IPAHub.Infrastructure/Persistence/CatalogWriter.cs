@@ -1,3 +1,4 @@
+using System.Data;
 using Dapper;
 using IPAHub.Application.Normalization;
 using IPAHub.Application.Ports;
@@ -7,9 +8,25 @@ using MySqlConnector;
 namespace IPAHub.Infrastructure.Persistence;
 
 /// <summary>
-/// Transactional upsert of one source observation (spec §6, §8). Idempotent: applying the same observation twice
-/// changes nothing but LastSeenAt. Listings the source stopped listing get AbsentSince (not deleted); the reader keeps
-/// publishing them for the grace period. Existing moderation decisions (Excluded, TakenDown) are never overwritten.
+/// Upsert of one source observation (spec §6, §8). Idempotent: applying the same observation twice changes nothing but
+/// LastSeenAt. Listings the source stopped listing get AbsentSince (not deleted); the reader keeps publishing them for
+/// the grace period. Existing moderation decisions (Excluded, TakenDown) are never overwritten.
+/// <para>Batched, not one long transaction: listings are sorted by bundle id and applied in batches of about
+/// <see cref="BatchSize"/> listings, each in its own short transaction that first locks the batch's bundle ids
+/// (<c>ApplicationBundleLocks</c>, in index order), so two sources ingested at the same time never create two
+/// applications for one bundle id and never wait on each other in opposite orders. Shared dimension rows (Developers,
+/// Tags) are resolved before the transaction in short statements of their own. A batch that hits a deadlock or a lock
+/// wait timeout is retried. Absent marking runs once, after every batch committed, so an interrupted run never marks
+/// listings absent; every batch that changed something bumps the catalog revision itself, so committed changes are
+/// published even when a later batch fails.</para>
+/// <para>The source's rights, trust and status are read inside each batch transaction (<c>FOR SHARE</c>), not taken from
+/// the record fetched before the download: an admin rights change either commits before the batch reads it or waits
+/// for the batch to commit and then promotes its rows.</para>
+/// <para>Links a source stopped listing while it still lists their version are retired (<c>DownloadLinks.RetiredAt</c>)
+/// and never published again until the source lists them again.</para>
+/// <para>Display metadata (name, subtitle, description, icon, developer, category, screenshots) follows
+/// <see cref="DisplayPrecedence"/>: it comes from a publishable source whenever one lists the application, and
+/// <c>Applications.DisplaySourceId</c> records which source supplied it.</para>
 /// <para>Moderation sticks (spec §10, §11): a provenance row that is inserted or seen again gets the eligibility the
 /// recorded moderation actions covering it imply (<see cref="ModerationReplay"/>), so a new version of a taken-down
 /// application, variant or source is TakenDown, not Eligible.</para>
@@ -19,99 +36,221 @@ namespace IPAHub.Infrastructure.Persistence;
 /// </summary>
 public sealed class CatalogWriter(Db db) : ICatalogWriter
 {
-    public Task<ObservationResult> ApplyObservationAsync(SourceRecord source, IReadOnlyList<NormalizedListing> listings,
-        DateTimeOffset observedAt, CancellationToken ct) =>
-        db.InTransactionAsync((c, tx) => Apply(c, tx, source, listings, observedAt.UtcDateTime, ct), ct);
+    /// <summary>Listings per batch transaction. One bundle id's listings are never split across batches.</summary>
+    public const int BatchSize = 200;
 
-    private static async Task<ObservationResult> Apply(MySqlConnection c, MySqlTransaction tx, SourceRecord source,
-        IReadOnlyList<NormalizedListing> listings, DateTime now, CancellationToken ct)
+    /// <summary>Attempts per transaction when MySQL reports a deadlock (1213) or a lock wait timeout (1205).</summary>
+    public const int MaxAttempts = 4;
+
+    public async Task<ObservationResult> ApplyObservationAsync(SourceRecord source, IReadOnlyList<NormalizedListing> listings,
+        DateTimeOffset observedAt, CancellationToken ct)
     {
-        int newApps = 0, newVariants = 0, newVersions = 0, newLinks = 0, moderated = 0;
-        var permitted = source.RightsState == RightsState.Permitted;
-        var authoritative = source.TrustState == TrustState.PublisherVerified;
-        var defaultEligibility = permitted ? Eligibility.Eligible : Eligibility.PendingReview;
-
-        // Loaded once per observation, not per row: the merge graph and the moderation actions that can cover rows of
-        // the applications this observation can land in (found by bundle id, merged ones included).
-        var merges = await ApplicationMerges.LoadAsync(c, tx, ct);
-        var moderation = await ModerationScope.LoadAsync(c, tx, source.Id,
-            listings.Select(l => l.CanonicalBundleId).Distinct(StringComparer.Ordinal).ToList(), ct);
-
-        foreach (var l in listings)
+        var now = observedAt.UtcDateTime;
+        var totals = new Counters();
+        await using var c = await db.OpenAsync(ct);
+        foreach (var batch in Batches(listings, BatchSize))
         {
             ct.ThrowIfCancellationRequested();
-            long? developerId = null;
-            if (l.Developer is not null && l.DeveloperKey is { Length: > 0 })
+            var bundles = batch.Select(l => l.CanonicalBundleId).Distinct(StringComparer.Ordinal).ToList();
+            // Outside the batch transaction, each in its own short statement: no lock on a shared row is held for long.
+            await EnsureBundleLockRowsAsync(c, bundles, ct);
+            var developers = await DevelopersAsync(c, batch, now, ct);
+            var tags = await TagsAsync(c, batch, ct);
+            totals.Add(await InTransactionAsync(c, tx => ApplyBatchAsync(c, tx, source.Id, batch, bundles, developers, tags, now, ct), ct));
+        }
+
+        // Listings this source no longer lists: absent observation, not deletion (spec §8). Only after every batch
+        // committed, so a run interrupted half-way never marks the listings of its unapplied batches absent.
+        var markedAbsent = await InTransactionAsync(c, async tx =>
+        {
+            var marked = await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE VersionSources SET AbsentSince = @now
+                WHERE SourceId = @sid AND LastSeenAt < @now AND AbsentSince IS NULL
+                """, new { sid = source.Id, now }, tx, cancellationToken: ct));
+            if (marked > 0) await BumpRevisionAsync(c, tx, now, ct);
+            return marked;
+        }, ct);
+
+        return new ObservationResult(listings.Count, totals.NewApps, totals.NewVariants, totals.NewVersions, totals.NewLinks, markedAbsent,
+            totals.Changed || markedAbsent > 0);
+    }
+
+    /// <summary>
+    /// The batches an observation is applied in: listings sorted by bundle id (case-insensitively first, like the
+    /// database collation, then ordinally) and variant key, cut into batches of about <paramref name="size"/> listings
+    /// without splitting a bundle id (case variants included) across batches.
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyList<NormalizedListing>> Batches(IReadOnlyList<NormalizedListing> listings, int size)
+    {
+        size = Math.Max(1, size);
+        var batches = new List<IReadOnlyList<NormalizedListing>>();
+        var current = new List<NormalizedListing>();
+        var groups = listings
+            .OrderBy(l => l.CanonicalBundleId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(l => l.CanonicalBundleId, StringComparer.Ordinal)
+            .ThenBy(l => l.VariantKey, StringComparer.Ordinal)
+            .GroupBy(l => l.CanonicalBundleId, StringComparer.OrdinalIgnoreCase);
+        foreach (var group in groups)
+        {
+            var items = group.ToList();
+            if (current.Count > 0 && current.Count + items.Count > size)
             {
-                developerId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Developers (Name, NameKey, CreatedAt) VALUES (@Name, @Key, @now)
-                    ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
-                    SELECT LAST_INSERT_ID();
-                    """, new { Name = l.Developer, Key = l.DeveloperKey, now }, tx, cancellationToken: ct));
+                batches.Add(current);
+                current = [];
             }
 
-            // Application: by bundle ID, merged applications included (a merge moves nothing, so re-creating the
-            // merged one would duplicate its variants). When admins split one bundle ID into several applications, the
-            // one that already owns this variant key wins; then one that is not merged away; then the oldest.
-            var found = await c.QueryFirstOrDefaultAsync<FoundApp>(new CommandDefinition("""
-                SELECT a.Id AS AppId, v.Id AS VariantId FROM Applications a
-                LEFT JOIN Variants v ON v.ApplicationId = a.Id AND v.VariantKey = @VariantKey
-                WHERE a.CanonicalBundleId = @Bundle
-                ORDER BY (v.Id IS NOT NULL) DESC, (a.MergedIntoId IS NULL) DESC, a.Id
-                LIMIT 1
-                """, new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct));
+            current.AddRange(items);
+        }
 
-            long? appId = found?.AppId;
-            // The application this listing is published under: the end of the merge chain (itself when not merged).
-            long listedAppId;
-            if (appId is null)
+        if (current.Count > 0) batches.Add(current);
+        return batches;
+    }
+
+    /// <summary>The display input of one bundle id's listings in this observation: per field, the first value in batch
+    /// order (variant key order), so several variants of one application do not overwrite each other in turn.</summary>
+    public static DisplayInput CombinedDisplay(IReadOnlyList<NormalizedListing> listings, IReadOnlyDictionary<string, long> developers)
+    {
+        var first = listings[0];
+        long? developerId = null;
+        foreach (var l in listings)
+            if (l.Developer is not null && l.DeveloperKey is { Length: > 0 } key && developers.TryGetValue(key, out var id))
             {
-                appId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, CreatedAt, UpdatedAt)
-                    VALUES (@Bundle, @DeveloperId, @Name, @Subtitle, @Description, @IconUrl, @Category, @now, @now);
+                developerId = id;
+                break;
+            }
+
+        return new DisplayInput(
+            first.Name,
+            listings.Select(l => l.Subtitle).FirstOrDefault(s => s is not null),
+            listings.Select(l => l.Description).FirstOrDefault(s => s is not null),
+            listings.Select(l => l.IconUrl).FirstOrDefault(s => s is not null),
+            developerId,
+            listings.Select(l => l.Category).FirstOrDefault(cat => cat != AppCategory.Unknown),
+            listings.Select(l => l.Screenshots).FirstOrDefault(s => s.Count > 0) ?? []);
+    }
+
+    private static async Task<Counters> ApplyBatchAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, IReadOnlyList<NormalizedListing> batch,
+        IReadOnlyList<string> bundles, IReadOnlyDictionary<string, long> developers, IReadOnlyDictionary<string, int> tagIds, DateTime now,
+        CancellationToken ct)
+    {
+        var n = new Counters();
+
+        // Serialize per bundle id across concurrent observations: locks taken in index order in one statement, before
+        // any other row lock of this transaction, so two batches never wait on each other in opposite orders.
+        await c.QueryAsync<string>(new CommandDefinition(
+            "SELECT CanonicalBundleId FROM ApplicationBundleLocks WHERE CanonicalBundleId IN @bundles ORDER BY CanonicalBundleId FOR UPDATE",
+            new { bundles }, tx, cancellationToken: ct));
+
+        // The source as it is now, not as it was before the fetch. FOR SHARE: a concurrent admin update of the source
+        // waits for this batch, then sees (and promotes) its rows.
+        var src = await c.QuerySingleOrDefaultAsync<SourceStateRow>(new CommandDefinition(
+                      "SELECT Status, TrustState, RightsState FROM Sources WHERE Id = @sourceId FOR SHARE", new { sourceId }, tx, cancellationToken: ct))
+                  ?? throw new InvalidOperationException($"Source {sourceId} no longer exists.");
+        var permitted = EnumText.Parse<RightsState>(src.RightsState) == RightsState.Permitted;
+        var authoritative = EnumText.Parse<TrustState>(src.TrustState) == TrustState.PublisherVerified;
+        var publishable = src.IsPublishable;
+        var defaultEligibility = permitted ? Eligibility.Eligible : Eligibility.PendingReview;
+
+        // Loaded once per batch, not per row: the merge graph and the moderation actions that can cover rows of the
+        // applications this batch can land in (found by bundle id, merged ones included).
+        var merges = await ApplicationMerges.LoadAsync(c, tx, ct);
+        var moderation = await ModerationScope.LoadAsync(c, tx, sourceId, bundles, ct);
+
+        var displayMode = new Dictionary<long, DisplayMode>();
+        var seenVersions = new HashSet<long>();
+        var mergeTargets = new SortedDictionary<long, (DateTime? Latest, bool AnyNew)>();
+
+        // Display metadata first, once per application: a bundle id's listings are combined per application they land
+        // on (after an admin split one bundle id has several applications, each keeping its own metadata).
+        foreach (var group in batch.GroupBy(l => l.CanonicalBundleId, StringComparer.OrdinalIgnoreCase))
+        {
+            var resolved = new List<(NormalizedListing Listing, FoundApp? Found)>();
+            foreach (var l in group) resolved.Add((l, await FindAppAsync(c, tx, l, ct)));
+
+            if (resolved.Any(r => r.Found is null))
+            {
+                // A bundle id new to the catalog (the lookup is by bundle id, so no listing of it found anything): every
+                // listing of it lands on the application created here.
+                var display = CombinedDisplay(group.ToList(), developers);
+                var appId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                    INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, DisplaySourceId, CreatedAt, UpdatedAt)
+                    VALUES (@Bundle, @DeveloperId, @Name, @Subtitle, @Description, @IconUrl, @Category, @sourceId, @now, @now);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
-                    Bundle = l.CanonicalBundleId,
-                    DeveloperId = developerId,
-                    l.Name,
-                    l.Subtitle,
-                    l.Description,
-                    l.IconUrl,
-                    Category = l.Category.ToString(),
+                    Bundle = resolved[0].Listing.CanonicalBundleId,
+                    display.DeveloperId,
+                    display.Name,
+                    display.Subtitle,
+                    display.Description,
+                    display.IconUrl,
+                    Category = display.Category.ToString(),
+                    sourceId,
                     now,
                 }, tx, cancellationToken: ct));
-                newApps++;
-                listedAppId = appId.Value;
-            }
-            else
-            {
-                listedAppId = ApplicationMerges.Resolve(appId.Value, merges) ?? appId.Value;
-                // Display precedence (spec §8): a publisher-verified source overwrites; others only fill gaps.
-                await c.ExecuteAsync(new CommandDefinition("""
-                    UPDATE Applications SET
-                      DeveloperId = CASE WHEN @auth OR DeveloperId IS NULL THEN COALESCE(@DeveloperId, DeveloperId) ELSE DeveloperId END,
-                      Name = CASE WHEN @auth THEN @Name ELSE Name END,
-                      Subtitle = CASE WHEN @auth OR Subtitle IS NULL THEN COALESCE(@Subtitle, Subtitle) ELSE Subtitle END,
-                      Description = CASE WHEN @auth OR Description IS NULL THEN COALESCE(@Description, Description) ELSE Description END,
-                      IconUrl = CASE WHEN @auth OR IconUrl IS NULL THEN COALESCE(@IconUrl, IconUrl) ELSE IconUrl END,
-                      Category = CASE WHEN CategoryLocked = 0 AND (Category = 'Unknown' OR @auth) AND @Category <> 'Unknown' THEN @Category ELSE Category END
-                    WHERE Id = @appId
-                    """, new
-                {
-                    auth = authoritative,
-                    DeveloperId = developerId,
-                    l.Name,
-                    l.Subtitle,
-                    l.Description,
-                    l.IconUrl,
-                    Category = l.Category.ToString(),
-                    appId,
-                }, tx, cancellationToken: ct));
+                n.NewApps++;
+                displayMode[appId] = DisplayMode.Replace;
+                if (display.Screenshots.Count > 0) await ReplaceScreenshotsAsync(c, tx, appId, sourceId, display.Screenshots, ct);
+                continue;
             }
 
+            foreach (var app in resolved.GroupBy(r => r.Found!.AppId))
+            {
+                var found = app.First().Found!;
+                var appId = found.AppId;
+                var display = CombinedDisplay(app.Select(r => r.Listing).ToList(), developers);
+                // Only needed when neither this source nor the recorded provider is publishable (a legacy NULL provider
+                // included): a publishable source that lists the application but has not taken over yet must win.
+                var publishableListing = !publishable && !found.ProviderPublishable && await PublishableListingExistsAsync(c, tx, appId, ct);
+                var decision = DisplayPrecedence.Decide(found.Current, found.ProviderPublishable, found.ProviderAuthoritative,
+                    display, sourceId, publishable, authoritative, publishableListing);
+                displayMode[appId] = decision.Mode;
+                if (decision.Display != found.Current)
+                {
+                    var d = decision.Display;
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE Applications SET Name = @Name, Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl,
+                          DeveloperId = @DeveloperId, Category = @Category, DisplaySourceId = @DisplaySourceId
+                        WHERE Id = @appId
+                        """, new
+                    {
+                        d.Name,
+                        d.Subtitle,
+                        d.Description,
+                        d.IconUrl,
+                        d.DeveloperId,
+                        Category = d.Category.ToString(),
+                        d.DisplaySourceId,
+                        appId,
+                    }, tx, cancellationToken: ct));
+                    n.DisplayChanges++;
+                }
+
+                var stored = (await c.QueryAsync<ScreenshotRow>(new CommandDefinition(
+                    "SELECT Url, SourceId FROM Screenshots WHERE ApplicationId = @appId ORDER BY SortOrder, Id",
+                    new { appId }, tx, cancellationToken: ct))).Select(r => (r.Url, r.SourceId)).ToList();
+                if (DisplayPrecedence.Screenshots(decision, stored, display.Screenshots, sourceId) is { } shots)
+                {
+                    await ReplaceScreenshotsAsync(c, tx, appId, sourceId, shots, ct);
+                    n.DisplayChanges++;
+                }
+            }
+        }
+
+        foreach (var l in batch)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // Looked up again: an earlier listing of this batch may have created the application or the variant.
+            var found = await c.QueryFirstOrDefaultAsync<FoundVariant>(new CommandDefinition(
+                              FindSql("a.Id AS AppId, v.Id AS VariantId", ""), new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct))
+                          ?? throw new InvalidOperationException("The application of a listing was neither found nor created.");
+            var appId = found.AppId;
+            // The application this listing is published under: the end of the merge chain (itself when not merged).
+            var listedAppId = ApplicationMerges.Resolve(appId, merges) ?? appId;
+
             // The lookup above already returned the variant when this application owns the key.
-            var variantId = found?.VariantId;
+            var variantId = found.VariantId;
             if (variantId is null)
             {
                 variantId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
@@ -127,7 +266,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     Prov = (authoritative ? ProvenanceState.PublisherClaimed : ProvenanceState.Unverified).ToString(),
                     now,
                 }, tx, cancellationToken: ct));
-                newVariants++;
+                n.NewVariants++;
             }
             else if (l.Modification != ModificationType.Unknown)
             {
@@ -160,7 +299,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                         v.MetadataHash,
                         now,
                     }, tx, cancellationToken: ct));
-                    newVersions++;
+                    n.NewVersions++;
                     anyNew = true;
                 }
                 else
@@ -173,24 +312,26 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                         """, new { now, ReleaseDate = v.ReleaseDate?.UtcDateTime, v.MinOS, v.Changelog, versionId }, tx, cancellationToken: ct));
                 }
 
+                seenVersions.Add(versionId.Value);
                 if (v.ReleaseDate is { } rd && (latestRelease is null || rd.UtcDateTime > latestRelease)) latestRelease = rd.UtcDateTime;
 
                 // Moderation first: a recorded takedown/exclusion covering this row wins over the default and over
-                // the PendingReview/Absent promotion; TakenDown is never downgraded to Excluded.
+                // the PendingReview/Absent promotion; TakenDown is never downgraded to Excluded. The state before is
+                // read only to tell whether this observation changes what is published; the upsert below decides
+                // atomically against the row as it is then.
                 var ext = l.ExternalEntryId ?? string.Empty;
-                var imposed = moderation.Imposed(appId.Value, variantId.Value, versionId.Value);
-                if (imposed is not null)
-                {
-                    var before = await c.ExecuteScalarAsync<string?>(new CommandDefinition(
-                        "SELECT Eligibility FROM VersionSources WHERE VersionId = @versionId AND SourceId = @SourceId AND ExternalEntryId = @ext",
-                        new { versionId, SourceId = source.Id, ext }, tx, cancellationToken: ct));
-                    var after = before is null ? imposed.Value : ModerationReplay.Merge(EnumText.Parse<Eligibility>(before), imposed.Value);
-                    if (before is not null && after.ToString() != before) moderated++;
-                }
+                var imposed = moderation.Imposed(appId, variantId.Value, versionId.Value);
+                var before = await c.QueryFirstOrDefaultAsync<ProvenanceRow>(new CommandDefinition(
+                    "SELECT Eligibility, AbsentSince FROM VersionSources WHERE VersionId = @versionId AND SourceId = @sourceId AND ExternalEntryId = @ext",
+                    new { versionId, sourceId, ext }, tx, cancellationToken: ct));
+                if (before is not null
+                    && (ObservationEligibility.After(EnumText.Parse<Eligibility>(before.Eligibility), imposed, permitted).ToString() != before.Eligibility
+                        || before.AbsentSince is not null))
+                    n.EligibilityChanges++;
 
                 await c.ExecuteAsync(new CommandDefinition("""
                     INSERT INTO VersionSources (VersionId, SourceId, ExternalEntryId, FirstSeenAt, LastSeenAt, AbsentSince, Eligibility, RawMetadata)
-                    VALUES (@versionId, @SourceId, @Ext, @now, @now, NULL, @Elig, @Raw)
+                    VALUES (@versionId, @sourceId, @Ext, @now, @now, NULL, @Elig, @Raw)
                     ON DUPLICATE KEY UPDATE LastSeenAt = @now, AbsentSince = NULL, RawMetadata = @Raw,
                       Eligibility = CASE
                         WHEN @imposed = 'TakenDown' THEN 'TakenDown'
@@ -201,7 +342,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     """, new
                 {
                     versionId,
-                    SourceId = source.Id,
+                    sourceId,
                     Ext = ext,
                     now,
                     Elig = (imposed ?? defaultEligibility).ToString(),
@@ -210,99 +351,467 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     imposed = imposed?.ToString(),
                 }, tx, cancellationToken: ct));
 
-                var linkExisted = await c.ExecuteScalarAsync<long?>(new CommandDefinition(
-                    "SELECT Id FROM DownloadLinks WHERE VersionId = @versionId AND SourceId = @SourceId AND UrlHash = @UrlHash",
-                    new { versionId, SourceId = source.Id, UrlHash = v.DownloadUrlHash }, tx, cancellationToken: ct));
-                if (linkExisted is null)
+                var link = await c.QueryFirstOrDefaultAsync<LinkRow>(new CommandDefinition(
+                    "SELECT Id, RetiredAt FROM DownloadLinks WHERE VersionId = @versionId AND SourceId = @sourceId AND UrlHash = @UrlHash",
+                    new { versionId, sourceId, UrlHash = v.DownloadUrlHash }, tx, cancellationToken: ct));
+                if (link is null)
                 {
                     await c.ExecuteAsync(new CommandDefinition("""
                         INSERT INTO DownloadLinks (VersionId, SourceId, Url, UrlHash, SizeBytes, Sha256Claimed, State, RightsState, NextCheckAt, FirstSeenAt, LastSeenAt)
-                        VALUES (@versionId, @SourceId, @Url, @UrlHash, @SizeBytes, @Sha, 'Unknown', 'Unknown', @now, @now, @now)
+                        VALUES (@versionId, @sourceId, @Url, @UrlHash, @SizeBytes, @Sha, 'Unknown', 'Unknown', @now, @now, @now)
                         """, new
                     {
                         versionId,
-                        SourceId = source.Id,
+                        sourceId,
                         Url = v.DownloadUrl,
                         UrlHash = v.DownloadUrlHash,
                         v.SizeBytes,
                         Sha = v.Sha256Claimed,
                         now,
                     }, tx, cancellationToken: ct));
-                    newLinks++;
+                    n.NewLinks++;
                     anyNew = true;
                 }
                 else
                 {
+                    // Listed again: a link retired by an earlier observation is published again.
                     await c.ExecuteAsync(new CommandDefinition("""
-                        UPDATE DownloadLinks SET LastSeenAt = @now, SizeBytes = COALESCE(@SizeBytes, SizeBytes),
+                        UPDATE DownloadLinks SET LastSeenAt = @now, RetiredAt = NULL, SizeBytes = COALESCE(@SizeBytes, SizeBytes),
                           Sha256Claimed = COALESCE(@Sha, Sha256Claimed)
-                        WHERE Id = @linkExisted
-                        """, new { now, v.SizeBytes, Sha = v.Sha256Claimed, linkExisted }, tx, cancellationToken: ct));
+                        WHERE Id = @Id
+                        """, new { now, v.SizeBytes, Sha = v.Sha256Claimed, link.Id }, tx, cancellationToken: ct));
+                    if (link.RetiredAt is not null) n.LinksRestored++;
                 }
             }
 
             if (anyNew || latestRelease is not null)
             {
-                // Freshness also moves the merge target, which is the application these listings are published under.
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Applications SET
                       LatestReleaseDate = CASE WHEN @latest IS NOT NULL AND (LatestReleaseDate IS NULL OR @latest > LatestReleaseDate) THEN @latest ELSE LatestReleaseDate END,
                       UpdatedAt = CASE WHEN @anyNew THEN @now ELSE UpdatedAt END
-                    WHERE Id IN (@appId, @listedAppId)
-                    """, new { latest = latestRelease, anyNew, now, appId, listedAppId }, tx, cancellationToken: ct));
-            }
+                    WHERE Id = @appId AND (@anyNew OR (@latest IS NOT NULL AND (LatestReleaseDate IS NULL OR @latest > LatestReleaseDate)))
+                    """, new { latest = latestRelease, anyNew, now, appId }, tx, cancellationToken: ct));
 
-            if (l.Screenshots.Count > 0)
-            {
-                var has = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-                    "SELECT COUNT(*) FROM Screenshots WHERE ApplicationId = @appId", new { appId }, tx, cancellationToken: ct));
-                if (has == 0)
+                // Freshness also moves the merge target, which is the application these listings are published under.
+                // Applied at the end of the batch in id order: the target belongs to another bundle id.
+                if (listedAppId != appId)
                 {
-                    var order = 0;
-                    foreach (var shot in l.Screenshots)
-                        await c.ExecuteAsync(new CommandDefinition(
-                            "INSERT INTO Screenshots (ApplicationId, Url, SortOrder, SourceId) VALUES (@appId, @shot, @order, @sid)",
-                            new { appId, shot, order = order++, sid = source.Id }, tx, cancellationToken: ct));
+                    var (prevLatest, prevNew) = mergeTargets.TryGetValue(listedAppId, out var t) ? t : ((DateTime?)null, false);
+                    mergeTargets[listedAppId] = (Max(prevLatest, latestRelease), prevNew || anyNew);
                 }
             }
 
-            foreach (var tag in l.Tags)
+            if (displayMode[appId] != DisplayMode.None)
             {
-                var slug = TextNormalizer.NameKey(tag);
-                if (slug.Length == 0) continue;
-                if (slug.Length > 64) slug = slug[..64];
-                var tagId = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
-                    INSERT INTO Tags (Slug, Name) VALUES (@slug, @tag) ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
-                    SELECT LAST_INSERT_ID();
-                    """, new { slug, tag }, tx, cancellationToken: ct));
-                await c.ExecuteAsync(new CommandDefinition(
-                    "INSERT IGNORE INTO ApplicationTags (ApplicationId, TagId) VALUES (@appId, @tagId)",
-                    new { appId, tagId }, tx, cancellationToken: ct));
+                foreach (var tag in l.Tags)
+                {
+                    var slug = TagSlug(tag);
+                    if (slug is null || !tagIds.TryGetValue(slug, out var tagId)) continue;
+                    await c.ExecuteAsync(new CommandDefinition(
+                        "INSERT IGNORE INTO ApplicationTags (ApplicationId, TagId) VALUES (@appId, @tagId)",
+                        new { appId, tagId }, tx, cancellationToken: ct));
+                }
             }
         }
 
-        // Listings this source no longer lists: absent observation, not deletion (spec §8).
-        var markedAbsent = await c.ExecuteAsync(new CommandDefinition("""
-            UPDATE VersionSources SET AbsentSince = @now
-            WHERE SourceId = @sid AND LastSeenAt < @now AND AbsentSince IS NULL
-            """, new { sid = source.Id, now }, tx, cancellationToken: ct));
+        // Links this source no longer lists for a version it still lists: retired, never published again until the
+        // source lists them again. Links of versions the source stopped listing altogether keep the grace period of
+        // their VersionSources row (absent marking), so they are not touched here.
+        foreach (var chunk in seenVersions.Order().Chunk(500))
+            n.LinksRetired += await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE DownloadLinks SET RetiredAt = @now
+                WHERE SourceId = @sourceId AND VersionId IN @chunk AND LastSeenAt < @now AND RetiredAt IS NULL
+                """, new { sourceId, chunk, now }, tx, cancellationToken: ct));
 
-        // A moderation decision applied to a row seen again changes what is published, so it dirties the catalog too.
-        var changed = newApps + newVariants + newVersions + newLinks + markedAbsent + moderated > 0;
-        if (changed)
-        {
+        foreach (var (targetId, (latest, anyNew)) in mergeTargets)
             await c.ExecuteAsync(new CommandDefinition("""
-                UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1
-                """, new { now }, tx, cancellationToken: ct));
-        }
+                UPDATE Applications SET
+                  LatestReleaseDate = CASE WHEN @latest IS NOT NULL AND (LatestReleaseDate IS NULL OR @latest > LatestReleaseDate) THEN @latest ELSE LatestReleaseDate END,
+                  UpdatedAt = CASE WHEN @anyNew THEN @now ELSE UpdatedAt END
+                WHERE Id = @targetId AND (@anyNew OR (@latest IS NOT NULL AND (LatestReleaseDate IS NULL OR @latest > LatestReleaseDate)))
+                """, new { latest, anyNew, now, targetId }, tx, cancellationToken: ct));
 
-        return new ObservationResult(listings.Count, newApps, newVariants, newVersions, newLinks, markedAbsent, changed);
+        // Last statement before the commit, so the hot CatalogState row is locked only for an instant.
+        if (n.Changed) await BumpRevisionAsync(c, tx, now, ct);
+        return n;
+    }
+
+    private static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
+
+    /// <summary>The application lookup by bundle id, merged applications included (a merge moves nothing, so
+    /// re-creating the merged one would duplicate its variants). When admins split one bundle id into several
+    /// applications, the one that already owns this variant key wins; then one that is not merged away; then the
+    /// oldest.</summary>
+    private static string FindSql(string columns, string joins) => $"""
+        SELECT {columns}
+        FROM Applications a
+        LEFT JOIN Variants v ON v.ApplicationId = a.Id AND v.VariantKey = @VariantKey
+        {joins}
+        WHERE a.CanonicalBundleId = @Bundle
+        ORDER BY (v.Id IS NOT NULL) DESC, (a.MergedIntoId IS NULL) DESC, a.Id
+        LIMIT 1
+        """;
+
+    private static readonly string FindAppSql = FindSql("""
+        a.Id AS AppId, v.Id AS VariantId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked,
+        a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
+        """, "LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId");
+
+    private static Task<FoundApp?> FindAppAsync(MySqlConnection c, MySqlTransaction tx, NormalizedListing l, CancellationToken ct) =>
+        c.QueryFirstOrDefaultAsync<FoundApp>(new CommandDefinition(FindAppSql, new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx,
+            cancellationToken: ct));
+
+    private static readonly string[] PublishingStatuses = Enum.GetValues<SourceStatus>()
+        .Where(st => PublicationPolicy.SourceIsPublishable(st, TrustState.Unreviewed, RightsState.Permitted)).Select(st => st.ToString()).ToArray();
+
+    private static readonly string[] PublishingTrusts = Enum.GetValues<TrustState>()
+        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted)).Select(t => t.ToString()).ToArray();
+
+    /// <summary>A publishable source currently lists a version of the application (not absent).</summary>
+    private static async Task<bool> PublishableListingExistsAsync(MySqlConnection c, MySqlTransaction tx, long appId, CancellationToken ct) =>
+        await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT EXISTS (
+              SELECT 1 FROM Variants v
+              JOIN Versions ver ON ver.VariantId = v.Id
+              JOIN VersionSources vs ON vs.VersionId = ver.Id
+              JOIN Sources s ON s.Id = vs.SourceId
+              WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
+                AND s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted)
+            """, new { appId, statuses = PublishingStatuses, trusts = PublishingTrusts, permitted = nameof(RightsState.Permitted) }, tx,
+            cancellationToken: ct)) == 1;
+
+    private static string? TagSlug(string tag)
+    {
+        var slug = TextNormalizer.NameKey(tag);
+        if (slug.Length == 0) return null;
+        return slug.Length > 64 ? slug[..64] : slug;
+    }
+
+    private static async Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
+        await c.ExecuteAsync(new CommandDefinition("""
+            UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1
+            """, new { now }, tx, cancellationToken: ct));
+
+    private static async Task ReplaceScreenshotsAsync(MySqlConnection c, MySqlTransaction tx, long appId, long sourceId, IReadOnlyList<string> shots,
+        CancellationToken ct)
+    {
+        await c.ExecuteAsync(new CommandDefinition("DELETE FROM Screenshots WHERE ApplicationId = @appId", new { appId }, tx, cancellationToken: ct));
+        var order = 0;
+        foreach (var shot in shots)
+            await c.ExecuteAsync(new CommandDefinition(
+                "INSERT INTO Screenshots (ApplicationId, Url, SortOrder, SourceId) VALUES (@appId, @shot, @order, @sourceId)",
+                new { appId, shot, order = order++, sourceId }, tx, cancellationToken: ct));
+    }
+
+    /// <summary>Makes sure every bundle id of the batch has its lock row. Autocommit, one short statement per new
+    /// bundle id; existing rows are found with a plain (non-locking) read first.</summary>
+    private static async Task EnsureBundleLockRowsAsync(MySqlConnection c, IReadOnlyList<string> bundles, CancellationToken ct)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in bundles.Chunk(500))
+            existing.UnionWith(await c.QueryAsync<string>(new CommandDefinition(
+                "SELECT CanonicalBundleId FROM ApplicationBundleLocks WHERE CanonicalBundleId IN @chunk", new { chunk }, cancellationToken: ct)));
+        foreach (var bundle in bundles.Where(b => !existing.Contains(b)))
+            await c.ExecuteAsync(new CommandDefinition(
+                "INSERT IGNORE INTO ApplicationBundleLocks (CanonicalBundleId) VALUES (@bundle)", new { bundle }, cancellationToken: ct));
+    }
+
+    /// <summary>Developer ids by developer key, creating missing developers. Autocommit statements in key order, so no
+    /// lock on a shared developer row is held for the length of a batch.</summary>
+    private static async Task<IReadOnlyDictionary<string, long>> DevelopersAsync(MySqlConnection c, IReadOnlyList<NormalizedListing> batch, DateTime now,
+        CancellationToken ct)
+    {
+        var wanted = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var l in batch)
+            if (l.Developer is not null && l.DeveloperKey is { Length: > 0 } key)
+                wanted.TryAdd(key, l.Developer);
+        var ids = new Dictionary<string, long>(StringComparer.Ordinal);
+        if (wanted.Count == 0) return ids;
+
+        var found = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in wanted.Keys.Chunk(500))
+            foreach (var (id, key) in await c.QueryAsync<(long, string)>(new CommandDefinition(
+                         "SELECT Id, NameKey FROM Developers WHERE NameKey IN @chunk", new { chunk }, cancellationToken: ct)))
+                found.TryAdd(key, id);
+
+        foreach (var (key, name) in wanted)
+            ids[key] = found.TryGetValue(key, out var id)
+                ? id
+                : await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                    INSERT INTO Developers (Name, NameKey, CreatedAt) VALUES (@name, @key, @now)
+                    ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
+                    SELECT LAST_INSERT_ID();
+                    """, new { name, key, now }, cancellationToken: ct));
+        return ids;
+    }
+
+    /// <summary>Tag ids by slug, creating missing tags. Autocommit statements in slug order.</summary>
+    private static async Task<IReadOnlyDictionary<string, int>> TagsAsync(MySqlConnection c, IReadOnlyList<NormalizedListing> batch, CancellationToken ct)
+    {
+        var wanted = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var l in batch)
+            foreach (var tag in l.Tags)
+                if (TagSlug(tag) is { } slug)
+                    wanted.TryAdd(slug, tag);
+        var ids = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (wanted.Count == 0) return ids;
+
+        var found = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chunk in wanted.Keys.Chunk(500))
+            foreach (var (id, slug) in await c.QueryAsync<(int, string)>(new CommandDefinition(
+                         "SELECT Id, Slug FROM Tags WHERE Slug IN @chunk", new { chunk }, cancellationToken: ct)))
+                found.TryAdd(slug, id);
+
+        foreach (var (slug, tag) in wanted)
+            ids[slug] = found.TryGetValue(slug, out var id)
+                ? id
+                : await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+                    INSERT INTO Tags (Slug, Name) VALUES (@slug, @tag) ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
+                    SELECT LAST_INSERT_ID();
+                    """, new { slug, tag }, cancellationToken: ct));
+        return ids;
+    }
+
+    /// <summary>Runs <paramref name="work"/> in a READ COMMITTED transaction on <paramref name="c"/>, retrying the whole
+    /// transaction when MySQL reports a deadlock or a lock wait timeout (the work must be idempotent per attempt).</summary>
+    private static async Task<T> InTransactionAsync<T>(MySqlConnection c, Func<MySqlTransaction, Task<T>> work, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            await using var tx = await c.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            try
+            {
+                var result = await work(tx);
+                await tx.CommitAsync(ct);
+                return result;
+            }
+            catch (MySqlException ex) when (IsLockConflict(ex) && attempt < MaxAttempts)
+            {
+                await RollbackAsync(tx);
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt * attempt + Random.Shared.Next(50)), ct);
+            }
+            catch
+            {
+                await RollbackAsync(tx);
+                throw;
+            }
+        }
+    }
+
+    /// <summary>A deadlock (1213) or a lock wait timeout (1205): the transaction can be retried as a whole.</summary>
+    public static bool IsLockConflict(MySqlException ex) => ex.ErrorCode is MySqlErrorCode.LockDeadlock or MySqlErrorCode.LockWaitTimeout;
+
+    private static async Task RollbackAsync(MySqlTransaction tx)
+    {
+        try
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+        }
+        catch (MySqlException)
+        {
+            // The server already ended the transaction (a deadlock rolls it back) or the connection broke; the original
+            // exception is what matters.
+        }
+        catch (InvalidOperationException)
+        {
+            // The transaction was already completed.
+        }
+    }
+
+    private sealed class Counters
+    {
+        public int NewApps, NewVariants, NewVersions, NewLinks, EligibilityChanges, LinksRetired, LinksRestored, DisplayChanges;
+
+        public bool Changed => NewApps + NewVariants + NewVersions + NewLinks + EligibilityChanges + LinksRetired + LinksRestored + DisplayChanges > 0;
+
+        public void Add(Counters o)
+        {
+            NewApps += o.NewApps;
+            NewVariants += o.NewVariants;
+            NewVersions += o.NewVersions;
+            NewLinks += o.NewLinks;
+            EligibilityChanges += o.EligibilityChanges;
+            LinksRetired += o.LinksRetired;
+            LinksRestored += o.LinksRestored;
+            DisplayChanges += o.DisplayChanges;
+        }
+    }
+
+    private sealed class SourceStateRow
+    {
+        public string Status { get; set; } = "";
+        public string TrustState { get; set; } = "";
+        public string RightsState { get; set; } = "";
+
+        public bool IsPublishable => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status),
+            EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState));
     }
 
     private sealed class FoundApp
     {
         public long AppId { get; set; }
         public long? VariantId { get; set; }
+        public string Name { get; set; } = "";
+        public string? Subtitle { get; set; }
+        public string? Description { get; set; }
+        public string? IconUrl { get; set; }
+        public long? DeveloperId { get; set; }
+        public string Category { get; set; } = "";
+        public bool CategoryLocked { get; set; }
+        public long? DisplaySourceId { get; set; }
+        public string? DisplayStatus { get; set; }
+        public string? DisplayTrust { get; set; }
+        public string? DisplayRights { get; set; }
+
+        public AppDisplay Current => new(Name, Subtitle, Description, IconUrl, DeveloperId, EnumText.Parse<AppCategory>(Category), CategoryLocked,
+            DisplaySourceId);
+
+        /// <summary>The recorded provider exists and is publishable now (a deleted source is not).</summary>
+        public bool ProviderPublishable => DisplaySourceId is not null && DisplayStatus is not null
+            && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus), EnumText.Parse<TrustState>(DisplayTrust),
+                EnumText.Parse<RightsState>(DisplayRights));
+
+        public bool ProviderAuthoritative => DisplayTrust is not null && EnumText.Parse<TrustState>(DisplayTrust) == TrustState.PublisherVerified;
+    }
+
+    private sealed class FoundVariant
+    {
+        public long AppId { get; set; }
+        public long? VariantId { get; set; }
+    }
+
+    private sealed class ScreenshotRow
+    {
+        public string Url { get; set; } = "";
+        public long? SourceId { get; set; }
+    }
+
+    private sealed class ProvenanceRow
+    {
+        public string Eligibility { get; set; } = "";
+        public DateTime? AbsentSince { get; set; }
+    }
+
+    private sealed class LinkRow
+    {
+        public long Id { get; set; }
+        public DateTime? RetiredAt { get; set; }
+    }
+}
+
+/// <summary>The eligibility a provenance row seen again ends with: the same rule as the writer's upsert, in code.</summary>
+public static class ObservationEligibility
+{
+    public static Eligibility After(Eligibility before, Eligibility? imposed, bool permitted) => (before, imposed) switch
+    {
+        (_, Eligibility.TakenDown) => Eligibility.TakenDown,
+        (not Eligibility.TakenDown, Eligibility.Excluded) => Eligibility.Excluded,
+        (Eligibility.PendingReview or Eligibility.Absent, _) when permitted => Eligibility.Eligible,
+        (Eligibility.Absent, _) => Eligibility.PendingReview,
+        _ => before,
+    };
+}
+
+/// <summary>An application's stored display metadata and the source that supplied it.</summary>
+public sealed record AppDisplay(string Name, string? Subtitle, string? Description, string? IconUrl, long? DeveloperId, AppCategory Category,
+    bool CategoryLocked, long? DisplaySourceId);
+
+/// <summary>The display metadata one observation offers for an application.</summary>
+public sealed record DisplayInput(string Name, string? Subtitle, string? Description, string? IconUrl, long? DeveloperId, AppCategory Category,
+    IReadOnlyList<string> Screenshots);
+
+/// <summary>How an observation may change an application's display metadata.</summary>
+public enum DisplayMode
+{
+    /// <summary>Not at all: a publishable source supplies it and this source is not publishable.</summary>
+    None,
+    /// <summary>Only unknown fields, and screenshots when none are stored.</summary>
+    Fill,
+    /// <summary>This source becomes (or stays) the provider: its values replace the stored ones.</summary>
+    Replace,
+}
+
+/// <summary>The outcome of <see cref="DisplayPrecedence.Decide"/>. <see cref="KeepOld"/>: on replace, fields this
+/// source leaves unknown keep their stored values (they came from this source or from another publishable one);
+/// otherwise they are cleared.</summary>
+public sealed record DisplayDecision(DisplayMode Mode, bool KeepOld, AppDisplay Display);
+
+/// <summary>
+/// Display precedence (spec §8, §10): name, subtitle, description, icon, developer, category and screenshots come from a
+/// publishable source (approved, not quarantined/blocked, rights Permitted) whenever one lists the application.
+/// <list type="bullet">
+/// <item>The recorded provider refreshes its own values.</item>
+/// <item>A publishable source replaces a provider that is unknown (NULL), deleted or no longer publishable, dropping that
+/// provider's values.</item>
+/// <item>Between publishable sources, a publisher-verified one replaces a provider that is not; otherwise the provider
+/// stays and the other source only fills unknown fields.</item>
+/// <item>A source that is not publishable never changes what a publishable provider supplied, nor anything while a
+/// publishable source lists the application.</item>
+/// <item>When neither is publishable (nothing of the application can be published from them), the old rule applies:
+/// publisher-verified replaces, others fill gaps.</item>
+/// </list>
+/// A locked category is never changed.
+/// </summary>
+public static class DisplayPrecedence
+{
+    /// <param name="publishableListingExists">A publishable source lists the application (consulted only when neither
+    /// this source nor the provider is publishable, e.g. a provider recorded before providers were, or one that lost its
+    /// rights while the publishable source's document did not change): this source then changes nothing.</param>
+    public static DisplayDecision Decide(AppDisplay current, bool providerPublishable, bool providerAuthoritative, DisplayInput incoming, long sourceId,
+        bool sourcePublishable, bool sourceAuthoritative, bool publishableListingExists = false)
+    {
+        var (mode, keepOld) =
+            current.DisplaySourceId == sourceId && (sourcePublishable || !publishableListingExists) ? (DisplayMode.Replace, true)
+            : sourcePublishable && !providerPublishable ? (DisplayMode.Replace, false)
+            : sourcePublishable ? (sourceAuthoritative && !providerAuthoritative ? (DisplayMode.Replace, true) : (DisplayMode.Fill, true))
+            : providerPublishable || publishableListingExists ? (DisplayMode.None, true)
+            : sourceAuthoritative ? (DisplayMode.Replace, false)
+            : (DisplayMode.Fill, true);
+
+        var display = mode switch
+        {
+            DisplayMode.Replace => current with
+            {
+                Name = incoming.Name,
+                Subtitle = incoming.Subtitle ?? (keepOld ? current.Subtitle : null),
+                Description = incoming.Description ?? (keepOld ? current.Description : null),
+                IconUrl = incoming.IconUrl ?? (keepOld ? current.IconUrl : null),
+                DeveloperId = incoming.DeveloperId ?? (keepOld ? current.DeveloperId : null),
+                Category = !current.CategoryLocked && incoming.Category != AppCategory.Unknown ? incoming.Category : current.Category,
+                DisplaySourceId = sourceId,
+            },
+            DisplayMode.Fill => current with
+            {
+                Subtitle = current.Subtitle ?? incoming.Subtitle,
+                Description = current.Description ?? incoming.Description,
+                IconUrl = current.IconUrl ?? incoming.IconUrl,
+                DeveloperId = current.DeveloperId ?? incoming.DeveloperId,
+                Category = !current.CategoryLocked && current.Category == AppCategory.Unknown ? incoming.Category : current.Category,
+            },
+            _ => current,
+        };
+        return new DisplayDecision(mode, keepOld, display);
+    }
+
+    /// <summary>The screenshot set to store after <paramref name="decision"/>, or null to leave the stored set as it
+    /// is. One set per application, tagged with the source that supplied it.</summary>
+    public static IReadOnlyList<string>? Screenshots(DisplayDecision decision, IReadOnlyList<(string Url, long? SourceId)> stored,
+        IReadOnlyList<string> incoming, long sourceId)
+    {
+        IReadOnlyList<string>? wanted = decision.Mode switch
+        {
+            DisplayMode.Replace when incoming.Count > 0 => incoming,
+            // A replacing source without screenshots drops a set it may not keep (from a provider that lost the right).
+            DisplayMode.Replace when !decision.KeepOld => [],
+            DisplayMode.Fill when stored.Count == 0 && incoming.Count > 0 => incoming,
+            _ => null,
+        };
+        if (wanted is null) return null;
+        var same = stored.Count == wanted.Count
+                   && stored.Select(s => s.Url).SequenceEqual(wanted, StringComparer.Ordinal)
+                   && stored.All(s => s.SourceId == sourceId);
+        return same ? null : wanted;
     }
 }
 
@@ -356,7 +865,7 @@ public static class ModerationReplay
 }
 
 /// <summary>
-/// The moderation actions that can cover rows of one observation, loaded once (not per row) and indexed by scope.
+/// The moderation actions that can cover rows of one observation batch, loaded once per batch (not per row) and indexed by scope.
 /// Scopes match the admin module exactly: <c>source</c> (Sources.Id), <c>application</c> (the variant's own
 /// Applications.Id), <c>variant</c>, <c>version</c>, and <c>observation</c> (a DownloadLinks.Id, which stands for the
 /// version-source pair of that link; only this source's links matter here).
