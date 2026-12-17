@@ -276,19 +276,23 @@ public sealed class DiscoveryService(
         var host = new Uri(cand.Url).IdnHost.ToLowerInvariant();
         if (_o.AutoApproveHosts.Any(h => string.Equals(h?.Trim().TrimEnd('.'), host, StringComparison.OrdinalIgnoreCase)))
         {
-            var approved = await AutoApproveAsync(cand, parsed, name, host, now, ct);
-            if (approved is { } sourceId)
+            var approval = await AutoApproveAsync(cand, parsed, name, host, Evidence(now, [("reason", "auto_approved_host"), .. evidenceBase]), now, ct);
+            switch (approval.Outcome)
             {
-                await SetResultAsync(cand.Id, CandidateState.Approved, parsed.Format, name, parsed.Entries.Count,
-                    Evidence(now, [("reason", "auto_approved_host"), .. evidenceBase]), "Automatically approved: host is allowlisted. Rights Unknown until reviewed.",
-                    now, ct, approvedSourceId: sourceId);
-                return new CandidateValidationResult(CandidateValidationOutcome.AutoApproved, null, sourceId);
+                case AutoApproval.Approved:
+                    return new CandidateValidationResult(CandidateValidationOutcome.AutoApproved, null, approval.SourceId);
+                case AutoApproval.StateChanged:
+                    // An admin reviewed the candidate while it was being fetched: their decision stands.
+                    log.LogInformation("Discovery: candidate {CandidateId} was reviewed during validation ({State}); not auto-approved", cand.Id,
+                        approval.State);
+                    return new CandidateValidationResult(CandidateValidationOutcome.NotApplicable,
+                        "already_" + (approval.State ?? "missing").ToLowerInvariant());
             }
 
             // Lost a race: the URL became a source meanwhile.
             await SetResultAsync(cand.Id, CandidateState.Duplicate, parsed.Format, name, parsed.Entries.Count,
                 Evidence(now, [("reason", "already_a_source"), .. evidenceBase]), null, now, ct);
-            return new CandidateValidationResult(CandidateValidationOutcome.Duplicate, "already_a_source");
+            return new CandidateValidationResult(CandidateValidationOutcome.Duplicate, "already_a_source", approval.SourceId);
         }
 
         await SetResultAsync(cand.Id, CandidateState.PendingReview, parsed.Format, name, parsed.Entries.Count,
@@ -296,38 +300,93 @@ public sealed class DiscoveryService(
         return new CandidateValidationResult(CandidateValidationOutcome.PendingReview, null);
     }
 
-    private async Task<long?> AutoApproveAsync(CandidateRow cand, ParsedSource parsed, string? name, string host, DateTimeOffset now, CancellationToken ct)
+    private enum AutoApproval
     {
-        long id;
+        Approved,
+        AlreadyASource,
+        StateChanged,
+    }
+
+    private sealed record AutoApprovalResult(AutoApproval Outcome, long? SourceId = null, string? State = null);
+
+    /// <summary>
+    /// Creates the source and marks the candidate Approved in one transaction that holds the candidate row lock (the same
+    /// lock order as an admin approval or rejection), and only while the candidate is still Discovered or Validating. An
+    /// admin who rejected (or approved) it during the fetch therefore wins: nothing is inserted.
+    /// </summary>
+    private async Task<AutoApprovalResult> AutoApproveAsync(CandidateRow cand, ParsedSource parsed, string? name, string host, string evidence,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        AutoApprovalResult result;
         try
         {
-            id = await sources.InsertAsync(new SourceRecord
+            result = await db.InTransactionAsync(async (c, tx) =>
             {
-                Name = name ?? Cap(host, 200)!,
-                CanonicalUrl = cand.Url,
-                Format = parsed.Format,
-                Status = SourceStatus.Active,
-                TrustState = TrustState.Unreviewed,
-                // Never inferred: an allowlisted host still needs a human to state the rights before anything publishes.
-                RightsState = RightsState.Unknown,
-                ParentSourceId = cand.DiscoveredFromSourceId,
-                DiscoveredFrom = cand.DiscoveredFrom,
-                ActivityTier = ActivityTier.Normal,
-                NextRunAt = now,
-                CreatedAt = now,
+                var state = await c.ExecuteScalarAsync<string?>(new CommandDefinition(
+                    "SELECT State FROM DiscoveryCandidates WHERE Id = @id FOR UPDATE", new { id = cand.Id }, tx, cancellationToken: ct));
+                if (state is not (nameof(CandidateState.Discovered) or nameof(CandidateState.Validating)))
+                    return new AutoApprovalResult(AutoApproval.StateChanged, State: state);
+
+                var hash = UrlCanonicalizer.Hash(cand.Url);
+                var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
+                    SELECT Id FROM Sources WHERE UrlHash = @hash
+                    UNION ALL SELECT SourceId FROM SourceAliases WHERE UrlHash = @hash
+                    LIMIT 1
+                    """, new { hash }, tx, cancellationToken: ct));
+                if (existing is { } existingId) return new AutoApprovalResult(AutoApproval.AlreadyASource, existingId);
+
+                // Rights never inferred: an allowlisted host still needs a human to state the rights before anything publishes.
+                var id = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                    INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, ParentSourceId, DiscoveredFrom,
+                      ActivityTier, NextRunAt, CreatedAt, UpdatedAt)
+                    VALUES (@name, @url, @hash, @format, @status, @trust, @rights, (SELECT p.Id FROM Sources p WHERE p.Id = @parent), @from,
+                      @tier, @now, @now, @now);
+                    SELECT LAST_INSERT_ID();
+                    """, new
+                {
+                    name = name ?? Cap(host, 200),
+                    url = cand.Url,
+                    hash,
+                    format = parsed.Format.ToString(),
+                    status = nameof(SourceStatus.Active),
+                    trust = nameof(TrustState.Unreviewed),
+                    rights = nameof(RightsState.Unknown),
+                    parent = cand.DiscoveredFromSourceId,
+                    from = cand.DiscoveredFrom,
+                    tier = nameof(ActivityTier.Normal),
+                    now = now.UtcDateTime,
+                }, tx, cancellationToken: ct));
+
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE DiscoveryCandidates SET State = 'Approved', DetectedFormat = @format, DetectedName = @name, DetectedEntryCount = @entries,
+                      Evidence = @evidence, ReviewNote = @note, ApprovedSourceId = @id, ReviewedAt = @now, LastSeenAt = GREATEST(LastSeenAt, @now)
+                    WHERE Id = @candidateId
+                    """, new
+                {
+                    format = parsed.Format.ToString(),
+                    name,
+                    entries = parsed.Entries.Count,
+                    evidence = Cap(evidence, 4000),
+                    note = "Automatically approved: host is allowlisted. Rights Unknown until reviewed.",
+                    id,
+                    now = now.UtcDateTime,
+                    candidateId = cand.Id,
+                }, tx, cancellationToken: ct));
+                return new AutoApprovalResult(AutoApproval.Approved, id);
             }, ct);
         }
         catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
         {
-            return null;
+            return new AutoApprovalResult(AutoApproval.AlreadyASource);
         }
 
-        await audit.WriteAsync(new AuditEntry("system", null, "discovery.auto_approve", "Source", id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        if (result is not { Outcome: AutoApproval.Approved, SourceId: { } sourceId }) return result;
+        await audit.WriteAsync(new AuditEntry("system", null, "discovery.auto_approve", "Source", sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture),
             "Candidate host is in Discovery:AutoApproveHosts; rights left Unknown.", null,
             new { candidateId = cand.Id, url = UrlCanonicalizer.Redact(cand.Url), format = parsed.Format.ToString(), rights = nameof(RightsState.Unknown) },
             null), now, ct);
-        log.LogInformation("Discovery: candidate {CandidateId} auto-approved as source {SourceId} ({Url})", cand.Id, id, UrlCanonicalizer.Redact(cand.Url));
-        return id;
+        log.LogInformation("Discovery: candidate {CandidateId} auto-approved as source {SourceId} ({Url})", cand.Id, sourceId, UrlCanonicalizer.Redact(cand.Url));
+        return result;
     }
 
     private async Task SetStateAsync(long id, CandidateState state, DateTimeOffset now, CancellationToken ct)

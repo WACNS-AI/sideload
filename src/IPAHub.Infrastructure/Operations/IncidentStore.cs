@@ -15,7 +15,7 @@ public sealed record IncidentApplyResult(IReadOnlyList<long> Opened, IReadOnlyLi
 /// Notifications go to the outbox for every enabled channel with an enabled subscription to the event; the outbox
 /// dedup key includes the incident id, so a re-opened incident notifies again but a retry never duplicates.
 /// </summary>
-public sealed class IncidentStore(Db db, ILogger<IncidentStore> log)
+public sealed class IncidentStore(Db db, ILogger<IncidentStore> log) : IDatabaseAlertStore
 {
     public async Task<IReadOnlyList<OpenIncident>> ListOpenAsync(CancellationToken ct)
     {
@@ -23,6 +23,91 @@ public sealed class IncidentStore(Db db, ILogger<IncidentStore> log)
         var rows = await c.QueryAsync<(long Id, string Kind, string DedupKey, string Severity)>(new CommandDefinition(
             "SELECT Id, Kind, DedupKey, Severity FROM Incidents WHERE State = 'Open' ORDER BY Id", cancellationToken: ct));
         return rows.Select(r => new OpenIncident(r.Id, r.Kind, r.DedupKey, EnumText.Parse<IncidentSeverity>(r.Severity))).ToList();
+    }
+
+    public async Task<IReadOnlyList<IncidentStreak>> ListStreaksAsync(CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var rows = await c.QueryAsync<(string DedupKey, string Kind, int Bad, int Good)>(new CommandDefinition(
+            "SELECT DedupKey, Kind, BadCount, GoodCount FROM IncidentStreaks ORDER BY DedupKey", cancellationToken: ct));
+        return rows.Select(r => new IncidentStreak(r.DedupKey, r.Kind, r.Bad, r.Good)).ToList();
+    }
+
+    /// <summary>Writes the streak changes of one reconciliation. Last writer wins: two evaluators racing on one key can
+    /// only delay an open or a resolve by one evaluation, never cause one.</summary>
+    public async Task SaveStreaksAsync(IReadOnlyCollection<IncidentStreak> save, IReadOnlyCollection<string> delete, DateTimeOffset now, CancellationToken ct)
+    {
+        if (save.Count == 0 && delete.Count == 0) return;
+        var at = now.UtcDateTime;
+        await db.InTransactionAsync(async (c, tx) =>
+        {
+            foreach (var chunk in delete.Distinct(StringComparer.Ordinal).Chunk(500))
+                await c.ExecuteAsync(new CommandDefinition("DELETE FROM IncidentStreaks WHERE DedupKey IN @keys", new { keys = chunk }, tx,
+                    cancellationToken: ct));
+            foreach (var s in save)
+                await c.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO IncidentStreaks (DedupKey, Kind, BadCount, GoodCount, UpdatedAt) VALUES (@key, @kind, @bad, @good, @at)
+                    ON DUPLICATE KEY UPDATE Kind = VALUES(Kind), BadCount = VALUES(BadCount), GoodCount = VALUES(GoodCount), UpdatedAt = VALUES(UpdatedAt)
+                    """, new { key = Cap(s.DedupKey, 191), kind = Cap(s.Kind, 64), bad = s.Bad, good = s.Good, at }, tx, cancellationToken: ct));
+            return 0;
+        }, ct);
+    }
+
+    /// <summary>Records an incident that was detected and notified while the database could not be written (a database
+    /// outage) as already resolved. No outbox rows: its notifications were sent directly at the time.</summary>
+    public async Task<long> RecordResolvedAsync(IncidentCondition condition, DateTimeOffset openedAt, DateTimeOffset lastSeenAt, DateTimeOffset resolvedAt,
+        CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+            INSERT INTO Incidents (Kind, DedupKey, Severity, State, Title, Evidence, OpenedAt, LastSeenAt, ResolvedAt)
+            VALUES (@kind, @key, @severity, 'Resolved', @title, @evidence, @openedAt, @lastSeenAt, @resolvedAt);
+            SELECT LAST_INSERT_ID();
+            """, new
+        {
+            kind = Cap(condition.Kind, 64),
+            key = Cap(condition.DedupKey, 191),
+            severity = condition.Severity.ToString(),
+            title = Cap(condition.Title, 300),
+            evidence = Cap(condition.Evidence, 4000),
+            openedAt = openedAt.UtcDateTime,
+            lastSeenAt = lastSeenAt.UtcDateTime,
+            resolvedAt = resolvedAt.UtcDateTime,
+        }, cancellationToken: ct));
+    }
+
+    public Task RecordOutageAsync(DatabaseOutage outage, CancellationToken ct)
+    {
+        var minutes = Math.Max(0, (outage.RecoveredAt - outage.Since).TotalMinutes);
+        var condition = new IncidentCondition(IncidentKinds.DatabaseUnavailable, IncidentKinds.DatabaseUnavailable, IncidentSeverity.Critical,
+            string.Create(CultureInfo.InvariantCulture, $"Database unreachable for {minutes:0.#} minutes"),
+            JsonSerializer.Serialize(new { lastError = outage.LastError, lastFailureAt = outage.LastFailureAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture) }));
+        return RecordResolvedAsync(condition, outage.Since, outage.LastFailureAt, outage.RecoveredAt, ct);
+    }
+
+    public async Task<IReadOnlyList<DatabaseAlertChannel>> ListAlertChannelsAsync(CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var rows = await c.QueryAsync<AlertChannelRow>(new CommandDefinition("""
+            SELECT ch.Id, ch.Kind, ch.SecretRef, ch.Target, s.FilterJson FROM Subscriptions s
+            JOIN NotificationChannels ch ON ch.Id = s.ChannelId
+            WHERE s.IsEnabled = 1 AND ch.IsEnabled = 1 AND s.EventType IN @types
+            ORDER BY ch.Id
+            """, new { types = NotificationEvents.MatchingSubscriptions(NotificationEvents.IncidentOpened) }, cancellationToken: ct));
+        return rows
+            .Where(r => Matches(r.FilterJson, IncidentKinds.DatabaseUnavailable, IncidentSeverity.Critical))
+            .DistinctBy(r => r.Id)
+            .Select(r => new DatabaseAlertChannel { Kind = r.Kind, SecretRef = r.SecretRef, Target = r.Target })
+            .ToList();
+    }
+
+    private sealed class AlertChannelRow
+    {
+        public long Id { get; set; }
+        public string Kind { get; set; } = "";
+        public string SecretRef { get; set; } = "";
+        public string? Target { get; set; }
+        public string? FilterJson { get; set; }
     }
 
     public async Task<IncidentApplyResult> ApplyAsync(IncidentPlan plan, DateTimeOffset now, CancellationToken ct)

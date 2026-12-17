@@ -13,7 +13,8 @@ public sealed record HealthEvaluation(IReadOnlyList<IncidentCondition> Active, I
 /// <summary>
 /// Evaluates the alert conditions of spec §15 and reconciles incidents: repeated source failure, no successful
 /// publication while the catalog is dirty, disk high-water marks (spec §3), dead jobs and a stale backup. Each check
-/// is independent: one that fails to run leaves its incidents untouched instead of resolving them.
+/// is independent: one that fails to run leaves its incidents untouched instead of resolving them. Database failure
+/// cannot be reported from here (every check and the outbox need MySQL); <see cref="DatabaseOutageTracker"/> covers it.
 /// </summary>
 public sealed class HealthMonitor(
     Db db,
@@ -26,11 +27,17 @@ public sealed class HealthMonitor(
 {
     private readonly HealthOptions _o = options.Value;
 
+    /// <summary>One evaluation and reconciliation, with hysteresis (<see cref="HealthOptions.OpenAfterEvaluations"/>,
+    /// <see cref="HealthOptions.ResolveAfterEvaluations"/>); streaks are stored, so restarts and several evaluators share them.</summary>
     public async Task<IncidentApplyResult> RunAsync(CancellationToken ct)
     {
         var evaluation = await EvaluateAsync(clock.GetUtcNow(), ct);
-        var plan = IncidentPlanner.Plan(await incidents.ListOpenAsync(ct), evaluation.Active, evaluation.EvaluatedKinds);
-        return await incidents.ApplyAsync(plan, clock.GetUtcNow(), ct);
+        var reconciliation = IncidentPlanner.Reconcile(await incidents.ListOpenAsync(ct), evaluation.Active, evaluation.EvaluatedKinds,
+            await incidents.ListStreaksAsync(ct), _o.OpenAfterEvaluations, _o.ResolveAfterEvaluations);
+        var now = clock.GetUtcNow();
+        var result = await incidents.ApplyAsync(reconciliation.Plan, now, ct);
+        await incidents.SaveStreaksAsync(reconciliation.SaveStreaks, reconciliation.DeleteStreaks, now, ct);
+        return result;
     }
 
     public async Task<HealthEvaluation> EvaluateAsync(DateTimeOffset now, CancellationToken ct)

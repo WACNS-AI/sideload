@@ -246,6 +246,55 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Equal(CandidateValidationOutcome.PendingReview, r2.Outcome);
     }
 
+    /// <summary>Regression: an admin rejection made while the candidate was being fetched was overridden by auto-approval,
+    /// creating an Active, polled source from a rejected URL.</summary>
+    [MySqlFact]
+    public async Task Auto_approval_does_not_override_a_rejection_made_during_validation()
+    {
+        var url = OpsTestData.UniqueUrl("trusted-race.example.org");
+        var id = await CandidateAsync(url);
+        _fetcher.Get = _ =>
+        {
+            // The admin rejects while the fetch is in flight (the candidate is Validating, which is reviewable).
+            using var c = new MySqlConnector.MySqlConnection(db.ConnectionString);
+            c.Open();
+            Assert.Equal("Validating", c.ExecuteScalar<string>("SELECT State FROM DiscoveryCandidates WHERE Id = @id", new { id }));
+            c.Execute("UPDATE DiscoveryCandidates SET State = 'Rejected', ReviewNote = 'not wanted' WHERE Id = @id", new { id });
+            return FakeFetcher.Ok(Doc("Trusted race"));
+        };
+
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-race.example.org"] }).ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        Assert.Equal(CandidateValidationOutcome.NotApplicable, r.Outcome);
+        Assert.Equal("already_rejected", r.Code);
+        Assert.Null(r.SourceId);
+
+        var row = await LoadCandidateAsync(id);
+        Assert.Equal("Rejected", row.State);
+        Assert.Null(row.ApprovedSourceId);
+        await using var conn = await db.Db.OpenAsync(CancellationToken.None);
+        Assert.Equal(0, await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Sources WHERE UrlHash = @h", new { h = UrlCanonicalizer.Hash(url) }));
+        Assert.Equal(0, await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'discovery.auto_approve' AND JSON_EXTRACT(AfterJson, '$.candidateId') = @id", new { id }));
+    }
+
+    [MySqlFact]
+    public async Task Auto_approval_of_a_url_that_became_a_source_is_a_duplicate()
+    {
+        var url = OpsTestData.UniqueUrl("trusted-dup.example.org");
+        var id = await CandidateAsync(url);
+        long sourceId = 0;
+        _fetcher.Get = _ =>
+        {
+            sourceId = OpsTestData.SourceAsync(db.Db, _clock.GetUtcNow(), url).GetAwaiter().GetResult();
+            return FakeFetcher.Ok(Doc("Trusted dup"));
+        };
+
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-dup.example.org"] }).ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        Assert.Equal(CandidateValidationOutcome.Duplicate, r.Outcome);
+        Assert.Equal(sourceId, r.SourceId);
+        Assert.Equal("Duplicate", (await LoadCandidateAsync(id)).State);
+    }
+
     [MySqlFact]
     public async Task Candidate_that_is_already_a_source_is_a_duplicate()
     {
