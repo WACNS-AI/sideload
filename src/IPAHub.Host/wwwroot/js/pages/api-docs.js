@@ -77,7 +77,8 @@
   function render(doc) {
     spec = doc;
     var info = doc.info || {};
-    $('#api-version').text((info.title || 'API') + (info.version ? ' · version ' + info.version : '') + (doc.openapi ? ' · OpenAPI ' + doc.openapi : ''));
+    // The OpenAPI document's title is the server assembly name; the page shows the public product name instead.
+    $('#api-version').text('Sideload public API' + (info.version ? ' · version ' + info.version : '') + (doc.openapi ? ' · OpenAPI ' + doc.openapi : ''));
     var groups = {};
     var order = [];
     var count = 0;

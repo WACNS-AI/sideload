@@ -195,6 +195,9 @@ public sealed partial class StaticSiteTests
 
         Assert.Contains("' · Sideload'", Script("js/pages/app.js"), StringComparison.Ordinal);
         Assert.Contains("' · Sources · Sideload'", Script("js/pages/source.js"), StringComparison.Ordinal);
+        // The OpenAPI document's title is the server assembly name, so the API page must not display it.
+        Assert.DoesNotContain("info.title", Script("js/pages/api-docs.js"), StringComparison.Ordinal);
+        Assert.Contains("'Sideload public API'", Script("js/pages/api-docs.js"), StringComparison.Ordinal);
     }
 
     private static List<string> SelectOptionValues(string html, string selectId)
