@@ -7,6 +7,7 @@
   var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
 
   /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub releases. */
+  var textLimitedKeys = ['name', 'developer', 'assetPattern'];
   var settingsFields = [
     { key: 'bundleId', label: 'Bundle ID', placeholder: 'com.example.app', requiredForGitHub: true,
       help: 'GitHub release lists carry no bundle ID, so it must be stated here.' },
@@ -63,7 +64,7 @@
     var obj = parseSettings(json);
     var keys = C.sourceSettingsKeys.filter(function (k) { return obj[k] !== undefined; });
     if (!keys.length) return null;
-    return IH.definitionList(keys.map(function (k) { return [k, String(obj[k])]; }));
+    return IH.definitionList(keys.map(function (k) { return [k, k === 'iconUrl' ? IH.urlText(String(obj[k])) : String(obj[k])]; }));
   }
 
   IH.page({
@@ -219,7 +220,7 @@
           fields.push({
             name: 'settings_' + f.key, label: f.label + (f.requiredForGitHub ? ' (required for GitHub releases)' : ''), optionalHint: !f.requiredForGitHub,
             type: f.type || 'text', options: f.options, placeholderOption: f.type === 'select' ? (f.unsetLabel || 'Not set') : undefined,
-            placeholder: f.placeholder, help: f.help, maxLength: f.type === 'select' ? null : C.sourceSettingsTextMax, spellcheck: false,
+            placeholder: f.placeholder, help: f.help, maxLength: textLimitedKeys.indexOf(f.key) >= 0 ? C.sourceSettingsTextMax : null, spellcheck: false,
             validate: function (v, all) {
               if (all.format !== C.sourceSettingsFormat) return null;
               if (f.requiredForGitHub && IH.isBlank(v)) return 'Required for GitHub releases sources.';
@@ -378,7 +379,8 @@
             control = IH.fillSelect(h('select', { 'class': 'form-select' }), f.options, { anyLabel: f.unsetLabel || 'Not set' });
             control.value = current === undefined || current === null ? '' : String(current);
           } else {
-            control = h('input', { 'class': 'form-control', type: f.type || 'text', maxlength: String(C.sourceSettingsTextMax), placeholder: f.placeholder || null, spellcheck: 'false', autocomplete: 'off' });
+            control = h('input', { 'class': 'form-control', type: f.type || 'text', maxlength: textLimitedKeys.indexOf(f.key) >= 0 ? String(C.sourceSettingsTextMax) : null,
+              placeholder: f.placeholder || null, spellcheck: 'false', autocomplete: 'off' });
             control.value = current === undefined || current === null ? '' : String(current);
           }
           settingInputs[f.key] = control;
@@ -440,13 +442,16 @@
             var raw = {};
             settingsFields.forEach(function (f) { raw[f.key] = settingInputs[f.key].value; });
             var wanted = settingsObject(raw);
-            var settingsError = settingsProblem(wanted, format.value);
+            var settingsChanged = canonicalSettings(wanted) !== canonicalSettings(currentSettings);
+            // Checked only when the settings or the format change, so a source with incomplete settings can still be
+            // disabled, quarantined or renamed.
+            var settingsError = settingsChanged || format.value !== s.format ? settingsProblem(wanted, format.value) : null;
             if (settingsError) {
               IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: settingsError }));
               settingInputs.bundleId.focus();
               return;
             }
-            if (canonicalSettings(wanted) !== canonicalSettings(currentSettings)) {
+            if (settingsChanged) {
               body.settingsJson = Object.keys(wanted).length ? JSON.stringify(wanted) : '';
               changes.push(Object.keys(wanted).length ? 'adapter settings' : 'adapter settings removed');
             }
