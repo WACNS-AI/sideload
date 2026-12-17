@@ -17,7 +17,7 @@ namespace IPAHub.IntegrationTests.Publication;
 
 /// <summary>
 /// Rollback against the real host and MySQL (spec §11, §15 "bad export"): a rollback pins the restored generation in
-/// SystemSettings so the scheduler does not republish the catalog a minute later; an operator unpins; a takedown,
+/// SystemSettings so the scheduler does not republish the catalog a minute later; an operator unpins (or generates); a takedown,
 /// exclusion or source revocation recorded after a generation was built refuses rollback to it and releases a pin on it;
 /// rollback and publication share a GET_LOCK. Bundle ids are unique per test because the class shares one database.
 /// </summary>
@@ -101,7 +101,6 @@ public sealed class PublicationRollbackTests(MySqlFixture db) : IClassFixture<My
         // …and a publication that runs anyway keeps the pinned generation.
         Assert.False((await PublishAsync(factory, force: true)).Published);
         Assert.DoesNotContain(b, await BundlesAsync(op));
-        await (await op.PostJson("/publications/generate", new { reason = "try to publish" })).AssertProblemAsync(HttpStatusCode.Conflict);
 
         var unpinned = await (await op.PostJson("/publications/unpin", new { reason = "exporter fixed" })).JsonAsync(HttpStatusCode.Accepted);
         Assert.Equal("Publish", unpinned.GetProperty("job").GetString());
@@ -151,7 +150,14 @@ public sealed class PublicationRollbackTests(MySqlFixture db) : IClassFixture<My
         await (await op.PostJson($"/publications/{afterQuarantine.PublicationId}/rollback", new { reason = "pin the current export" }))
             .JsonAsync(HttpStatusCode.OK);
         Assert.Equal(Id(afterQuarantine.PublicationId), await PinValueAsync());
-        await (await op.PostJson("/publications/unpin", new { reason = "done" })).JsonAsync(HttpStatusCode.Accepted);
+
+        // "Fix forward, then generate" (runbook): generate ends the rollback and queues the publication.
+        await (await op.PostJson("/publications/generate", new { reason = "fixed forward" })).JsonAsync(HttpStatusCode.Accepted);
+        Assert.Null(await PinValueAsync());
+        Assert.Equal("Pending", (await JobByKeyAsync(db.Db, "publish"))?.State);
+        Assert.Equal(1, await ScalarAsync<int>(db.Db,
+            "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'publication.generate' AND Reason = 'fixed forward' AND JSON_EXTRACT(AfterJson, '$.unpinned') = TRUE"));
+        Assert.True((await PublishAsync(factory)).Published);
     }
 
     [MySqlFact]

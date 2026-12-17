@@ -73,19 +73,19 @@ public sealed class AdminOperationsService(
     }
 
     /// <summary>Queues a publication. The catalog is marked dirty first so the publisher builds a new generation even
-    /// when nothing changed since the last one (an explicit operator request). Refused while a rollback pins publication:
-    /// the publisher would keep the pinned generation, so the operator unpins instead (which also re-publishes).</summary>
+    /// when nothing changed since the last one (an explicit operator request). While a rollback pins publication this is
+    /// the runbook's "fix forward, then generate": the pin is removed (audited) so the queued publication replaces the
+    /// rolled-back generation.</summary>
     public async Task<AdminResult<QueuedView>> GenerateAsync(string? reason, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
-        if (await publisher.GetPinAsync(ct) is { } pin)
-            return AdminResult<QueuedView>.Conflict(
-                $"Publication is pinned to publication {pin.PublicationId} by a rollback; unpin it (POST /api/v1/admin/publications/unpin) to publish again.");
+        var unpinned = await publisher.UnpinAsync(ct);
         var now = clock.GetUtcNow();
         await catalog.MarkDirtyAsync(now, CancellationToken.None);
         var created = await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
             CancellationToken.None, maxAttempts: 3);
-        await audit.AuditAsync(actor, "publication.generate", "Publication", null, reason!, null, new { Queued = AdminCatalogService.PublishKey }, now);
+        await audit.AuditAsync(actor, "publication.generate", "Publication", null, reason!, unpinned is null ? null : new { PinnedId = unpinned.PublicationId },
+            new { Queued = AdminCatalogService.PublishKey, Unpinned = unpinned is not null }, now);
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.Publish), null, created));
     }
 
@@ -122,7 +122,7 @@ public sealed class AdminOperationsService(
     }
 
     /// <summary>Ends a rollback: removes the pin, marks the catalog dirty and queues a publication now, so the live
-    /// catalog is published again. 409 when publication is not pinned.</summary>
+    /// catalog is published again (generate does the same). 409 when publication is not pinned.</summary>
     public async Task<AdminResult<QueuedView>> UnpinAsync(string? reason, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
