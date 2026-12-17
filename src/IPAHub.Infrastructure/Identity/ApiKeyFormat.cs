@@ -2,7 +2,6 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using IPAHub.Domain;
 
 namespace IPAHub.Infrastructure.Identity;
 
@@ -44,7 +43,9 @@ public static partial class ApiKeyFormat
 /// The API key scope allowlist and what each scope authorizes. Admin scopes are capabilities named exactly like the
 /// admin authorization policies (api-contract "Policies"); a key is authorized by its scopes, never by roles, so
 /// <c>admin.publish</c> does not grant <c>admin.operate</c> or <c>admin.moderate</c> and vice versa (spec §12:
-/// separate permissions for source approval, deployment and publication). Keys never satisfy the owner policy.
+/// separate permissions for source approval, deployment and publication). Keys never satisfy the owner policy and carry
+/// no role claims: roles overlap by design (an Operator may also moderate and publish), so mapping scopes onto roles
+/// would widen a narrow key.
 /// </summary>
 public static class ApiKeyScopes
 {
@@ -58,12 +59,6 @@ public static class ApiKeyScopes
 
     /// <summary>The scopes that open the admin API. Each one also allows read-only admin access.</summary>
     public static readonly IReadOnlyList<string> Admin = [AdminRead, AdminOperate, AdminModerate, AdminPublish];
-
-    /// <summary>
-    /// Role claims an API key carries: none. Roles overlap by design (an Operator may also moderate and publish), so
-    /// mapping scopes onto roles would widen a narrow key; authorization uses <see cref="Grants"/> instead.
-    /// </summary>
-    public static IReadOnlyList<Role> RolesFor(IEnumerable<string> scopes) => [];
 
     /// <summary>
     /// Whether a key with <paramref name="scopes"/> satisfies the admin policy named <paramref name="policy"/>:

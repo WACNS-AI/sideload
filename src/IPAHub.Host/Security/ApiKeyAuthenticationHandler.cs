@@ -8,8 +8,8 @@ namespace IPAHub.Host.Security;
 
 /// <summary>
 /// "ApiKey" scheme: reads <c>Authorization: Bearer ihk_…</c> or <c>X-Api-Key: ihk_…</c>, looks the key up by SHA-256,
-/// and rejects malformed, unknown, revoked or expired keys and keys whose owning user is disabled. Scopes become
-/// "scope" claims and role claims (<see cref="ApiKeyScopes.RolesFor"/>). Never logs the key.
+/// and rejects malformed, unknown, revoked or expired keys and keys whose creator is disabled or no longer an Owner.
+/// Scopes become "scope" claims; keys carry no role claims (<see cref="SecurityPrincipals.ForApiKey"/>). Never logs the key.
 /// </summary>
 public sealed class ApiKeyAuthenticationHandler(
     IOptionsMonitor<AuthenticationSchemeOptions> options,
@@ -48,9 +48,9 @@ public sealed class ApiKeyAuthenticationHandler(
 
         var match = await keys.FindByHashAsync(ApiKeyFormat.Hash(raw), Context.RequestAborted);
         var now = clock.GetUtcNow();
-        if (match is null || !match.Key.IsActiveAt(now) || match.OwnerDisabled)
+        if (match is null || !match.Key.IsActiveAt(now) || match.CreatorDisabledOrDemoted)
         {
-            Logger.LogInformation("Rejected an unknown, revoked or expired API key");
+            Logger.LogInformation("Rejected an unknown, revoked or expired API key, or one whose creator is disabled or no longer an Owner");
             return AuthenticateResult.Fail("Invalid API key.");
         }
 

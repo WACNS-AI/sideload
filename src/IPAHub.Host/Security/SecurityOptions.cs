@@ -22,6 +22,13 @@ public sealed class SecurityOptions
     /// <summary>Minimum time between LastUsedAt writes for one API key.</summary>
     public int ApiKeyTouchSeconds { get; set; } = 300;
 
+    /// <summary>Absolute lifetime of a cookie session from sign-in, however actively it is used (sliding renewal never
+    /// extends past it). 0 or less: no absolute limit (only the 8-hour idle expiry).</summary>
+    public int MaxSessionHours { get; set; } = 24;
+
+    /// <summary>Default <see cref="TotpIssuer"/>: the public product name.</summary>
+    public const string DefaultTotpIssuer = "Sideload by WACNS";
+
     /// <summary>Issuer shown in authenticator apps.</summary>
-    public string TotpIssuer { get; set; } = "IPAHub";
+    public string TotpIssuer { get; set; } = DefaultTotpIssuer;
 }

@@ -199,6 +199,14 @@ public sealed class UserStore(Db db) : IUserStore
             """, new { id, newSecurityStamp }, cancellationToken: ct));
     }
 
+    public async Task<bool> RotateSecurityStampAsync(long id, string expectedStamp, string newSecurityStamp, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await c.ExecuteAsync(new CommandDefinition("""
+            UPDATE Users SET SecurityStamp = @newSecurityStamp WHERE Id = @id AND SecurityStamp = @expectedStamp
+            """, new { id, expectedStamp, newSecurityStamp }, cancellationToken: ct)) == 1;
+    }
+
     public Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct) =>
         db.InTransactionAsync(async (c, tx) =>
         {
@@ -274,11 +282,13 @@ public sealed class UserStore(Db db) : IUserStore
             long id;
             if (existing is { } found)
             {
-                // Recovery: no Owner exists at all, so the configured initial password re-arms the "owner" account.
+                // Recovery: no Owner exists at all, so the configured initial password re-arms the "owner" account. MFA is
+                // turned off too: a lost authenticator or Data Protection key ring would otherwise keep it locked.
                 id = found;
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Users SET PasswordHash = @passwordHash, SecurityStamp = @stamp, IsDisabled = 0, FailedLogins = 0, LockedUntil = NULL,
-                        LastFailedLoginAt = NULL, PasswordChangedAt = @now
+                        LastFailedLoginAt = NULL, PasswordChangedAt = @now,
+                        MfaEnabled = 0, TotpSecret = NULL, TotpPendingSecret = NULL, TotpLastStep = NULL
                     WHERE Id = @id
                     """, new { id, passwordHash, stamp = NewSecurityStamp(), now = now.UtcDateTime }, tx, cancellationToken: ct));
                 await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET FailedLogins = 0, LockedUntil = NULL WHERE UserId = @id",

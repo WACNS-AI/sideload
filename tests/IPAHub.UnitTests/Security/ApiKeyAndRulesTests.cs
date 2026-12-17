@@ -43,14 +43,6 @@ public sealed class ApiKeyFormatTests
         Assert.NotEqual(k.Hash, ApiKeyFormat.Hash(tampered));
     }
 
-    [Fact]
-    public void Keys_carry_no_role_claims()
-    {
-        // Roles overlap (Operator also moderates and publishes), so a narrow key must not be widened through a role.
-        Assert.Empty(ApiKeyScopes.RolesFor(ApiKeyScopes.All));
-        Assert.Empty(ApiKeyScopes.RolesFor(["admin.publish"]));
-    }
-
     [Theory]
     // policy, scopes held (space-separated), granted
     [InlineData("admin.read", "admin.read", true)]

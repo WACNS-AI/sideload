@@ -38,7 +38,13 @@ public interface IUserStore
     Task SetPendingTotpAsync(long id, string protectedSecret, CancellationToken ct);
     /// <summary>Activates MFA with the pending secret, records the step used to confirm it and rotates the security stamp.</summary>
     Task EnableTotpAsync(long id, string protectedSecret, long usedStep, string newSecurityStamp, CancellationToken ct);
+    /// <summary>Turns MFA off and clears the active and pending secrets and the last used step, rotating the security
+    /// stamp. Used by the user's own disable and by an owner's MFA reset.</summary>
     Task DisableTotpAsync(long id, string newSecurityStamp, CancellationToken ct);
+
+    /// <summary>Replaces the security stamp only while it still equals <paramref name="expectedStamp"/> (sign-out of a
+    /// session: every session issued with that stamp ends; a stale session cannot end newer ones). False otherwise.</summary>
+    Task<bool> RotateSecurityStampAsync(long id, string expectedStamp, string newSecurityStamp, CancellationToken ct);
 
     /// <summary>Applies an owner's change under row locks, enforcing <see cref="UserAdminRules"/>. Password or disable
     /// changes rotate the security stamp (signs the user out everywhere). A password reset also clears every sign-in
@@ -46,7 +52,8 @@ public interface IUserStore
     Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>Creates the "owner" account, or restores it when it exists without the Owner role, unless some Owner
-    /// already exists. Serialized with a named lock. Returns true when an account was created or restored.</summary>
+    /// already exists. Restoring also turns its MFA off (the authenticator or the key ring may be what was lost).
+    /// Serialized with a named lock. Returns true when an account was created or restored.</summary>
     Task<bool> BootstrapOwnerAsync(string userName, string passwordHash, DateTimeOffset now, CancellationToken ct);
 }
 

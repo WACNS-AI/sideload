@@ -39,10 +39,10 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 |---|---|---|---|
 | GET | /auth/csrf | → CsrfTokenDto `{ token }` | also sets the antiforgery cookie; 400 over plain HTTP when that cookie is configured HTTPS-only |
 | POST | /auth/login | LoginRequest `{ userName, password, totpCode? }` → LoginResponse `{ success, mfaRequired, error }` | **200** with `success: true` and the session cookie; **401** with `success: false` and `error` from LoginErrors on any refused sign-in; 400 problem details for a malformed body; 429 when rate-limited (policy `login`); lockout after repeated failures |
-| POST | /auth/logout | → 204 | |
-| GET | /auth/me | → MeDto `{ id, userName, roles, mfaEnabled, csrfToken }` | 401 when signed out; `csrfToken` is empty for API keys |
-| POST | /auth/mfa/setup | → MfaSetupDto `{ secret, otpAuthUri }` | signed-in users only; 409 when MFA is already on |
-| POST | /auth/mfa/enable | MfaEnableRequest `{ code }` → 204 | 400 wrong code, 409 no setup in progress |
+| POST | /auth/logout | → 204 | ends the session server-side: rotates the user's security stamp, so every session of that user, including a copied cookie, is refused at its next re-validation (`Security:RevalidateSeconds`, default 60 s). Signs the user out everywhere. 204 also for API keys and anonymous callers (nothing rotated). Cookie sessions also end `Security:MaxSessionHours` (default 24) after sign-in however actively they are used |
+| GET | /auth/me | → MeResponse `{ id, userName, roles, mfaEnabled, csrfToken, scopes }` (MeDto plus `scopes`; record in `IPAHub.Host.Security` until MeDto gains it) | 401 when signed out; for API keys `id` is 0, `roles` is empty, `scopes` lists the key's scopes and `csrfToken` is empty; for users `scopes` is empty |
+| POST | /auth/mfa/setup | MfaSetupRequest `{ password }` → MfaSetupDto `{ secret, otpAuthUri }` | signed-in users only; 409 when MFA is already on; 400 when the password is missing or wrong (a wrong password counts toward the sign-in lockout); audited `auth.mfa.setup` (no secret). Issuer: `Security:TotpIssuer` (default "Sideload by WACNS") |
+| POST | /auth/mfa/enable | MfaEnableWithPasswordRequest `{ password, code }` → 204 | 409 when MFA is already on or no setup is in progress; 400 when the password or code is missing, the password is wrong (counts toward the lockout) or the code is wrong; other sessions of the user end |
 | POST | /auth/mfa/disable | MfaDisableRequest `{ password, code }` → 204 | 400 when the password or code is wrong, 409 when MFA is off |
 
 ## Admin (`/api/v1/admin`, cookie or API key with admin scope; mutations need `X-CSRF-Token` for cookie auth and a `reason`)
@@ -82,7 +82,8 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | GET | /admin/settings | admin.read | SettingDto[] |
 | PATCH | /admin/settings | admin.owner | UpdateSettingRequest → SettingDto. `expectedVersion` must equal the stored version (409 otherwise); `expectedVersion: 0` **creates** a key that does not exist yet (409 if it does). No keys are seeded |
 | GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto, CreateUserRequest, UpdateUserRequest |
-| GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once) |
+| POST | /admin/users/{id}/mfa/reset | admin.owner | ReasonRequest → 204: turns the user's MFA off, clears the active and pending TOTP secrets and rotates their security stamp (all their sessions end); for a lost authenticator or a lost Data Protection key ring. Audited `user.mfa.reset`. 400 without a reason, 404 unknown user, 409 for your own account (use /auth/mfa/disable) |
+| GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once). A key authenticates only while its creator is enabled and still an Owner; it carries no roles and is authorized by its scopes alone |
 | GET | /admin/notifications | admin.read | NotificationChannelDto[] |
 | GET | /admin/backups | admin.read | BackupDto[] |
 

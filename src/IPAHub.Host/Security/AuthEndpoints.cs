@@ -22,11 +22,7 @@ public static class AuthEndpoints
 
         g.MapPost("/login", LoginAsync).AllowAnonymous().RequireRateLimiting(RateLimits.Login);
 
-        g.MapPost("/logout", async (HttpContext ctx) =>
-        {
-            await ctx.SignOutAsync(SecuritySchemes.Cookie);
-            return Results.NoContent();
-        }).AllowAnonymous();
+        g.MapPost("/logout", LogoutAsync).AllowAnonymous();
 
         g.MapGet("/me", MeAsync).RequireAuthorization();
         g.MapPost("/mfa/setup", MfaSetupAsync).RequireAuthorization();
@@ -62,31 +58,57 @@ public static class AuthEndpoints
         }
     }
 
+    /// <summary>
+    /// Ends the session server-side, not just in this browser: the user's security stamp is rotated (only while it still
+    /// matches this session's), so every cookie issued with it, including copies, is refused at its next re-validation
+    /// (within <see cref="SecurityOptions.RevalidateSeconds"/>). This signs the user out of all their sessions. API keys
+    /// and anonymous callers just get 204.
+    /// </summary>
+    private static async Task<IResult> LogoutAsync(HttpContext ctx, IUserStore users, ILogger<LogoutLog> log, CancellationToken ct)
+    {
+        if (CsrfProtection.AuthenticatedByCookie(ctx) && SecurityPrincipals.UserId(ctx.User) is { } id
+            && ctx.User.FindFirstValue(SecurityClaims.Stamp) is { Length: > 0 } stamp)
+        {
+            if (await users.RotateSecurityStampAsync(id, stamp, UserStore.NewSecurityStamp(), ct))
+                log.LogInformation("User {UserId} signed out; all of their sessions were ended", id);
+        }
+
+        await ctx.SignOutAsync(SecuritySchemes.Cookie);
+        return Results.NoContent();
+    }
+
     private static async Task<IResult> MeAsync(HttpContext ctx, IUserStore users, CancellationToken ct)
     {
         // Only cookie sessions need a CSRF token; API keys and other header schemes get an empty one.
         var token = CsrfProtection.AuthenticatedByCookie(ctx) ? CsrfProtection.IssueToken(ctx) ?? "" : "";
         if (SecurityPrincipals.UserId(ctx.User) is { } id && await users.FindByIdAsync(id, ct) is { } user)
-            return Results.Ok(new MeDto(user.Id, user.UserName, SecurityPrincipals.RoleNames(user.Roles), user.MfaEnabled, token));
-        // API keys and other non-user principals.
-        return Results.Ok(new MeDto(0, ctx.User.Identity?.Name ?? "", SecurityPrincipals.Roles(ctx.User), false, token));
+            return Results.Ok(new MeResponse(user.Id, user.UserName, SecurityPrincipals.RoleNames(user.Roles), user.MfaEnabled, token, []));
+        // API keys (authorized by their scopes) and other non-user principals.
+        return Results.Ok(new MeResponse(0, ctx.User.Identity?.Name ?? "", SecurityPrincipals.Roles(ctx.User), false, token,
+            SecurityPrincipals.Scopes(ctx.User)));
     }
 
-    private static async Task<IResult> MfaSetupAsync(HttpContext ctx, IUserStore users, TotpSecretProtector protector, IOptions<SecurityOptions> options,
-        CancellationToken ct)
+    private static async Task<IResult> MfaSetupAsync(MfaSetupRequest? req, HttpContext ctx, IUserStore users, LoginService login,
+        TotpSecretProtector protector, IOptions<SecurityOptions> options, IAuditLog audit, TimeProvider clock, CancellationToken ct)
     {
         var user = await SignedInUserAsync(ctx.User, users, ct);
         if (user is null) return NotAUser();
         if (user.MfaEnabled) return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "MFA is already enabled");
+        if (req is null || string.IsNullOrEmpty(req.Password) || req.Password.Length > PasswordService.MaxLength)
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password is required");
+        if (!await login.ReauthenticateAsync(user, req.Password, null, ct))
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password is incorrect");
 
         var secret = Totp.NewSecret();
         await users.SetPendingTotpAsync(user.Id, protector.Protect(secret), ct);
+        await audit.WriteAsync(new AuditEntry(user.UserName, user.Id, "auth.mfa.setup", "User", user.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            null, null, new { setupPending = true }, ctx.TraceIdentifier), clock.GetUtcNow(), ct);
         var base32 = Base32.Encode(secret);
         return Results.Ok(new MfaSetupDto(base32, Totp.OtpAuthUri(options.Value.TotpIssuer, user.UserName, base32)));
     }
 
-    private static async Task<IResult> MfaEnableAsync(MfaEnableRequest? req, HttpContext ctx, IUserStore users, TotpSecretProtector protector,
-        IAuditLog audit, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> MfaEnableAsync(MfaEnableWithPasswordRequest? req, HttpContext ctx, IUserStore users, LoginService login,
+        TotpSecretProtector protector, IAuditLog audit, TimeProvider clock, CancellationToken ct)
     {
         var user = await SignedInUserAsync(ctx.User, users, ct);
         if (user is null) return NotAUser();
@@ -94,9 +116,15 @@ public static class AuthEndpoints
         var pending = protector.Unprotect(user.TotpPendingSecret);
         if (pending is null)
             return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "No MFA setup in progress", detail: "Call /api/v1/auth/mfa/setup first.");
+        if (req is null || string.IsNullOrEmpty(req.Password) || req.Password.Length > PasswordService.MaxLength
+            || string.IsNullOrWhiteSpace(req.Code) || req.Code.Length > 20)
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password and code are required");
+        // MFA is still off, so this checks the password only; the code is checked against the pending secret below.
+        if (!await login.ReauthenticateAsync(user, req.Password, null, ct))
+            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Password is incorrect");
 
         var now = clock.GetUtcNow();
-        if (Totp.Match(pending, req?.Code, now, null) is not { } step)
+        if (Totp.Match(pending, req.Code, now, null) is not { } step)
             return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid code");
 
         await users.EnableTotpAsync(user.Id, user.TotpPendingSecret!, step, UserStore.NewSecurityStamp(), ct);
@@ -125,18 +153,28 @@ public static class AuthEndpoints
         return Results.NoContent();
     }
 
-    internal static async Task SignInAsync(HttpContext ctx, UserRecord user, TimeProvider clock)
+    /// <summary>Issues the session cookie. <paramref name="signedInAt"/> keeps the absolute lifetime of a re-issued session;
+    /// null starts a new one.</summary>
+    internal static async Task SignInAsync(HttpContext ctx, UserRecord user, TimeProvider clock, DateTimeOffset? signedInAt = null)
     {
+        var now = clock.GetUtcNow();
         var props = new AuthenticationProperties { IsPersistent = false, AllowRefresh = true };
-        SessionCookieEvents.MarkValidated(props, clock.GetUtcNow());
+        SessionCookieEvents.MarkValidated(props, now);
+        SessionCookieEvents.MarkSignedIn(props, signedInAt ?? now);
         await ctx.SignInAsync(SecuritySchemes.Cookie, SecurityPrincipals.ForUser(user), props);
     }
 
-    /// <summary>After this user's security stamp rotated, re-issues the current cookie so only other sessions end.</summary>
+    /// <summary>After this user's security stamp rotated, re-issues the current cookie so only other sessions end. The
+    /// re-issued cookie keeps the original sign-in time, so it does not extend the session's absolute lifetime.</summary>
     private static async Task RefreshSessionAsync(HttpContext ctx, IUserStore users, long userId, TimeProvider clock, CancellationToken ct)
     {
         if (!CsrfProtection.AuthenticatedByCookie(ctx)) return;
-        if (await users.FindByIdAsync(userId, ct) is { } fresh) await SignInAsync(ctx, fresh, clock);
+        var props = ctx.Features.Get<IAuthenticateResultFeature>()?.AuthenticateResult?.Properties;
+        DateTimeOffset? signedInAt = props is not null && props.Items.TryGetValue(SessionCookieEvents.SignedInAtKey, out var raw)
+            && DateTimeOffset.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var at)
+                ? at
+                : null;
+        if (await users.FindByIdAsync(userId, ct) is { } fresh) await SignInAsync(ctx, fresh, clock, signedInAt);
     }
 
     private static async Task<UserRecord?> SignedInUserAsync(ClaimsPrincipal principal, IUserStore users, CancellationToken ct) =>
@@ -144,4 +182,7 @@ public static class AuthEndpoints
 
     private static IResult NotAUser() =>
         Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "MFA is managed by signed-in users only");
+
+    /// <summary>Logger category for sign-out.</summary>
+    internal sealed class LogoutLog;
 }

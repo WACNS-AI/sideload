@@ -6,7 +6,11 @@ using IPAHub.Contracts.Admin;
 using IPAHub.Host.Security;
 using IPAHub.Infrastructure.Identity;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 
 namespace IPAHub.IntegrationTests.Security;
 
@@ -23,6 +27,14 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         var resp = await ownerClient.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest(name, UserPw, roles, "integration test"));
         Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
         return (await resp.Content.ReadFromJsonAsync<UserDto>())!;
+    }
+
+    /// <summary>The session ticket from the cookie a response sets.</summary>
+    private static AuthenticationTicket SessionTicket(SecurityHostFactory f, HttpResponseMessage response)
+    {
+        var value = response.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("ipahub=", StringComparison.Ordinal)).Split(';')[0]["ipahub=".Length..];
+        var options = f.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(SecuritySchemes.Cookie);
+        return options.TicketDataFormat.Unprotect(value)!;
     }
 
     [MySqlFact]
@@ -209,11 +221,14 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 
         using var c = f.NewClient();
         await c.SignInAsync("flow-mfa", UserPw);
-        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest("123456"))).StatusCode);
-        var setupResp = await c.PostAsync("/api/v1/auth/mfa/setup", null);
+        Assert.Equal(HttpStatusCode.Conflict,
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, "123456"))).StatusCode);
+        var setupResp = await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw));
         Assert.Equal(HttpStatusCode.OK, setupResp.StatusCode);
         var setup = (await setupResp.Content.ReadFromJsonAsync<MfaSetupDto>())!;
-        Assert.StartsWith("otpauth://totp/IPAHub:flow-mfa?secret=" + setup.Secret, setup.OtpAuthUri, StringComparison.Ordinal);
+        var issuer = Uri.EscapeDataString(f.Services.GetRequiredService<IOptions<SecurityOptions>>().Value.TotpIssuer);
+        Assert.StartsWith($"otpauth://totp/{issuer}:flow-mfa?secret=" + setup.Secret, setup.OtpAuthUri, StringComparison.Ordinal);
+        Assert.Contains("&issuer=" + issuer + "&", setup.OtpAuthUri, StringComparison.Ordinal);
         Assert.True(Base32.TryDecode(setup.Secret, out var key));
 
         // Stored encrypted, never in plaintext.
@@ -224,10 +239,11 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
             Assert.DoesNotContain(setup.Secret, pending!, StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest("000000x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, "000000x"))).StatusCode);
         var step = Totp.StepAt(DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.NoContent,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(Totp.Compute(key, step)))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
         // The current session was re-issued with the new stamp and still works.
         Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
 
@@ -254,12 +270,12 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 
         using var c = f.NewClient();
         await c.SignInAsync("flow-mfa-off", UserPw);
-        var setup = (await (await c.PostAsync("/api/v1/auth/mfa/setup", null)).Content.ReadFromJsonAsync<MfaSetupDto>())!;
+        var setup = (await (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).Content.ReadFromJsonAsync<MfaSetupDto>())!;
         Assert.True(Base32.TryDecode(setup.Secret, out var key));
         var step = Totp.StepAt(DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.NoContent,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(Totp.Compute(key, step)))).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsync("/api/v1/auth/mfa/setup", null)).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).StatusCode);
 
         var fresh = Totp.Compute(key, step + 1);
         Assert.Equal(HttpStatusCode.BadRequest,
@@ -273,6 +289,138 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         await using var conn = await db.Db.OpenAsync(default);
         Assert.Equal(1, await conn.ExecuteScalarAsync<int>(
             "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'auth.mfa.disable' AND ActorName = 'flow-mfa-off'"));
+    }
+
+    [MySqlFact]
+    public async Task Mfa_setup_and_enable_require_the_current_password()
+    {
+        using var f = new SecurityHostFactory(db);
+        using var owner = f.NewClient();
+        await owner.SignInAsync(Owner, OwnerPw);
+        await CreateUserAsync(owner, "flow-mfa-reauth", "Operator");
+
+        using var c = f.NewClient();
+        var login = await c.LoginAsync("flow-mfa-reauth", UserPw);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var firstTicket = SessionTicket(f, login);
+        c.DefaultRequestHeaders.Add("X-CSRF-Token", (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.CsrfToken);
+        // A hijacked session without the password can neither obtain a secret nor bind an authenticator.
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/api/v1/auth/mfa/setup", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest("wrong-password-xyz"))).StatusCode);
+        await using (var conn = await db.Db.OpenAsync(default))
+        {
+            Assert.Null(await conn.ExecuteScalarAsync<string?>("SELECT TotpPendingSecret FROM Users WHERE UserName = 'flow-mfa-reauth'"));
+            // The wrong password counted toward the sign-in lockout.
+            Assert.Equal(1, await conn.ExecuteScalarAsync<int>("""
+                SELECT t.FailedLogins FROM LoginThrottles t JOIN Users u ON u.Id = t.UserId WHERE u.UserName = 'flow-mfa-reauth'
+                """));
+        }
+
+        var setup = (await (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).Content.ReadFromJsonAsync<MfaSetupDto>())!;
+        Assert.True(Base32.TryDecode(setup.Secret, out var key));
+        var code = Totp.Compute(key, Totp.StepAt(DateTimeOffset.UtcNow));
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new { code })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest("wrong-password-xyz", code))).StatusCode);
+        Assert.False((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
+        var enabled = await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, code));
+        Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
+        Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
+        // The re-issued cookie carries the new stamp but keeps the original sign-in time (absolute lifetime not extended).
+        var reissued = SessionTicket(f, enabled);
+        Assert.NotEqual(firstTicket.Principal.FindFirst(SecurityClaims.Stamp)!.Value, reissued.Principal.FindFirst(SecurityClaims.Stamp)!.Value);
+        Assert.Equal(firstTicket.Properties.Items[SessionCookieEvents.SignedInAtKey], reissued.Properties.Items[SessionCookieEvents.SignedInAtKey]);
+
+        await using var audit = await db.Db.OpenAsync(default);
+        var actions = (await audit.QueryAsync<(string Action, string? AfterJson)>(
+            "SELECT Action, CAST(AfterJson AS CHAR) FROM AuditLogs WHERE ActorName = 'flow-mfa-reauth'")).ToList();
+        Assert.Equal(1, actions.Count(a => a.Action == "auth.mfa.setup"));
+        Assert.Equal(1, actions.Count(a => a.Action == "auth.mfa.enable"));
+        Assert.DoesNotContain(actions, a => a.AfterJson?.Contains(setup.Secret, StringComparison.Ordinal) == true);
+    }
+
+    [MySqlFact]
+    public async Task Logout_ends_the_session_server_side_so_a_copied_cookie_stops_working()
+    {
+        using var f = new SecurityHostFactory(db, new Dictionary<string, string> { ["Security:RevalidateSeconds"] = "0" });
+        using (var setup = f.NewClient())
+        {
+            await setup.SignInAsync(Owner, OwnerPw);
+            await CreateUserAsync(setup, "flow-logout", "Operator");
+        }
+
+        using var c = f.NewClient();
+        var login = await c.LoginAsync("flow-logout", UserPw);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var cookie = login.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("ipahub=", StringComparison.Ordinal)).Split(';')[0];
+        using var copy = f.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false, AllowAutoRedirect = false });
+        copy.DefaultRequestHeaders.Add("Cookie", cookie);
+        Assert.Equal(HttpStatusCode.OK, (await copy.GetAsync("/api/v1/auth/me")).StatusCode);
+        using var other = f.NewClient();
+        await other.SignInAsync("flow-logout", UserPw);
+
+        var me = (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
+        c.DefaultRequestHeaders.Add("X-CSRF-Token", me.CsrfToken);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync("/api/v1/auth/logout", null)).StatusCode);
+
+        // The copied cookie and the user's other sessions are refused; signing in again works.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await copy.GetAsync("/api/v1/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await other.GetAsync("/api/v1/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/v1/auth/me")).StatusCode);
+        using var again = f.NewClient();
+        Assert.Equal("flow-logout", (await again.SignInAsync("flow-logout", UserPw)).UserName);
+        // Logging out with no session is harmless and ends nobody else's.
+        using var anon = f.NewClient();
+        Assert.Equal(HttpStatusCode.NoContent, (await anon.PostAsync("/api/v1/auth/logout", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await again.GetAsync("/api/v1/auth/me")).StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task Owner_can_reset_another_users_mfa_which_ends_their_sessions()
+    {
+        using var f = new SecurityHostFactory(db, new Dictionary<string, string> { ["Security:RevalidateSeconds"] = "0" });
+        using var owner = f.NewClient();
+        var ownerMe = await owner.SignInAsync(Owner, OwnerPw);
+        var target = await CreateUserAsync(owner, "flow-mfa-lost", "Operator");
+        await CreateUserAsync(owner, "flow-mfa-op", "Operator");
+
+        using var c = f.NewClient();
+        await c.SignInAsync("flow-mfa-lost", UserPw);
+        var setup = (await (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).Content.ReadFromJsonAsync<MfaSetupDto>())!;
+        Assert.True(Base32.TryDecode(setup.Secret, out var key));
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable",
+            new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, Totp.StepAt(DateTimeOffset.UtcNow))))).StatusCode);
+        Assert.Equal("mfa_required", (await (await f.NewClient().LoginAsync("flow-mfa-lost", UserPw)).Content.ReadFromJsonAsync<LoginResponse>())!.Error);
+
+        var url = $"/api/v1/admin/users/{target.Id}/mfa/reset";
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(url, new ReasonRequest(" "))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync("/api/v1/admin/users/999999999/mfa/reset", new ReasonRequest("lost phone"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync($"/api/v1/admin/users/{ownerMe.Id}/mfa/reset", new ReasonRequest("self"))).StatusCode);
+        using (var op = f.NewClient())
+        {
+            await op.SignInAsync("flow-mfa-op", UserPw);
+            Assert.Equal(HttpStatusCode.Forbidden, (await op.PostAsJsonAsync(url, new ReasonRequest("not an owner"))).StatusCode);
+        }
+
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.PostAsJsonAsync(url, new ReasonRequest("lost phone, ticket 42"))).StatusCode);
+        var after = (await owner.GetFromJsonAsync<UserDto>($"/api/v1/admin/users/{target.Id}"))!;
+        Assert.False(after.MfaEnabled);
+        // The user's sessions ended; they sign in with the password alone and can set MFA up again.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await c.GetAsync("/api/v1/auth/me")).StatusCode);
+        using var back = f.NewClient();
+        Assert.False((await back.SignInAsync("flow-mfa-lost", UserPw)).MfaEnabled);
+        Assert.Equal(HttpStatusCode.OK, (await back.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).StatusCode);
+
+        await using var conn = await db.Db.OpenAsync(default);
+        var audit = await conn.QuerySingleAsync<(string ActorName, string Reason, string BeforeJson, string AfterJson)>("""
+            SELECT ActorName, Reason, CAST(BeforeJson AS CHAR), CAST(AfterJson AS CHAR) FROM AuditLogs
+            WHERE Action = 'user.mfa.reset' AND TargetType = 'User' AND TargetId = @id
+            """, new { id = target.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) });
+        Assert.Equal(Owner, audit.ActorName);
+        Assert.Equal("lost phone, ticket 42", audit.Reason);
+        Assert.Contains("true", audit.BeforeJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(setup.Secret, audit.BeforeJson + audit.AfterJson, StringComparison.Ordinal);
     }
 
     [MySqlFact]
@@ -293,9 +441,11 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 
         using var bearer = f.NewClient();
         bearer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", created.Secret);
-        var me = (await bearer.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
-        // Keys are authorized by scope, not by role claims.
+        var me = (await bearer.GetFromJsonAsync<MeResponse>("/api/v1/auth/me"))!;
+        // Keys are authorized by scope, not by role claims, and /auth/me reports those scopes.
         Assert.Empty(me.Roles);
+        Assert.Equal(["quota.high", "admin.read"], me.Scopes);
+        Assert.Empty((await owner.GetFromJsonAsync<MeResponse>("/api/v1/auth/me"))!.Scopes);
         Assert.Equal("", me.CsrfToken);
         Assert.Equal("apikey:" + prefix, me.UserName);
         // admin.read is not Owner.

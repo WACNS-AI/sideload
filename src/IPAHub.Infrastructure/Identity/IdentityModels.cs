@@ -58,10 +58,10 @@ public sealed record ApiKeyRecord(
     public bool IsActiveAt(DateTimeOffset now) => RevokedAt is null && (ExpiresAt is null || ExpiresAt > now);
 }
 
-/// <summary>A key found by hash. <paramref name="OwnerDisabled"/> is true when the user who created the key can no longer
-/// vouch for it: the user is disabled or no longer holds the Owner role (keys are created by owners only). Keys without
-/// an owning user are not affected.</summary>
-public sealed record ApiKeyMatch(ApiKeyRecord Key, bool OwnerDisabled);
+/// <summary>A key found by hash. <paramref name="CreatorDisabledOrDemoted"/> is true when the user who created the key can
+/// no longer vouch for it: the user is disabled, deleted or no longer holds the Owner role (keys are created by owners
+/// only). Keys without a creating user are not affected.</summary>
+public sealed record ApiKeyMatch(ApiKeyRecord Key, bool CreatorDisabledOrDemoted);
 
 /// <summary>Owner-requested change to a user; null fields are left unchanged.</summary>
 public sealed record UserChange(IReadOnlyCollection<Role>? Roles, bool? Disabled, string? NewPasswordHash);
