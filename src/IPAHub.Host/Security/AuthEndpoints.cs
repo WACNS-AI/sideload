@@ -82,9 +82,9 @@ public static class AuthEndpoints
         // Only cookie sessions need a CSRF token; API keys and other header schemes get an empty one.
         var token = CsrfProtection.AuthenticatedByCookie(ctx) ? CsrfProtection.IssueToken(ctx) ?? "" : "";
         if (SecurityPrincipals.UserId(ctx.User) is { } id && await users.FindByIdAsync(id, ct) is { } user)
-            return Results.Ok(new MeResponse(user.Id, user.UserName, SecurityPrincipals.RoleNames(user.Roles), user.MfaEnabled, token, []));
+            return Results.Ok(new MeDto(user.Id, user.UserName, SecurityPrincipals.RoleNames(user.Roles), user.MfaEnabled, token, []));
         // API keys (authorized by their scopes) and other non-user principals.
-        return Results.Ok(new MeResponse(0, ctx.User.Identity?.Name ?? "", SecurityPrincipals.Roles(ctx.User), false, token,
+        return Results.Ok(new MeDto(0, ctx.User.Identity?.Name ?? "", SecurityPrincipals.Roles(ctx.User), false, token,
             SecurityPrincipals.Scopes(ctx.User)));
     }
 
@@ -107,7 +107,7 @@ public static class AuthEndpoints
         return Results.Ok(new MfaSetupDto(base32, Totp.OtpAuthUri(options.Value.TotpIssuer, user.UserName, base32)));
     }
 
-    private static async Task<IResult> MfaEnableAsync(MfaEnableWithPasswordRequest? req, HttpContext ctx, IUserStore users, LoginService login,
+    private static async Task<IResult> MfaEnableAsync(MfaEnableRequest? req, HttpContext ctx, IUserStore users, LoginService login,
         TotpSecretProtector protector, IAuditLog audit, TimeProvider clock, CancellationToken ct)
     {
         var user = await SignedInUserAsync(ctx.User, users, ct);

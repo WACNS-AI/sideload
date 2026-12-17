@@ -222,7 +222,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         using var c = f.NewClient();
         await c.SignInAsync("flow-mfa", UserPw);
         Assert.Equal(HttpStatusCode.Conflict,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, "123456"))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(UserPw, "123456"))).StatusCode);
         var setupResp = await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw));
         Assert.Equal(HttpStatusCode.OK, setupResp.StatusCode);
         var setup = (await setupResp.Content.ReadFromJsonAsync<MfaSetupDto>())!;
@@ -240,10 +240,10 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         }
 
         Assert.Equal(HttpStatusCode.BadRequest,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, "000000x"))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(UserPw, "000000x"))).StatusCode);
         var step = Totp.StepAt(DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.NoContent,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
         // The current session was re-issued with the new stamp and still works.
         Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
 
@@ -274,7 +274,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         Assert.True(Base32.TryDecode(setup.Secret, out var key));
         var step = Totp.StepAt(DateTimeOffset.UtcNow);
         Assert.Equal(HttpStatusCode.NoContent,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(UserPw, Totp.Compute(key, step)))).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).StatusCode);
 
         var fresh = Totp.Compute(key, step + 1);
@@ -322,9 +322,9 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         var code = Totp.Compute(key, Totp.StepAt(DateTimeOffset.UtcNow));
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new { code })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
-            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest("wrong-password-xyz", code))).StatusCode);
+            (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest("wrong-password-xyz", code))).StatusCode);
         Assert.False((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
-        var enabled = await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, code));
+        var enabled = await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableRequest(UserPw, code));
         Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
         Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
         // The re-issued cookie carries the new stamp but keeps the original sign-in time (absolute lifetime not extended).
@@ -390,7 +390,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         var setup = (await (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new MfaSetupRequest(UserPw))).Content.ReadFromJsonAsync<MfaSetupDto>())!;
         Assert.True(Base32.TryDecode(setup.Secret, out var key));
         Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable",
-            new MfaEnableWithPasswordRequest(UserPw, Totp.Compute(key, Totp.StepAt(DateTimeOffset.UtcNow))))).StatusCode);
+            new MfaEnableRequest(UserPw, Totp.Compute(key, Totp.StepAt(DateTimeOffset.UtcNow))))).StatusCode);
         Assert.Equal("mfa_required", (await (await f.NewClient().LoginAsync("flow-mfa-lost", UserPw)).Content.ReadFromJsonAsync<LoginResponse>())!.Error);
 
         var url = $"/api/v1/admin/users/{target.Id}/mfa/reset";
@@ -441,11 +441,13 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 
         using var bearer = f.NewClient();
         bearer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", created.Secret);
-        var me = (await bearer.GetFromJsonAsync<MeResponse>("/api/v1/auth/me"))!;
+        var me = (await bearer.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
         // Keys are authorized by scope, not by role claims, and /auth/me reports those scopes.
         Assert.Empty(me.Roles);
         Assert.Equal(["quota.high", "admin.read"], me.Scopes);
-        Assert.Empty((await owner.GetFromJsonAsync<MeResponse>("/api/v1/auth/me"))!.Scopes);
+        var ownerScopes = (await owner.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.Scopes;
+        Assert.NotNull(ownerScopes); // signed-in users get an empty list, not null
+        Assert.Empty(ownerScopes);
         Assert.Equal("", me.CsrfToken);
         Assert.Equal("apikey:" + prefix, me.UserName);
         // admin.read is not Owner.

@@ -1,8 +1,8 @@
 /* Admin publications (spec §11, §13): history, files with sizes and hashes, generate, rollback with confirmation, and
    resuming automatic publishing after a rollback. A rollback pins the restored generation: the scheduler does not
-   replace it until an operator calls POST /admin/publications/unpin { reason }. The publication list has no pin flag, so
-   the pin is recognised from the history: the Current publication is older than a Superseded or RolledBack one (a
-   rollback marks the newer generation one of those when it restores an older one). */
+   replace it until an operator calls POST /admin/publications/unpin { reason }, or a later takedown releases it. The pin
+   is read from the server (GET /admin/publications/pin → PublicationPinDto), never guessed from the history; the resume
+   button is shown only while it is set. */
 (function (IH, $) {
   'use strict';
   var h = IH.h;
@@ -22,28 +22,28 @@
       var resumedFor = null;
       IH.byId('btn-generate').hidden = !canPublish;
 
-      /** The current publication when a rollback restored it over a newer generation, otherwise null. */
-      function pinnedPublication(items) {
-        var current = null;
-        items.forEach(function (p) { if (p.state === 'Current') current = p; });
-        if (!current) return null;
-        var newer = items.filter(function (p) { return (p.state === 'Superseded' || p.state === 'RolledBack') && p.id > current.id; });
-        return newer.length ? { current: current, newest: newer.reduce(function (a, b) { return b.id > a.id ? b : a; }) } : null;
-      }
+      var pinnedId = null;
 
-      function renderPin(items) {
-        var pin = pinnedPublication(items);
-        if (!pin) { resumedFor = null; IH.clear(pinHost); return; }
-        var p = pin.current;
-        if (resumedFor === p.id) {
+      /** Shows the server's pin state (PublicationPinDto). Nothing at all, and no resume button, while not pinned. */
+      function renderPin(pin) {
+        if (!pin || !pin.pinned) {
+          pinnedId = null;
+          if (resumedFor === null) { IH.clear(pinHost); return; }
+          // Shown once, right after this page resumed publishing; the next reload clears it.
+          var resumed = resumedFor;
+          resumedFor = null;
           IH.replace(pinHost, h('div', { 'class': 'alert alert-info', role: 'status' },
-            h('p', { 'class': 'mb-0', text: 'Automatic publishing was resumed. Publication #' + p.id + ' stays current until the next scheduled publication replaces it.' })));
+            h('p', { 'class': 'mb-0', text: 'Automatic publishing was resumed. Publication #' + resumed + ' stays current until the next scheduled publication replaces it.' })));
           return;
         }
+        resumedFor = null;
+        pinnedId = pin.publicationId;
+        var p = { id: pin.publicationId, generation: pin.generation || 'unknown' };
+        var since = 'Pinned ' + (pin.pinnedAt ? IH.fmtDate(pin.pinnedAt) : '') + (pin.pinnedBy ? ' by ' + pin.pinnedBy : '') + '.';
         var box = h('div', { 'class': 'alert alert-warning', role: 'status' },
           h('p', { 'class': 'fw-semibold mb-1' }, IH.icon('Pin'), ' Publication #' + p.id + ' (generation ' + p.generation + ') is pinned by a rollback.'),
-          h('p', { 'class': 'mb-2', text: 'Automatic publishing is paused, so catalog changes made since then are not published. Newer publication #' + pin.newest.id +
-            ' was replaced. Resume automatic publishing once the problem that made you roll back is fixed.' }));
+          h('p', { 'class': 'mb-1', text: since }),
+          h('p', { 'class': 'mb-2', text: 'Automatic publishing is paused, so catalog changes made since then are not published. A takedown, exclusion or source revocation recorded later releases the pin by itself. Resume automatic publishing once the problem that made you roll back is fixed.' }));
         if (canPublish) box.appendChild(IH.button('Resume automatic publishing…', { icon: 'Play', variant: 'btn-outline-primary', onClick: function () { unpin(p); } }));
         else box.appendChild(h('p', { 'class': 'small mb-0', text: 'An owner or operator can resume automatic publishing.' }));
         IH.replace(pinHost, box);
@@ -70,9 +70,9 @@
         container: IH.byId('pub-list'),
         emptyText: 'No publications yet.',
         fetch: function () {
-          return IH.api('GET', '/admin/publications').then(function (items) {
-            renderPin(Array.isArray(items) ? items : []);
-            return items;
+          return Promise.all([IH.api('GET', '/admin/publications'), IH.api('GET', '/admin/publications/pin')]).then(function (results) {
+            renderPin(results[1]);
+            return results[0];
           });
         },
         render: function (items) {
@@ -80,7 +80,9 @@
             caption: 'Publication history',
             columns: [
               { header: 'Publication', rowHeader: true, render: function (p) { return h('div', null, h('span', { 'class': 'fw-semibold', text: '#' + p.id }), h('div', { 'class': 'small ih-muted', text: p.generation })); } },
-              { header: 'State', render: function (p) { return IH.badge(p.state); } },
+              { header: 'State', render: function (p) {
+                return p.id === pinnedId ? h('span', null, IH.badge(p.state), ' ', h('span', { 'class': 'badge text-bg-warning', text: 'Pinned' })) : IH.badge(p.state);
+              } },
               { header: 'Catalog revision', className: 'ih-num', render: function (p) { return IH.fmtNumber(p.catalogRevision); } },
               { header: 'Entries', className: 'ih-num', render: function (p) { return IH.fmtNumber(p.entryCount); } },
               { header: 'Total size', className: 'ih-num', render: function (p) { return IH.fmtBytes(p.totalBytes); } },
@@ -140,7 +142,6 @@
           if (!r) return;
           resumedFor = null;
           var text = 'Rolled back to publication #' + p.id + '. It is pinned until automatic publishing is resumed.';
-          if (r && r.republishQueued) text += ' A publication was queued because takedowns were recorded after that generation.';
           IH.flash(text, 'warning');
           list.reload();
         });

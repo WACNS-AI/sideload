@@ -172,7 +172,7 @@ public sealed class MySqlPublicationControl(Db db, IPublicationStore store) : IP
 
     /// <summary>The ids in the generation's sources.json (the sources publishable when it was built), or null when the
     /// file is missing or not one.</summary>
-    private IReadOnlyList<long>? SourceIds(string generation)
+    private List<long>? SourceIds(string generation)
     {
         var path = store.Resolve(generation, PublicationService.SourcesFile);
         if (path is null) return null;

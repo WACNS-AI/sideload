@@ -120,11 +120,30 @@ public partial class AdminUiBehaviourTests
         var pubs = Script("js/pages/publications.js");
         Assert.Contains("IH.api('POST', '/admin/publications/unpin', { body: { reason: v.reason } })", pubs, StringComparison.Ordinal);
         Assert.Contains("'Resume automatic publishing…'", pubs, StringComparison.Ordinal);
-        Assert.Contains("(p.state === 'Superseded' || p.state === 'RolledBack') && p.id > current.id", pubs, StringComparison.Ordinal);
         Assert.Contains("if (canPublish) box.appendChild(", pubs, StringComparison.Ordinal);
+        // The pin comes from the server, not from a guess over the history, and the resume button needs a set pin.
+        Assert.Contains("IH.api('GET', '/admin/publications/pin')", pubs, StringComparison.Ordinal);
+        Assert.Contains("if (!pin || !pin.pinned) {", pubs, StringComparison.Ordinal);
+        Assert.DoesNotContain("p.id > current.id", pubs, StringComparison.Ordinal);
+        Assert.DoesNotContain("republishQueued", pubs, StringComparison.Ordinal);
         // A rollback no longer lasts only "until the next publication".
         Assert.DoesNotContain("until the next publication", pubs, StringComparison.Ordinal);
         Assert.Contains("<div id=\"pub-pin\" aria-live=\"polite\"></div>", AdminUiFiles.Read("publications.html"), StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ sources: GitHub releases settings
+
+    [Fact]
+    public void Source_settings_form_has_one_field_per_settings_key_in_contract_order()
+    {
+        var sources = Script("js/pages/sources.js");
+        var keys = Regex.Matches(sources, @"\{ key: '([A-Za-z]+)', label:").Select(m => m.Groups[1].Value).ToArray();
+        Assert.Equal(IPAHub.Contracts.Admin.SourceSettingsKeys.All, keys);
+        // The description is multi-line in both the add dialog and the edit form; subtitle has its own limit.
+        Assert.Contains("{ key: 'description', label: 'Description', type: 'textarea'", sources, StringComparison.Ordinal);
+        Assert.Contains("} else if (f.type === 'textarea') {", sources, StringComparison.Ordinal);
+        Assert.Contains("if (key === 'subtitle') return C.sourceSettingsSubtitleMax;", sources, StringComparison.Ordinal);
+        Assert.Contains("C.sourceSettingsSubtitleMax", sources, StringComparison.Ordinal);
     }
 
     private static string StripComments(string js) => BlockComment().Replace(LineComment().Replace(js, string.Empty), string.Empty);

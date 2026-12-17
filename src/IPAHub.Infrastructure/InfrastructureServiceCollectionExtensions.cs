@@ -1,5 +1,7 @@
 using IPAHub.Application.Ports;
+using IPAHub.Application.Publication;
 using IPAHub.Application.Sources;
+using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
@@ -30,6 +32,9 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<IPublicationRepository, PublicationRepository>();
         services.AddSingleton<IAuditLog, AuditLog>();
         services.AddSingleton<IPublicationStore, FilePublicationStore>();
+        // Publication lock (GET_LOCK) and rollback pin: without it a rollback is refused (409) and publication is not
+        // serialized across instances (spec §11 rollback).
+        services.AddSingleton<IPublicationControl, MySqlPublicationControl>();
         services.AddSingleton<ISnapshotStore, FileSnapshotStore>();
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
 

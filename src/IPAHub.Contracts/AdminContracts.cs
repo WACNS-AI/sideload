@@ -3,7 +3,9 @@ namespace IPAHub.Contracts.Admin;
 // Admin API contract (/api/v1/admin). Every mutation requires a reason (spec §13) and is audited.
 // Cookie-authenticated mutations must send the CSRF header X-CSRF-Token with the value from GET /api/v1/auth/csrf.
 
-public sealed record MeDto(long Id, string UserName, IReadOnlyList<string> Roles, bool MfaEnabled, string CsrfToken);
+/// <summary>GET /api/v1/auth/me. <c>Scopes</c> lists the scopes of an API key (empty for signed-in users, whose access
+/// comes from <c>Roles</c>); for an API key <c>Id</c> is 0, <c>Roles</c> is empty and <c>CsrfToken</c> is empty.</summary>
+public sealed record MeDto(long Id, string UserName, IReadOnlyList<string> Roles, bool MfaEnabled, string CsrfToken, IReadOnlyList<string>? Scopes = null);
 
 public sealed record LoginRequest(string UserName, string Password, string? TotpCode);
 
@@ -167,8 +169,12 @@ public sealed record CsrfTokenDto(string Token);
 /// <summary>POST /api/v1/auth/mfa/setup: shown once; the secret is not retrievable afterwards.</summary>
 public sealed record MfaSetupDto(string Secret, string OtpAuthUri);
 
-/// <summary>POST /api/v1/auth/mfa/enable → 204.</summary>
-public sealed record MfaEnableRequest(string Code);
+/// <summary>POST /api/v1/auth/mfa/setup: the current password re-authenticates the session before a new secret is
+/// issued (a wrong password counts toward the sign-in lockout).</summary>
+public sealed record MfaSetupRequest(string Password);
+
+/// <summary>POST /api/v1/auth/mfa/enable → 204: the current password plus a code from the secret issued by setup.</summary>
+public sealed record MfaEnableRequest(string Password, string Code);
 
 /// <summary>POST /api/v1/auth/mfa/disable → 204: requires the password and a current code.</summary>
 public sealed record MfaDisableRequest(string Password, string Code);
@@ -194,9 +200,15 @@ public sealed record ModerationResultView(string TargetType, long TargetId, stri
 /// <summary>202 body for queued work (refresh, generate). <c>Created</c> is false when an identical job was already queued.</summary>
 public sealed record QueuedView(string Job, long? EntityId, bool Created);
 
-/// <summary>Rollback outcome. When takedowns were recorded after the restored generation was built, a publication is
-/// queued at once so the takedowns are re-applied (spec §11).</summary>
-public sealed record RollbackView(PublicationDto Publication, bool RepublishQueued);
+/// <summary>Rollback outcome (spec §11): the restored publication, now current and pinned (<c>Pin</c>) until an operator
+/// unpins or a later takedown, exclusion or source revocation releases it. A rollback past such a revocation is refused
+/// (409) instead, and nothing is republished by a rollback, so <c>RepublishQueued</c> is always false.</summary>
+public sealed record RollbackView(PublicationDto Publication, bool RepublishQueued, PublicationPinDto? Pin = null);
+
+/// <summary>GET /api/v1/admin/publications/pin: whether a rollback pins publication, and to which publication. While
+/// pinned the scheduler does not replace that generation; POST /api/v1/admin/publications/unpin ends it. When not pinned
+/// only <c>Pinned</c> (false) is set.</summary>
+public sealed record PublicationPinDto(bool Pinned, long? PublicationId, string? Generation, DateTimeOffset? PinnedAt, string? PinnedBy);
 
 /// <summary>GET /api/v1/admin/catalog/apps/{id}: any application, published or not (moderation view).
 /// <c>MergedIntoId</c> is set when this application was merged into another; <c>MergedFromIds</c> lists the applications
