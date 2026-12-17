@@ -109,6 +109,8 @@ public static class AdminEndpoints
         g.MapGet("/publications", async (int? limit, AdminOperationsService svc, CancellationToken ct) =>
             Results.Ok(await svc.ListPublicationsAsync(limit, ct)));
 
+        g.MapGet("/publications/pin", async (AdminOperationsService svc, CancellationToken ct) => Results.Ok(await svc.GetPinAsync(ct)));
+
         g.MapGet("/publications/{id:long}/files", async (long id, AdminOperationsService svc, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.PublicationFilesAsync(id, ct)));
 

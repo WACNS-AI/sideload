@@ -4,9 +4,12 @@ using Dapper;
 using IPAHub.Application.Publication;
 using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
+using IPAHub.Host.Workers;
+using IPAHub.Infrastructure.Admin;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using static IPAHub.IntegrationTests.Admin.AdminTestData;
 
 namespace IPAHub.IntegrationTests.Admin;
@@ -36,50 +39,157 @@ public sealed class AdminOperationsApiTests(MySqlFixture db) : IClassFixture<MyS
         return repo.RootElement.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("bundleIdentifier").GetString()!).ToList();
     }
 
+    private async Task<string?> PinValueAsync() =>
+        await ScalarAsync<string?>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @key", new { key = MySqlPublicationControl.PinKey });
+
+    private static string Id(long? id) => id!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Marks the publish job finished so a test can tell whether something queued a new one.</summary>
+    private async Task FinishPublishJobAsync()
+    {
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        await c.ExecuteAsync("UPDATE ScheduledJobs SET State = 'Succeeded' WHERE IdempotencyKey = 'publish'");
+    }
+
+    /// <summary>Removes a pin a test left behind, so later tests of the class database are not held by it.</summary>
+    private async Task ClearPinAsync()
+    {
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        await c.ExecuteAsync("DELETE FROM SystemSettings WHERE `Key` = @key", new { key = MySqlPublicationControl.PinKey });
+    }
+
     [MySqlFact]
-    public async Task Rollback_restores_files_but_takedowns_win_at_the_next_publication()
+    public async Task Rollback_past_a_takedown_is_refused_and_an_eligible_rollback_pins_without_republishing()
     {
         using var host = new HostFactory(db);
         using var factory = host.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IEditionCatalog>(new TestEditions())));
         using var op = Client(factory, "op", "Operator");
         using var mod = Client(factory, "mo", "Moderator");
         var bundle = Unique("com.rollback.");
+        var later = Unique("com.rollback.later.");
         var (_, appId, _, _, _) = await ListingAsync(db.Db, bundle);
+        try
+        {
+            var first = await PublishAsync(factory, force: true);
+            Assert.True(first.Published, first.Error);
+            Assert.Contains(bundle, await PublishedBundlesAsync(op));
 
-        var first = await PublishAsync(factory, force: true);
-        Assert.True(first.Published, first.Error);
-        Assert.Contains(bundle, await PublishedBundlesAsync(op));
+            await (await mod.PostJson("/catalog/moderate", new { targetType = "application", targetId = appId, action = "takedown", reason = "rights holder request" }))
+                .JsonAsync(HttpStatusCode.OK);
+            var second = await PublishAsync(factory); // what the queued Publish job runs
+            Assert.True(second.Published, second.Error);
+            Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
 
-        await (await mod.PostJson("/catalog/moderate", new { targetType = "application", targetId = appId, action = "takedown", reason = "rights holder request" }))
-            .JsonAsync(HttpStatusCode.OK);
-        var second = await PublishAsync(factory); // what the queued Publish job runs
-        Assert.True(second.Published, second.Error);
-        Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+            await ListingAsync(db.Db, later);
+            var third = await PublishAsync(factory, force: true);
+            Assert.True(third.Published, third.Error);
+            Assert.Contains(later, await PublishedBundlesAsync(op));
 
-        await ClearDirtyAsync(db.Db);
-        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
-            await c.ExecuteAsync("UPDATE ScheduledJobs SET State = 'Succeeded' WHERE IdempotencyKey = 'publish'");
-        var rolled = await (await op.PostJson($"/publications/{first.PublicationId}/rollback", new { reason = "second export looked broken" }))
-            .JsonAsync(HttpStatusCode.OK);
-        Assert.Equal(first.PublicationId, rolled.GetProperty("publication").GetProperty("id").GetInt64());
-        Assert.Equal("Current", rolled.GetProperty("publication").GetProperty("state").GetString());
-        // The restored generation predates the takedown: it is served for now, but a publication is queued at once.
-        Assert.True(rolled.GetProperty("republishQueued").GetBoolean());
-        Assert.Contains(bundle, await PublishedBundlesAsync(op));
-        Assert.NotNull(await DirtySinceAsync(db.Db));
-        Assert.Equal("Pending", (await JobByKeyAsync(db.Db, "publish"))!.Value.State);
+            // The first generation predates the takedown: an emergency takedown overrides rollback eligibility.
+            var refused = await op.PostJson($"/publications/{first.PublicationId}/rollback", new { reason = "second export looked broken" });
+            await refused.AssertProblemAsync(HttpStatusCode.Conflict);
+            Assert.Contains("takedown", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            Assert.Null(await PinValueAsync());
+            Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+            Assert.Contains(later, await PublishedBundlesAsync(op));
 
-        var third = await PublishAsync(factory);
-        Assert.True(third.Published, third.Error);
-        Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+            // The second generation was built after the takedown: it is restored and pinned, and nothing is republished.
+            await ClearDirtyAsync(db.Db);
+            await FinishPublishJobAsync();
+            var dirtyBefore = await DirtySinceAsync(db.Db);
+            var rolled = await (await op.PostJson($"/publications/{second.PublicationId}/rollback", new { reason = "third export looked broken" }))
+                .JsonAsync(HttpStatusCode.OK);
+            Assert.Equal(second.PublicationId, rolled.GetProperty("publication").GetProperty("id").GetInt64());
+            Assert.Equal("Current", rolled.GetProperty("publication").GetProperty("state").GetString());
+            Assert.False(rolled.GetProperty("republishQueued").GetBoolean());
+            Assert.True(rolled.GetProperty("pin").GetProperty("pinned").GetBoolean());
+            Assert.Equal(second.PublicationId, rolled.GetProperty("pin").GetProperty("publicationId").GetInt64());
+            Assert.Equal(second.Generation, rolled.GetProperty("pin").GetProperty("generation").GetString());
+            Assert.Equal(Id(second.PublicationId), await PinValueAsync());
+            Assert.Equal(dirtyBefore, await DirtySinceAsync(db.Db));
+            Assert.NotEqual("Pending", (await JobByKeyAsync(db.Db, "publish"))?.State);
+            Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+            Assert.DoesNotContain(later, await PublishedBundlesAsync(op));
+            Assert.Equal(1, await AuditCountAsync(db.Db, "publication.rollback", Id(second.PublicationId)));
+            Assert.Equal(0, await AuditCountAsync(db.Db, "publication.rollback", Id(first.PublicationId)));
 
-        var list = await (await op.Get("/publications")).JsonAsync(HttpStatusCode.OK);
-        Assert.True(list.GetArrayLength() >= 3);
-        var files = await (await op.Get($"/publications/{third.PublicationId}/files")).JsonAsync(HttpStatusCode.OK);
-        Assert.Contains(files.EnumerateArray(), f => f.GetProperty("path").GetString() == "repo.json");
-        await (await op.Get("/publications/999999999/files")).AssertProblemAsync(HttpStatusCode.NotFound);
-        await (await op.PostJson("/publications/999999999/rollback", new { reason = "missing" })).AssertProblemAsync(HttpStatusCode.NotFound);
-        Assert.Equal(1, await AuditCountAsync(db.Db, "publication.rollback", first.PublicationId!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            // The pin is visible to every admin reader.
+            using var auditor = Client(factory, "au", "Auditor");
+            var pin = await (await auditor.Get("/publications/pin")).JsonAsync(HttpStatusCode.OK);
+            Assert.True(pin.GetProperty("pinned").GetBoolean());
+            Assert.Equal(second.PublicationId, pin.GetProperty("publicationId").GetInt64());
+            Assert.Equal(second.Generation, pin.GetProperty("generation").GetString());
+            Assert.Equal("op", pin.GetProperty("pinnedBy").GetString());
+
+            var list = await (await op.Get("/publications")).JsonAsync(HttpStatusCode.OK);
+            Assert.True(list.GetArrayLength() >= 3);
+            var files = await (await op.Get($"/publications/{third.PublicationId}/files")).JsonAsync(HttpStatusCode.OK);
+            Assert.Contains(files.EnumerateArray(), f => f.GetProperty("path").GetString() == "repo.json");
+            await (await op.Get("/publications/999999999/files")).AssertProblemAsync(HttpStatusCode.NotFound);
+            await (await op.PostJson("/publications/999999999/rollback", new { reason = "missing" })).AssertProblemAsync(HttpStatusCode.NotFound);
+
+            // Ending the rollback re-publishes the live catalog and leaves the class database unpinned.
+            var unpinned = await (await op.PostJson("/publications/unpin", new { reason = "exporter fixed" })).JsonAsync(HttpStatusCode.Accepted);
+            Assert.Equal("Publish", unpinned.GetProperty("job").GetString());
+            Assert.True(unpinned.GetProperty("created").GetBoolean());
+            Assert.Null(await PinValueAsync());
+            Assert.NotNull(await DirtySinceAsync(db.Db));
+            Assert.Equal("Pending", (await JobByKeyAsync(db.Db, "publish"))?.State);
+            Assert.Equal(1, await AuditCountAsync(db.Db, "publication.unpin", Id(second.PublicationId)));
+            Assert.False((await (await auditor.Get("/publications/pin")).JsonAsync(HttpStatusCode.OK)).GetProperty("pinned").GetBoolean());
+        }
+        finally
+        {
+            await ClearPinAsync();
+        }
+    }
+
+    [MySqlFact]
+    public async Task A_takedown_while_pinned_releases_the_pin_at_the_next_scheduler_tick()
+    {
+        using var host = new HostFactory(db);
+        using var factory = host.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IEditionCatalog>(new TestEditions())));
+        using var op = Client(factory, "op", "Operator");
+        using var mod = Client(factory, "mo", "Moderator");
+        var a = Unique("com.pinned.a.");
+        var b = Unique("com.pinned.b.");
+        var (_, appA, _, _, _) = await ListingAsync(db.Db, a);
+        try
+        {
+            var first = await PublishAsync(factory, force: true);
+            Assert.True(first.Published, first.Error);
+            await ListingAsync(db.Db, b);
+            var second = await PublishAsync(factory, force: true);
+            Assert.True(second.Published, second.Error);
+
+            await (await op.PostJson($"/publications/{first.PublicationId}/rollback", new { reason = "second export is broken" })).JsonAsync(HttpStatusCode.OK);
+            Assert.Equal(Id(first.PublicationId), await PinValueAsync());
+            Assert.Contains(a, await PublishedBundlesAsync(op));
+
+            // A takedown of a listing the pinned generation serves: the pin must not keep serving it.
+            await (await mod.PostJson("/catalog/moderate", new { targetType = "application", targetId = appA, action = "takedown", reason = "rights holder request" }))
+                .JsonAsync(HttpStatusCode.OK);
+            await ClearDirtyAsync(db.Db);
+            await FinishPublishJobAsync();
+            Assert.Equal(Id(first.PublicationId), await PinValueAsync());
+
+            var scheduler = factory.Services.GetServices<IHostedService>().OfType<SchedulerService>().Single();
+            await scheduler.TickAsync(CancellationToken.None);
+            Assert.Null(await PinValueAsync());
+            Assert.NotNull(await DirtySinceAsync(db.Db));
+            Assert.Equal("Pending", (await JobByKeyAsync(db.Db, "publish"))?.State);
+            Assert.False((await (await op.Get("/publications/pin")).JsonAsync(HttpStatusCode.OK)).GetProperty("pinned").GetBoolean());
+
+            var next = await PublishAsync(factory); // what the queued job runs
+            Assert.True(next.Published, next.Error);
+            var bundles = await PublishedBundlesAsync(op);
+            Assert.DoesNotContain(a, bundles);
+            Assert.Contains(b, bundles);
+        }
+        finally
+        {
+            await ClearPinAsync();
+        }
     }
 
     [MySqlFact]

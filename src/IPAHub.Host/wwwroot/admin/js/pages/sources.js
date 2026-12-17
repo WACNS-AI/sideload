@@ -8,11 +8,21 @@
 
   /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub releases. */
   var textLimitedKeys = ['name', 'developer', 'assetPattern'];
+
+  /** The longest value the server accepts for a text setting (a description is bounded by the whole settings size). */
+  function settingMaxLength(key) {
+    if (textLimitedKeys.indexOf(key) >= 0) return C.sourceSettingsTextMax;
+    if (key === 'subtitle') return C.sourceSettingsSubtitleMax;
+    if (key === 'description') return C.sourceSettingsMaxBytes;
+    return null;
+  }
   var settingsFields = [
     { key: 'bundleId', label: 'Bundle ID', placeholder: 'com.example.app', requiredForGitHub: true,
       help: 'GitHub release lists carry no bundle ID, so it must be stated here.' },
     { key: 'name', label: 'App name', requiredForGitHub: true },
     { key: 'developer', label: 'Developer', help: 'Only if the publisher says so; a build is never labelled with a guessed developer.' },
+    { key: 'subtitle', label: 'Subtitle', help: 'One line shown under the app name, at most ' + C.sourceSettingsSubtitleMax + ' characters.' },
+    { key: 'description', label: 'Description', type: 'textarea', rows: 4, help: 'Several lines are fine. GitHub release lists carry no app description.' },
     { key: 'iconUrl', label: 'Icon URL', type: 'url', placeholder: 'https://' },
     { key: 'category', label: 'Category', type: 'select', options: C.categories },
     { key: 'modification', label: 'Modification', type: 'select', options: C.modifications, help: 'An explicit statement about the builds this source publishes.' },
@@ -57,6 +67,11 @@
     if (obj.iconUrl && !/^https:\/\/\S+$/i.test(obj.iconUrl)) return 'The icon URL must start with https://.';
     var tooLong = ['name', 'developer', 'assetPattern'].filter(function (k) { return obj[k] && obj[k].length > C.sourceSettingsTextMax; });
     if (tooLong.length) return tooLong[0] + ' must be at most ' + C.sourceSettingsTextMax + ' characters.';
+    if (obj.subtitle && obj.subtitle.length > C.sourceSettingsSubtitleMax) return 'subtitle must be at most ' + C.sourceSettingsSubtitleMax + ' characters.';
+    if (obj.subtitle && /[\u0000-\u001f\u007f]/.test(obj.subtitle)) return 'subtitle must be a single line.';
+    if (new window.TextEncoder().encode(JSON.stringify(obj)).length > C.sourceSettingsMaxBytes) {
+      return 'The adapter settings must be at most ' + C.sourceSettingsMaxBytes + ' bytes in total; shorten the description.';
+    }
     return null;
   }
 
@@ -220,12 +235,13 @@
           fields.push({
             name: 'settings_' + f.key, label: f.label + (f.requiredForGitHub ? ' (required for GitHub releases)' : ''), optionalHint: !f.requiredForGitHub,
             type: f.type || 'text', options: f.options, placeholderOption: f.type === 'select' ? (f.unsetLabel || 'Not set') : undefined,
-            placeholder: f.placeholder, help: f.help, maxLength: textLimitedKeys.indexOf(f.key) >= 0 ? C.sourceSettingsTextMax : null, spellcheck: false,
+            placeholder: f.placeholder, help: f.help, rows: f.rows, maxLength: settingMaxLength(f.key), spellcheck: f.type === 'textarea' ? undefined : false,
             validate: function (v, all) {
               if (all.format !== C.sourceSettingsFormat) return null;
               if (f.requiredForGitHub && IH.isBlank(v)) return 'Required for GitHub releases sources.';
               if (f.key === 'bundleId' && !bundlePattern.test(v)) return 'Enter a bundle ID such as com.example.app.';
               if (f.key === 'iconUrl' && v && !/^https:\/\/\S+$/i.test(v)) return 'Enter an https:// URL or leave it empty.';
+              if (f.key === 'subtitle' && v && /[\u0000-\u001f\u007f]/.test(v)) return 'Keep the subtitle to a single line.';
               return null;
             }
           });
@@ -378,8 +394,13 @@
           if (f.type === 'select') {
             control = IH.fillSelect(h('select', { 'class': 'form-select' }), f.options, { anyLabel: f.unsetLabel || 'Not set' });
             control.value = current === undefined || current === null ? '' : String(current);
+          } else if (f.type === 'textarea') {
+            // Multi-line: a textarea keeps the line breaks an input would flatten.
+            control = h('textarea', { 'class': 'form-control', rows: String(f.rows || 3), maxlength: String(settingMaxLength(f.key)), autocomplete: 'off' });
+            control.value = current === undefined || current === null ? '' : String(current);
           } else {
-            control = h('input', { 'class': 'form-control', type: f.type || 'text', maxlength: textLimitedKeys.indexOf(f.key) >= 0 ? String(C.sourceSettingsTextMax) : null,
+            var max = settingMaxLength(f.key);
+            control = h('input', { 'class': 'form-control', type: f.type || 'text', maxlength: max === null ? null : String(max),
               placeholder: f.placeholder || null, spellcheck: 'false', autocomplete: 'off' });
             control.value = current === undefined || current === null ? '' : String(current);
           }

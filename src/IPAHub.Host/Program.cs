@@ -51,8 +51,10 @@ try
         return 0;
     }
 
+    // Start-up migrations alert the configured channels when the database cannot be reached (the outage probe loop does
+    // not run yet), then rethrow so the process exits.
     if (app.Configuration.GetValue("Database:MigrateOnStart", true))
-        await app.Services.GetRequiredService<MigrationRunner>().MigrateAsync(CancellationToken.None);
+        await IPAHub.Host.Operations.StartupDatabaseAlert.MigrateOrAlertAsync(app.Services, CancellationToken.None);
 
     await app.Services.RunStartupTasksAsync(CancellationToken.None);
 

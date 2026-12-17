@@ -88,6 +88,7 @@ public partial class AdminContractParityTests
         Assert.Equal(AdminLimits.SettingValueMax, JsInt("settingValueMax"));
         Assert.Equal(AdminLimits.SourceSettingsMaxBytes, JsInt("sourceSettingsMaxBytes"));
         Assert.Equal(AdminLimits.SourceSettingsTextMax, JsInt("sourceSettingsTextMax"));
+        Assert.Equal(AdminLimits.SourceSettingsSubtitleMax, JsInt("sourceSettingsSubtitleMax"));
         Assert.Equal(AdminLimits.PageLimitDefault, JsInt("pageLimit"));
         Assert.Equal(SettingValues.Hidden, JsString("hiddenSettingValue"));
         Assert.Equal(ReportStates.Open, JsString("reportOpenState"));

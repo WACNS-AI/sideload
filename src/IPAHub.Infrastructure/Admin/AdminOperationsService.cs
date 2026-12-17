@@ -16,8 +16,6 @@ namespace IPAHub.Infrastructure.Admin;
 /// </summary>
 public sealed class AdminOperationsService(
     Db db,
-    IJobQueue jobs,
-    ICatalogState catalog,
     IPublicationRepository publications,
     PublicationService publisher,
     SystemMetrics metrics,
@@ -61,6 +59,29 @@ public sealed class AdminOperationsService(
     public async Task<IReadOnlyList<PublicationDto>> ListPublicationsAsync(int? limit, CancellationToken ct) =>
         (await publications.ListAsync(Math.Clamp(limit ?? 50, 1, 200), ct)).Select(ToDto).ToList();
 
+    /// <summary>The rollback pin: which publication it holds, since when and by whom. Not pinned → only Pinned (false).</summary>
+    public async Task<PublicationPinDto> GetPinAsync(CancellationToken ct)
+    {
+        var pin = await publisher.GetPinAsync(ct);
+        if (pin is null) return NotPinned;
+        var pinned = await publications.GetAsync(pin.PublicationId, ct);
+        return ToDto(pin, pinned?.Generation);
+    }
+
+    private static readonly PublicationPinDto NotPinned = new(false, null, null, null, null);
+
+    private static PublicationPinDto ToDto(PublicationPin pin, string? generation) =>
+        new(true, pin.PublicationId, generation, pin.PinnedAt, pin.PinnedBy);
+
+    /// <summary>Reads the publish job's state (locking its row) and reports whether an enqueue on this transaction creates
+    /// or re-arms a job (false when one is already pending or running), as <c>IJobQueue.EnqueueAsync</c> reports it.</summary>
+    private static async Task<bool> PublishJobWillBeCreatedAsync(MySqlConnection c, MySqlTransaction tx)
+    {
+        var state = await c.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
+            "SELECT State FROM ScheduledJobs WHERE IdempotencyKey = @key FOR UPDATE", new { key = AdminCatalogService.PublishKey }, tx));
+        return state is null || !(state == nameof(JobState.Pending) || state == nameof(JobState.Leased));
+    }
+
     public async Task<AdminResult<IReadOnlyList<PublicationFileDto>>> PublicationFilesAsync(long id, CancellationToken ct)
     {
         if (await publications.GetAsync(id, ct) is null) return AdminResult<IReadOnlyList<PublicationFileDto>>.NotFound($"Publication {id} not found.");
@@ -72,20 +93,27 @@ public sealed class AdminOperationsService(
             .Select(f => new PublicationFileDto(f.Path, f.Format, f.FilterKey, f.SizeBytes, f.Sha256, f.EntryCount)).ToList());
     }
 
-    /// <summary>Queues a publication. The catalog is marked dirty first so the publisher builds a new generation even
-    /// when nothing changed since the last one (an explicit operator request). While a rollback pins publication this is
-    /// the runbook's "fix forward, then generate": the pin is removed (audited) so the queued publication replaces the
-    /// rolled-back generation.</summary>
+    /// <summary>Queues a publication. The catalog is marked dirty so the publisher builds a new generation even when
+    /// nothing changed since the last one (an explicit operator request); the dirty mark, the job and the audit row commit
+    /// together. While a rollback pins publication this is the runbook's "fix forward, then generate": the pin is removed
+    /// (audited) so the queued publication replaces the rolled-back generation.</summary>
     public async Task<AdminResult<QueuedView>> GenerateAsync(string? reason, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
         var unpinned = await publisher.UnpinAsync(ct);
         var now = clock.GetUtcNow();
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var created = await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
-            CancellationToken.None, maxAttempts: 3);
-        await audit.AuditAsync(actor, "publication.generate", "Publication", null, reason!, unpinned is null ? null : new { PinnedId = unpinned.PublicationId },
-            new { Queued = AdminCatalogService.PublishKey, Unpinned = unpinned is not null }, now);
+        // Not cancellable: once the pin is gone the publication that replaces the pinned generation must be queued.
+        var created = await db.InTransactionAsync(async (c, tx) =>
+        {
+            // CatalogState before ScheduledJobs: the lock order of every admin change that also publishes (moderation).
+            await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, CancellationToken.None);
+            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
+            await AdminTransactional.EnqueuePublishAsync(c, tx, now, CancellationToken.None);
+            await audit.AuditAsync(c, tx, actor, "publication.generate", "Publication", null, reason!,
+                unpinned is null ? null : new { PinnedId = unpinned.PublicationId }, new { Queued = AdminCatalogService.PublishKey, Unpinned = unpinned is not null },
+                now);
+            return willCreate;
+        }, CancellationToken.None);
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.Publish), null, created));
     }
 
@@ -115,10 +143,16 @@ public sealed class AdminOperationsService(
 
         var now = clock.GetUtcNow();
         var restored = (await publications.GetAsync(id, CancellationToken.None))!;
-        await audit.AuditAsync(actor, "publication.rollback", "Publication", id.ToString(CultureInfo.InvariantCulture), reason!,
-            new { CurrentId = previous?.Id, CurrentGeneration = previous?.Generation },
-            new { CurrentId = outcome.PublicationId, CurrentGeneration = outcome.Generation, Pinned = true }, now);
-        return AdminResult<RollbackView>.Ok(new RollbackView(ToDto(restored), false));
+        var pin = await publisher.GetPinAsync(CancellationToken.None);
+        await db.InTransactionAsync(async (c, tx) =>
+        {
+            await audit.AuditAsync(c, tx, actor, "publication.rollback", "Publication", id.ToString(CultureInfo.InvariantCulture), reason!,
+                new { CurrentId = previous?.Id, CurrentGeneration = previous?.Generation },
+                new { CurrentId = outcome.PublicationId, CurrentGeneration = outcome.Generation, Pinned = pin?.PublicationId == id }, now);
+            return 0;
+        }, CancellationToken.None);
+        return AdminResult<RollbackView>.Ok(new RollbackView(ToDto(restored), false,
+            pin is not null && pin.PublicationId == id ? ToDto(pin, restored.Generation) : NotPinned));
     }
 
     /// <summary>Ends a rollback: removes the pin, marks the catalog dirty and queues a publication now, so the live
@@ -129,10 +163,17 @@ public sealed class AdminOperationsService(
         var pin = await publisher.UnpinAsync(ct);
         if (pin is null) return AdminResult<QueuedView>.Conflict("Publication is not pinned.");
         var now = clock.GetUtcNow();
-        var created = await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
-            CancellationToken.None, maxAttempts: 3);
-        await audit.AuditAsync(actor, "publication.unpin", "Publication", pin.PublicationId.ToString(CultureInfo.InvariantCulture), reason!,
-            new { PinnedId = pin.PublicationId, pin.PinnedAt, pin.PinnedBy }, new { Queued = AdminCatalogService.PublishKey }, now);
+        // Not cancellable: the pin is already gone, so the re-publication and its audit row must be recorded.
+        var created = await db.InTransactionAsync(async (c, tx) =>
+        {
+            // CatalogState before ScheduledJobs: the lock order of every admin change that also publishes (moderation).
+            await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, CancellationToken.None);
+            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
+            await AdminTransactional.EnqueuePublishAsync(c, tx, now, CancellationToken.None);
+            await audit.AuditAsync(c, tx, actor, "publication.unpin", "Publication", pin.PublicationId.ToString(CultureInfo.InvariantCulture), reason!,
+                new { PinnedId = pin.PublicationId, pin.PinnedAt, pin.PinnedBy }, new { Queued = AdminCatalogService.PublishKey }, now);
+            return willCreate;
+        }, CancellationToken.None);
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.Publish), null, created));
     }
 
@@ -197,17 +238,21 @@ public sealed class AdminOperationsService(
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<JobDto>.Invalid(reasonError);
         var now = clock.GetUtcNow();
-        JobRow before;
+        JobRow after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
-                var job = await c.QuerySingleOrDefaultAsync<JobRow>(new CommandDefinition(
+                var before = await c.QuerySingleOrDefaultAsync<JobRow>(new CommandDefinition(
                     $"SELECT {JobColumns} FROM ScheduledJobs WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
                     ?? throw AdminRejection.NotFound($"Job {id} not found.");
-                if (conflict(EnumText.Parse<JobState>(job.State)) is { } message) throw AdminRejection.Conflict(message);
+                if (conflict(EnumText.Parse<JobState>(before.State)) is { } message) throw AdminRejection.Conflict(message);
                 await c.ExecuteAsync(new CommandDefinition(sql, new { id, now = now.UtcDateTime }, tx, cancellationToken: ct));
-                return job;
+                var changed = await c.QuerySingleAsync<JobRow>(new CommandDefinition(
+                    $"SELECT {JobColumns} FROM ScheduledJobs WHERE Id = @id", new { id }, tx, cancellationToken: ct));
+                await audit.AuditAsync(c, tx, actor, auditAction, "Job", id.ToString(CultureInfo.InvariantCulture), reason!,
+                    new { before.State, before.Attempts, Type = before.JobType, before.EntityId }, new { changed.State, changed.Attempts }, now);
+                return changed;
             }, ct);
         }
         catch (AdminRejection r)
@@ -215,10 +260,6 @@ public sealed class AdminOperationsService(
             return r.ToResult<JobDto>();
         }
 
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        var after = await conn.QuerySingleAsync<JobRow>(new CommandDefinition($"SELECT {JobColumns} FROM ScheduledJobs WHERE Id = @id", new { id }));
-        await audit.AuditAsync(actor, auditAction, "Job", id.ToString(CultureInfo.InvariantCulture), reason!,
-            new { before.State, before.Attempts, Type = before.JobType, before.EntityId }, new { after.State, after.Attempts }, now);
         return AdminResult<JobDto>.Ok(after.ToDto());
     }
 
@@ -313,10 +354,10 @@ public sealed class AdminOperationsService(
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<IncidentDto>.Invalid(reasonError);
         var now = clock.GetUtcNow();
-        IncidentRow before;
+        IncidentRow after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var i = await c.QuerySingleOrDefaultAsync<IncidentRow>(new CommandDefinition(
                     $"SELECT {IncidentColumns} FROM Incidents WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -324,7 +365,10 @@ public sealed class AdminOperationsService(
                 if (i.State == IncidentStates.Resolved) throw AdminRejection.Conflict($"Incident {id} is already resolved.");
                 await c.ExecuteAsync(new CommandDefinition("UPDATE Incidents SET State = @resolved, ResolvedAt = @now WHERE Id = @id",
                     new { resolved = IncidentStates.Resolved, now = now.UtcDateTime, id }, tx, cancellationToken: ct));
-                return i;
+                await audit.AuditAsync(c, tx, actor, "incident.resolve", "Incident", id.ToString(CultureInfo.InvariantCulture), reason!, new { i.State },
+                    new { State = IncidentStates.Resolved }, now);
+                return await c.QuerySingleAsync<IncidentRow>(new CommandDefinition(
+                    $"SELECT {IncidentColumns} FROM Incidents WHERE Id = @id", new { id }, tx, cancellationToken: ct));
             }, ct);
         }
         catch (AdminRejection r)
@@ -332,11 +376,7 @@ public sealed class AdminOperationsService(
             return r.ToResult<IncidentDto>();
         }
 
-        await audit.AuditAsync(actor, "incident.resolve", "Incident", id.ToString(CultureInfo.InvariantCulture), reason!, new { before.State },
-            new { State = IncidentStates.Resolved }, now);
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        return AdminResult<IncidentDto>.Ok((await conn.QuerySingleAsync<IncidentRow>(new CommandDefinition(
-            $"SELECT {IncidentColumns} FROM Incidents WHERE Id = @id", new { id }))).ToDto());
+        return AdminResult<IncidentDto>.Ok(after.ToDto());
     }
 
     // ------------------------------------------------------------------ settings
@@ -372,10 +412,11 @@ public sealed class AdminOperationsService(
         if (req.ExpectedVersion < 0) return AdminResult<SettingDto>.Invalid("expectedVersion must be 0 (new key) or the current version.");
 
         var now = clock.GetUtcNow();
-        string? beforeValue;
+        var sensitive = AdminValidation.IsSensitiveSettingKey(key!);
+        SettingRow after;
         try
         {
-            beforeValue = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var current = await c.QuerySingleOrDefaultAsync<SettingRow>(new CommandDefinition(
                     "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings WHERE `Key` = @key FOR UPDATE", new { key }, tx,
@@ -391,7 +432,13 @@ public sealed class AdminOperationsService(
                     await c.ExecuteAsync(new CommandDefinition(
                         "UPDATE SystemSettings SET Value = @value, Version = Version + 1, UpdatedAt = @now, UpdatedBy = @by WHERE `Key` = @key AND Version = @expected",
                         new { key, value = req.Value, now = now.UtcDateTime, by = actor.Name, expected = req.ExpectedVersion }, tx, cancellationToken: ct));
-                return current?.Value;
+                var written = await c.QuerySingleAsync<SettingRow>(new CommandDefinition(
+                    "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings WHERE `Key` = @key", new { key }, tx, cancellationToken: ct));
+                var beforeValue = current?.Value;
+                await audit.AuditAsync(c, tx, actor, "settings.update", "Setting", key, req.Reason!,
+                    new { Value = sensitive && beforeValue is not null ? HiddenValue : beforeValue, Version = req.ExpectedVersion },
+                    new { Value = sensitive ? HiddenValue : req.Value, written.Version }, now);
+                return written;
             }, ct);
         }
         catch (AdminRejection r)
@@ -403,13 +450,6 @@ public sealed class AdminOperationsService(
             return AdminResult<SettingDto>.Conflict($"Setting '{key}' was created concurrently; reload and retry.");
         }
 
-        var sensitive = AdminValidation.IsSensitiveSettingKey(key!);
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        var after = await conn.QuerySingleAsync<SettingRow>(new CommandDefinition(
-            "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings WHERE `Key` = @key", new { key }));
-        await audit.AuditAsync(actor, "settings.update", "Setting", key, req.Reason,
-            new { Value = sensitive && beforeValue is not null ? HiddenValue : beforeValue, Version = req.ExpectedVersion },
-            new { Value = sensitive ? HiddenValue : req.Value, after.Version }, now);
         return AdminResult<SettingDto>.Ok(after.ToDto());
     }
 

@@ -15,7 +15,7 @@ namespace IPAHub.Infrastructure.Http;
 public sealed class FetcherOptions
 {
     public const string Section = "Fetcher";
-    public string UserAgent { get; set; } = "IPAHub/1.0 (+metadata aggregator; respects robots and Retry-After)";
+    public string UserAgent { get; set; } = "Sideload/1.0 (+https://sideload.wacns.com; metadata aggregator)";
     public int MaxRedirects { get; set; } = 5;
     /// <summary>Allow plain http upstreams. Off by default (spec §14: HTTPS by default).</summary>
     public bool AllowHttp { get; set; }

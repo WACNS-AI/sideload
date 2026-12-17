@@ -154,8 +154,9 @@
       invalid_code: 'That code was not accepted. Wait for the next code and try again.'
     }),
 
-    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson (GitHub releases needs bundleId; the UI also asks for name). */
-    sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
+    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub releases needs
+       bundleId; the UI also asks for name). */
+    sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
     sourceSettingsFormat: 'GitHubReleases',
 
     /* SettingValues.Hidden: SettingDto.Value of a secret-looking key. */
@@ -168,7 +169,9 @@
     pollOverrideMax: 1440,
     settingValueMax: 4000,
     sourceSettingsMaxBytes: 4096,
+    /* Longest name, developer and assetPattern; longest subtitle. A description is bounded only by sourceSettingsMaxBytes. */
     sourceSettingsTextMax: 200,
+    sourceSettingsSubtitleMax: 300,
 
     /* Auth routes (under apiBase). Request and response names are exactly those of AdminContracts.cs. */
     auth: Object.freeze({
