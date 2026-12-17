@@ -23,7 +23,7 @@ equal() { # equal <description> <expected> <actual>
 }
 
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap '[[ -n "${KEEP_TMP:-}" ]] || rm -rf "$tmp"' EXIT
 
 # The deploy scripts are libraries when sourced: main() does not run.
 # shellcheck source=deploy/backup.sh
@@ -133,14 +133,60 @@ if command -v openssl >/dev/null; then
   gzip -dc "$tmp/plain.sql.gz" | gzip | encrypt_stream > "$tmp/x.sql.gz.enc"
   equal "decrypts to the dump" "$(gzip -dc "$tmp/plain.sql.gz")" "$(plain_dump "$tmp/x.sql.gz.enc")"
   check "encrypted file is not gzip" bash -c "! gzip -t '$tmp/x.sql.gz.enc' 2>/dev/null"
-  BACKUP_PASSPHRASE='wrong-passphrase-0123456789'
-  equal "wrong passphrase yields no dump" "" "$(plain_dump "$tmp/x.sql.gz.enc" 2>/dev/null | tail -c 100 | grep -o 'Dump completed')"
+  equal "wrong passphrase yields no dump" "" \
+    "$(BACKUP_PASSPHRASE='wrong-passphrase-0123456789' plain_dump "$tmp/x.sql.gz.enc" 2>/dev/null | tail -c 100 | grep -o 'Dump completed')"
   unset BACKUP_PASSPHRASE
   refute "encrypted file without passphrase refused" bash -c ". '$REPO/deploy/backup.sh'; plain_dump '$tmp/x.sql.gz.enc'"
   equal "plain file read as is" "$(gzip -dc "$tmp/plain.sql.gz")" "$(plain_dump "$tmp/plain.sql.gz")"
 else
   echo "   skipped: openssl not installed"
 fi
+
+echo "== backup and restore drill, end to end with Docker stubbed"
+# Runs backup_main and drill_main for real (traps, files, checksums, encryption, retention, history rows) against a
+# fake "docker compose exec" / "docker" that print a small dump and answer the sanity queries.
+sim="$tmp/sim"
+mkdir -p "$sim/backups"
+(
+  # shellcheck source=deploy/restore-drill.sh
+  . "$REPO/deploy/restore-drill.sh"
+  set +e
+  id() { echo 0; }
+  load_env() { :; }
+  BACKUP_DIR="$sim/backups" BACKUP_LOG="$sim/backup.log" DRILL_LOG="$sim/drill.log"
+  export BACKUP_PASSPHRASE='sim-passphrase-0123456789'
+  : > "$sim/history"
+  compose() { # the only Docker access backup.sh has: mysqldump prints a dump, mysql reads SQL
+    if [[ "$*" == *mysqldump* ]]; then printf -- '-- MySQL dump\nCREATE TABLE t (i INT);\n-- Dump completed on now\n'
+    else cat >/dev/null; fi
+  }
+  db_sql() { local sql; sql=$(cat); printf '%s\n' "$sql" >> "$sim/history"; [[ "$sql" == SELECT* ]] && echo 1; return 0; }
+  for d in 20261201 20261202; do : > "$sim/backups/ipahub-$d-033000.sql.gz"; done # old dumps for retention
+  ( backup_main ) > /dev/null 2>&1
+  echo "backup_exit=$?" > "$sim/result"
+  docker() { [[ "$1" == exec && "$*" == *" -i "* ]] && cat > "$sim/loaded.sql"; return 0; }
+  drill_sql() { case "$1" in *information_schema*) echo 1 ;; "SELECT 1") echo 1 ;; *) echo 3 ;; esac; }
+  ( drill_main ) > /dev/null 2>&1
+  echo "drill_exit=$?" >> "$sim/result"
+  drill_sql() { case "$1" in *table_name=\'Publications\'*) echo 0 ;; *information_schema*) echo 1 ;; *) echo 3 ;; esac; }
+  ( drill_main ) > /dev/null 2>&1
+  echo "drill_missing_table_exit=$?" >> "$sim/result"
+)
+made=$(find "$sim/backups" -maxdepth 1 -name 'ipahub-*.sql.gz.enc' -printf '%f\n')
+equal "backup exit code" "backup_exit=0" "$(grep backup_exit "$sim/result")"
+check "one encrypted dump written" test -n "$made"
+check "checksum file verifies" bash -c "cd '$sim/backups' && sha256sum -c --status '$made.sha256'"
+refute "no partial file left" bash -c "ls -A '$sim/backups' | grep -q partial"
+check "the dump decrypts" bash -c "BACKUP_PASSPHRASE='sim-passphrase-0123456789'; export BACKUP_PASSPHRASE; . '$REPO/deploy/backup.sh'; plain_dump '$sim/backups/$made' | grep -q 'Dump completed'"
+check "retention kept the two old dumps (within 7 days with dumps)" test -f "$sim/backups/ipahub-20261201-033000.sql.gz"
+check "history row Succeeded" grep -q "'Succeeded', '$made', [0-9]*, '[0-9a-f]\{64\}', 'encrypted=yes, offsite=off');" "$sim/history"
+equal "drill exit code" "drill_exit=0" "$(grep '^drill_exit' "$sim/result")"
+check "drill loaded the dump" grep -q 'Dump completed' "$sim/loaded.sql"
+check "drill recorded Passed" grep -q "RestoreStatus = 'Passed' WHERE StorageKey = '$made'" "$sim/history"
+check "drill log has the result" grep -q 'result: Passed' "$sim/drill.log"
+check "drill log has row counts" grep -q 'Sources=3' "$sim/drill.log"
+equal "missing table fails the drill" "drill_missing_table_exit=1" "$(grep missing_table "$sim/result")"
+check "failed drill recorded Failed" grep -q "RestoreStatus = 'Failed' WHERE StorageKey = '$made'" "$sim/history"
 
 echo "== CI host-key helper"
 kh="$REPO/scripts/ci/known-hosts.sh"

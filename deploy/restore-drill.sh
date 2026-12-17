@@ -41,7 +41,9 @@ drill_main() {
   log "== ipahub restore drill"
   load_env
 
-  local name=${1:-} file image password started counts="" status=Failed t present n migrations
+  # Globals, not locals: the EXIT trap (finish) reads them after drill_main has returned.
+  name=${1:-} counts="" status=Failed
+  local file image password started t present n migrations
   if [[ -z "$name" ]]; then
     name=$(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$BACKUP_NAME_RE" | LC_ALL=C sort | tail -n 1 || true)
   fi
