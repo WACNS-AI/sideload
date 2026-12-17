@@ -1,0 +1,24 @@
+# The build context needs only: global.json, Directory.*.props, src/ and database/migrations/ (see Dockerfile).
+**/bin/
+**/obj/
+.git/
+.github/
+.vs/
+.idea/
+.claude/
+tests/
+docs/
+deploy/
+scripts/
+artifacts/
+TestResults/
+data/
+publications/
+**/*.user
+**/appsettings.Development.json
+.env
+.env.*
+*.pem
+id_*
+Dockerfile
+.dockerignore

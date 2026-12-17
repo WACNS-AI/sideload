@@ -1,0 +1,113 @@
+# IPAHub on the owner's shared Oracle server: its own MySQL, the app and its own cloudflared tunnel, on a private
+# network, as the compose project "ipahub" in /opt/ipahub. It shares only the machine with the "kingshot" and
+# "ipabot" projects: no shared network, volume, folder or database. No port is published; web traffic arrives through
+# the Cloudflare tunnel (public hostname -> http://app:8080).
+#
+# Values come from /opt/ipahub/.env, which the deploy job writes from GitHub secrets/variables (docs/deploy.md).
+# Always run it as:  docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env <command>
+name: ipahub
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    # Pinned to an exact 8.0 patch (the same one the owner's other project documents); never roll the data directory
+    # back to an older version. Override with MYSQL_IMAGE in .env only to move forward.
+    image: ${MYSQL_IMAGE:-mysql:8.0.44}
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=60
+      - --performance-schema=OFF
+      - --skip-name-resolve
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
+      MYSQL_DATABASE: ipahub
+      MYSQL_USER: ipahub
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
+    volumes:
+      - /var/lib/ipahub-mysql:/var/lib/mysql
+    # No published port: reachable only from this project's network (and "docker compose exec" on the server).
+    healthcheck:
+      # 127.0.0.1, not the socket: during first-time initialisation the entrypoint's temporary server listens on the
+      # socket only, so the check stays unhealthy until the real server is up. mysqladmin ping exits 0 even when
+      # access is denied, so no password is needed here.
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    mem_limit: 768m
+    memswap_limit: 768m
+    # Relative CPU weight under contention (default 1024): the owner's live site wins. No effect while idle.
+    cpu_shares: 256
+    # A stop flushes the buffer pool; SIGKILL is crash-safe but makes the next start slower.
+    stop_grace_period: 60s
+    networks: [ipahub]
+
+  app:
+    image: ghcr.io/wacns-ai/ipahub:${IMAGE_TAG:?IMAGE_TAG is required (deploy/setup.sh writes it)}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    # The health check is the image's own HEALTHCHECK (Dockerfile). Compose does not restart an unhealthy container;
+    # the ipahub-heal cron job (deploy/setup.sh) does, for this project's app only.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - /opt/ipahub/data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    pids_limit: 512
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
+    cpu_shares: 256
+    # The .NET host's own shutdown timeout is 30 s (workers release their job leases); the rest is margin.
+    stop_grace_period: 45s
+    environment:
+      # Pool capped below the server's max_connections=60 (the migration one-off and backups need a few too).
+      Database__ConnectionString: "Server=db;Port=3306;Database=ipahub;User ID=ipahub;Password=${MYSQL_PASSWORD:?MYSQL_PASSWORD is required};CharSet=utf8mb4;Maximum Pool Size=40"
+      Storage__Root: /data
+      # Required: exports carry absolute URLs; a localhost default would leak into published files.
+      Publication__BaseUrl: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (GitHub variable)}
+      Admin__InitialPassword: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD is required}
+      # Only cloudflared, on this network, may tell the app the visitor's real IP (X-Forwarded-For).
+      ForwardedHeaders__KnownNetworks__0: ${IPAHUB_SUBNET:-172.31.250.0/24}
+    networks: [ipahub]
+
+  cloudflared:
+    # Pinned release; override with CLOUDFLARED_TAG in .env (a GitHub variable) to move to a newer one.
+    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2026.10.4}
+    restart: unless-stopped
+    logging: *logging
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN is required}
+    depends_on: [app]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpu_shares: 256
+    networks: [ipahub]
+
+networks:
+  ipahub:
+    ipam:
+      config:
+        # Fixed so the app can trust forwarded headers from exactly this network. Must not overlap any other Docker
+        # network on the server (kingshot uses 172.30.0.0/24); deploy/setup.sh checks before starting.
+        - subnet: ${IPAHUB_SUBNET:-172.31.250.0/24}
