@@ -1,0 +1,91 @@
+using System.Net;
+using IPAHub.Host.Health;
+using IPAHub.Host.Modules;
+using IPAHub.Host.Publication;
+using IPAHub.Host.Workers;
+using Microsoft.AspNetCore.HttpOverrides;
+using Serilog;
+
+namespace IPAHub.Host;
+
+/// <summary>Composition root for the web host. Feature modules hook in through <see cref="HostModules"/>.</summary>
+public static class HostSetup
+{
+    public static IServiceCollection AddIpaHubHost(this IServiceCollection services, IConfiguration config, IWebHostEnvironment env)
+    {
+        services.AddOptions<WorkerOptions>().Bind(config.GetSection(WorkerOptions.Section));
+        services.AddProblemDetails();
+        services.AddHttpContextAccessor();
+
+        // Behind cloudflared on a private Docker network: trust X-Forwarded-* only from the configured network.
+        services.Configure<ForwardedHeadersOptions>(o =>
+        {
+            o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+            o.KnownIPNetworks.Clear();
+            o.KnownProxies.Clear();
+            foreach (var cidr in config.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [])
+                if (System.Net.IPNetwork.TryParse(cidr, out var net)) o.KnownIPNetworks.Add(net);
+        });
+
+        // Core background work.
+        services.AddHostedService<SchedulerService>();
+        services.AddHostedService<JobWorker>();
+        services.AddScoped<FetchSourceJobHandler>();
+        services.AddScoped<IJobHandler>(sp => sp.GetRequiredService<FetchSourceJobHandler>());
+        services.AddScoped<PublishJobHandler>();
+        services.AddScoped<IJobHandler>(sp => sp.GetRequiredService<PublishJobHandler>());
+
+        services.AddHealthEndpoints();
+        HostModules.AddAll(services, config, env);
+        return services;
+    }
+
+    public static WebApplication UseIpaHubPipeline(this WebApplication app)
+    {
+        app.UseForwardedHeaders();
+        app.UseSerilogRequestLogging(o =>
+        {
+            // Never log query strings (may contain tokens).
+            o.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0} ms";
+        });
+        app.UseExceptionHandler();
+        app.UseStatusCodePages();
+        HostModules.UseAll(app);
+        app.MapHealthEndpoints();
+        app.MapPublicationFiles();
+        HostModules.MapAll(app);
+        return app;
+    }
+
+    /// <summary>One-time start-up work after migrations (e.g. creating the owner account). Runs before listening.</summary>
+    public static async Task RunStartupTasksAsync(this IServiceProvider services, CancellationToken ct)
+    {
+        await using var scope = services.CreateAsyncScope();
+        foreach (var task in scope.ServiceProvider.GetServices<IStartupTask>())
+            await task.RunAsync(ct);
+    }
+}
+
+public interface IStartupTask
+{
+    Task RunAsync(CancellationToken ct);
+}
+
+/// <summary>Docker HEALTHCHECK: exit 0 when /health/live answers 200 within 8 s.</summary>
+public static class HealthProbe
+{
+    public static async Task<int> RunAsync()
+    {
+        var port = Environment.GetEnvironmentVariable("ASPNETCORE_HTTP_PORTS")?.Split(';', ',')[0] ?? "8080";
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            using var resp = await http.GetAsync($"http://127.0.0.1:{port}/health/live");
+            return resp.StatusCode == HttpStatusCode.OK ? 0 : 1;
+        }
+        catch (Exception)
+        {
+            return 1;
+        }
+    }
+}

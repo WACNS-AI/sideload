@@ -1,0 +1,209 @@
+using Dapper;
+using IPAHub.Application.Ports;
+using IPAHub.Application.Publication;
+using IPAHub.Domain;
+using Microsoft.Extensions.Options;
+
+namespace IPAHub.Infrastructure.Persistence;
+
+public sealed class CatalogOptions
+{
+    public const string Section = "Catalog";
+    /// <summary>How long a listing stays published after its source stopped listing it (spec §8 grace period).</summary>
+    public int AbsentGraceDays { get; set; } = 7;
+    /// <summary>Versions per listing kept in exports.</summary>
+    public int MaxVersionsPerListing { get; set; } = 25;
+}
+
+/// <summary>
+/// Loads every publishable listing in one REPEATABLE READ transaction so all exports of a publication come from one
+/// consistent catalog revision (spec §11). Eligibility is enforced in SQL and re-checked with
+/// <see cref="PublicationPolicy"/> in code.
+/// </summary>
+public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICatalogReader, ICatalogState
+{
+    private sealed class Row
+    {
+        public long AppId { get; set; }
+        public string AppName { get; set; } = "";
+        public string Bundle { get; set; } = "";
+        public string? Subtitle { get; set; }
+        public string? Description { get; set; }
+        public string? IconUrl { get; set; }
+        public string Category { get; set; } = "";
+        public DateTime AppUpdatedAt { get; set; }
+        public string? Developer { get; set; }
+        public long VariantId { get; set; }
+        public string VariantKey { get; set; } = "";
+        public string VariantLabel { get; set; } = "";
+        public string Modification { get; set; } = "";
+        public string Provenance { get; set; } = "";
+        public long VersionId { get; set; }
+        public string VersionRaw { get; set; } = "";
+        public string BuildRaw { get; set; } = "";
+        public DateTime? ReleaseDate { get; set; }
+        public string? MinOS { get; set; }
+        public string? Changelog { get; set; }
+        public DateTime FirstSeenAt { get; set; }
+        public string Url { get; set; } = "";
+        public long? SizeBytes { get; set; }
+        public string? Sha256 { get; set; }
+        public string LinkState { get; set; } = "";
+        public string LinkRights { get; set; } = "";
+        public long SourceId { get; set; }
+        public string SourceTrust { get; set; } = "";
+        public string SourceStatus { get; set; } = "";
+        public string SourceRights { get; set; } = "";
+        public string Eligibility { get; set; } = "";
+        public decimal? SourceScore { get; set; }
+    }
+
+    public async Task<CatalogSnapshot> LoadSnapshotAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var grace = now.UtcDateTime.AddDays(-options.Value.AbsentGraceDays);
+        var maxVersions = Math.Max(1, options.Value.MaxVersionsPerListing);
+        await using var c = await db.OpenAsync(ct);
+        await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+
+        var revision = await c.ExecuteScalarAsync<long>(new CommandDefinition("SELECT Revision FROM CatalogState WHERE Id = 1", transaction: tx, cancellationToken: ct));
+
+        var rows = await c.QueryAsync<Row>(new CommandDefinition("""
+            SELECT a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle, a.Subtitle, a.Description, a.IconUrl, a.Category,
+                   a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer,
+                   v.Id AS VariantId, v.VariantKey, v.Label AS VariantLabel, v.ModificationType AS Modification, v.ProvenanceState AS Provenance,
+                   ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.MinOS, ver.Changelog, ver.FirstSeenAt,
+                   l.Url, l.SizeBytes, COALESCE(l.Sha256Observed, l.Sha256Claimed) AS Sha256, l.State AS LinkState, l.RightsState AS LinkRights,
+                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.Status AS SourceStatus, s.RightsState AS SourceRights,
+                   vs.Eligibility, s.QualityScore AS SourceScore
+            FROM Versions ver
+            JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Applications a ON a.Id = v.ApplicationId
+            LEFT JOIN Developers d ON d.Id = a.DeveloperId
+            JOIN VersionSources vs ON vs.VersionId = ver.Id
+            JOIN Sources s ON s.Id = vs.SourceId
+            JOIN DownloadLinks l ON l.VersionId = ver.Id AND l.SourceId = vs.SourceId
+            WHERE a.MergedIntoId IS NULL
+              AND s.Status IN ('Active','Degraded','Offline')
+              AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
+              AND s.RightsState = 'Permitted'
+              AND vs.Eligibility = 'Eligible'
+              AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace)
+              AND l.State NOT IN ('Blocked','Expired')
+              AND l.RightsState IN ('Permitted','Unknown')
+            """, new { grace }, tx, commandTimeout: 600, cancellationToken: ct));
+
+        var apps = new List<ExportApp>();
+        foreach (var listing in rows
+                     .Where(r => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), EnumText.Parse<TrustState>(r.SourceTrust),
+                                     EnumText.Parse<RightsState>(r.SourceRights))
+                                 && PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
+                                     EnumText.Parse<LinkState>(r.LinkState)))
+                     .GroupBy(r => (r.AppId, r.VariantId)))
+        {
+            var first = listing.First();
+            // One link per version: prefer known-available, then a publisher-verified source, then the lowest source id.
+            var versions = listing
+                .GroupBy(r => r.VersionId)
+                .Select(g => g.OrderBy(r => r.LinkState == nameof(LinkState.Available) ? 0 : 1)
+                    .ThenBy(r => r.SourceTrust == nameof(TrustState.PublisherVerified) ? 0 : 1)
+                    .ThenBy(r => r.SourceId).First())
+                .OrderByDescending(r => r.ReleaseDate ?? r.FirstSeenAt)
+                .ThenByDescending(r => r.VersionRaw, VersionOrdering.Instance)
+                .ThenByDescending(r => r.VersionId)
+                .Take(maxVersions)
+                .Select(r => new ExportVersion(r.VersionId, r.VersionRaw, r.BuildRaw.Length == 0 ? null : r.BuildRaw,
+                    r.ReleaseDate is { } d ? new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)) : null,
+                    r.Url, r.SizeBytes, r.MinOS, r.Sha256, r.Changelog, r.SourceId))
+                .ToList();
+            if (versions.Count == 0) continue;
+
+            var trusts = listing.Select(r => EnumText.Parse<TrustState>(r.SourceTrust)).Distinct().ToList();
+            var provenance = EnumText.Parse<ProvenanceState>(first.Provenance);
+            apps.Add(new ExportApp
+            {
+                ApplicationId = first.AppId,
+                VariantId = first.VariantId,
+                Name = first.AppName,
+                BundleId = first.Bundle,
+                Developer = first.Developer,
+                Subtitle = first.Subtitle,
+                Description = first.Description,
+                IconUrl = first.IconUrl,
+                Category = EnumText.Parse<AppCategory>(first.Category),
+                VariantKey = first.VariantKey,
+                VariantLabel = first.VariantLabel,
+                Modification = EnumText.Parse<ModificationType>(first.Modification),
+                Provenance = provenance,
+                Verified = trusts.Any(t => PublicationPolicy.IsVerified(t, provenance)),
+                QualityScore = listing.Max(r => r.SourceScore) is { } q ? (double)q : null,
+                SourceIds = listing.Select(r => r.SourceId).Distinct().Order().ToList(),
+                Versions = versions,
+                UpdatedAt = new DateTimeOffset(DateTime.SpecifyKind(first.AppUpdatedAt, DateTimeKind.Utc)),
+            });
+        }
+
+        var appIds = apps.Select(a => a.ApplicationId).Distinct().ToArray();
+        if (appIds.Length > 0)
+        {
+            var shots = new Dictionary<long, List<string>>();
+            var tags = new Dictionary<long, List<string>>();
+            foreach (var chunk in appIds.Chunk(5000))
+            {
+                foreach (var (appId, url) in await c.QueryAsync<(long, string)>(new CommandDefinition(
+                             "SELECT ApplicationId, Url FROM Screenshots WHERE ApplicationId IN @ids ORDER BY ApplicationId, SortOrder",
+                             new { ids = chunk }, tx, cancellationToken: ct)))
+                    (shots.TryGetValue(appId, out var l) ? l : shots[appId] = []).Add(url);
+                foreach (var (appId, name) in await c.QueryAsync<(long, string)>(new CommandDefinition(
+                             "SELECT at.ApplicationId, t.Name FROM ApplicationTags at JOIN Tags t ON t.Id = at.TagId WHERE at.ApplicationId IN @ids ORDER BY t.Slug",
+                             new { ids = chunk }, tx, cancellationToken: ct)))
+                    (tags.TryGetValue(appId, out var l) ? l : tags[appId] = []).Add(name);
+            }
+
+            for (var i = 0; i < apps.Count; i++)
+            {
+                var a = apps[i];
+                apps[i] = a with
+                {
+                    Screenshots = shots.TryGetValue(a.ApplicationId, out var s) ? s : [],
+                    Tags = tags.TryGetValue(a.ApplicationId, out var t) ? t : [],
+                };
+            }
+        }
+
+        var sources = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition($"""
+            SELECT {SourceRepository.Columns} FROM Sources
+            WHERE Status IN ('Active','Degraded','Offline') AND TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed') AND RightsState = 'Permitted'
+            ORDER BY Id
+            """, transaction: tx, cancellationToken: ct)))
+            .Select(r => r.ToRecord())
+            .Select(s => new ExportSource(s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.LastSuccessAt, s.EntryCount, s.QualityScore))
+            .ToList();
+
+        await tx.CommitAsync(ct);
+        return new CatalogSnapshot(revision, now, apps, sources);
+    }
+
+    public async Task<(long Revision, DateTimeOffset? DirtySince)> GetAsync(CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var (rev, dirty) = await c.QuerySingleAsync<(long, DateTime?)>(new CommandDefinition(
+            "SELECT Revision, DirtySince FROM CatalogState WHERE Id = 1", cancellationToken: ct));
+        return (rev, SourceRepository.Utc(dirty));
+    }
+
+    public async Task MarkDirtyAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1",
+            new { now = now.UtcDateTime }, cancellationToken: ct));
+    }
+
+    public async Task ClearDirtyAsync(long publishedRevision, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1 AND Revision = @publishedRevision",
+            new { publishedRevision }, cancellationToken: ct));
+    }
+}

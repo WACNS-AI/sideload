@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- CA1848/CA1873 (LoggerMessage delegates) and CA2007 (ConfigureAwait) are noise for an ASP.NET Core app. -->
+    <NoWarn>$(NoWarn);CA1848;CA1873;CA2007;CA1716;CA1711;CA1720;CA1724;CA1062;CA1031;CA1305;CA1307;CA1309;CA1310;CA1311;CA1304;CA1056;CA1054;CA1055;CA1002;CA2227;CA1819;CA1308;CA5394;CA1822</NoWarn>
+  </PropertyGroup>
+</Project>

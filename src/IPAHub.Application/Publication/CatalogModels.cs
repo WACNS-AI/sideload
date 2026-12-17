@@ -1,0 +1,68 @@
+using IPAHub.Domain;
+
+namespace IPAHub.Application.Publication;
+
+/// <summary>A publishable build of one variant. Only eligible, rights-permitted links reach this type.</summary>
+public sealed record ExportVersion(
+    long VersionId,
+    string Version,
+    string? Build,
+    DateTimeOffset? ReleaseDate,
+    string DownloadUrl,
+    long? SizeBytes,
+    string? MinOS,
+    string? Sha256,
+    string? Changelog,
+    long SourceId);
+
+/// <summary>
+/// One listing in an export: an application variant with its versions newest-first. Distinct variants of the same
+/// bundle ID are distinct listings (spec §8: never merge distinct mods).
+/// </summary>
+public sealed record ExportApp
+{
+    public required long ApplicationId { get; init; }
+    public required long VariantId { get; init; }
+    /// <summary>Stable listing id: "{ApplicationId}-{VariantId}".</summary>
+    public string ListingId => $"{ApplicationId}-{VariantId}";
+    public required string Name { get; init; }
+    public required string BundleId { get; init; }
+    public string? Developer { get; init; }
+    public string? Subtitle { get; init; }
+    public string? Description { get; init; }
+    public string? IconUrl { get; init; }
+    public AppCategory Category { get; init; }
+    public string VariantKey { get; init; } = "default";
+    public string? VariantLabel { get; init; }
+    public ModificationType Modification { get; init; }
+    public ProvenanceState Provenance { get; init; }
+    public bool Verified { get; init; }
+    public double? QualityScore { get; init; }
+    public IReadOnlyList<string> Tags { get; init; } = [];
+    public IReadOnlyList<string> Screenshots { get; init; } = [];
+    public IReadOnlyList<long> SourceIds { get; init; } = [];
+    /// <summary>Newest first (by release date, then version ordering, then id).</summary>
+    public required IReadOnlyList<ExportVersion> Versions { get; init; }
+    public DateTimeOffset UpdatedAt { get; init; }
+    public ExportVersion Latest => Versions[0];
+}
+
+public sealed record ExportSource(long Id, string Name, string Url, SourceFormat Format, SourceStatus Status, TrustState Trust,
+    DateTimeOffset? LastSuccessAt, int EntryCount, double? QualityScore);
+
+/// <summary>A consistent, read-once view of the catalog for one revision (spec §11).</summary>
+public sealed record CatalogSnapshot(
+    long CatalogRevision,
+    DateTimeOffset GeneratedAt,
+    IReadOnlyList<ExportApp> Apps,
+    IReadOnlyList<ExportSource> Sources);
+
+/// <summary>Repository-level identity written into every export.</summary>
+public sealed record RepositoryIdentity(
+    string Name,
+    string Identifier,
+    string BaseUrl,
+    string? IconUrl,
+    string? Description,
+    string? Website,
+    string TintColor = "6366F1");

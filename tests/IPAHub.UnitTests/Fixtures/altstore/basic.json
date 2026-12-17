@@ -1,0 +1,34 @@
+{
+  "name": "Example Source",
+  "identifier": "com.example.source",
+  "subtitle": "Synthetic fixture",
+  "iconURL": "https://example.com/icon.png",
+  "website": "https://example.com",
+  "apps": [
+    {
+      "name": "Delta Sample",
+      "bundleIdentifier": "com.example.delta",
+      "developerName": "Example Dev",
+      "localizedDescription": "An emulator   sample.\n\nSecond line.",
+      "iconURL": "https://EXAMPLE.com/delta.png#frag",
+      "category": "games",
+      "screenshots": { "iphone": ["https://example.com/s1.png", { "imageURL": "https://example.com/s2.png" }] },
+      "versions": [
+        { "version": "1.6.2", "buildVersion": "120", "date": "2026-11-02T10:00:00Z", "downloadURL": "https://dl.example.com/delta-1.6.2.ipa?token=abc&sig=1", "size": 52428800, "minOSVersion": "15.0", "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+        { "version": "1.6.1", "date": "2026-10-01", "downloadURL": "https://dl.example.com/delta-1.6.1.ipa", "size": 50000000 }
+      ]
+    },
+    {
+      "name": "Legacy Flat",
+      "bundleIdentifier": "com.example.legacy",
+      "developerName": "Old Dev",
+      "version": "2.0",
+      "versionDate": "2025-01-15",
+      "downloadURL": "https://dl.example.com/legacy.ipa",
+      "size": 1000
+    },
+    { "name": "No Bundle", "versions": [ { "version": "1", "downloadURL": "https://x.example.com/a.ipa" } ] },
+    { "name": "Bad Url", "bundleIdentifier": "com.example.badurl", "versions": [ { "version": "1", "downloadURL": "ftp://x.example.com/a.ipa" } ] },
+    "not an object"
+  ]
+}

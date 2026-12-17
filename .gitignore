@@ -1,0 +1,12 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+.env
+*.pem
+id_*
+TestResults/
+/data/
+/publications/
+/artifacts/

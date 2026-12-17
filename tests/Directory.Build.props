@@ -1,0 +1,7 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+  <PropertyGroup>
+    <!-- Test names use underscores for readability. -->
+    <NoWarn>$(NoWarn);CA1707;CA1515;CA2234;CA1861;CA2000;CA1001;CA1063;CA1816;CA1859</NoWarn>
+  </PropertyGroup>
+</Project>

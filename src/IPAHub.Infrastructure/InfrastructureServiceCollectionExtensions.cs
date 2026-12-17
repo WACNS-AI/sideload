@@ -1,0 +1,51 @@
+using IPAHub.Application.Ports;
+using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Persistence;
+using IPAHub.Infrastructure.Storage;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace IPAHub.Infrastructure;
+
+public static class InfrastructureServiceCollectionExtensions
+{
+    public static IServiceCollection AddIpaHubInfrastructure(this IServiceCollection services, IConfiguration config)
+    {
+        services.AddOptions<DatabaseOptions>().Bind(config.GetSection(DatabaseOptions.Section));
+        services.AddOptions<StorageOptions>().Bind(config.GetSection(StorageOptions.Section));
+        services.AddOptions<FetcherOptions>().Bind(config.GetSection(FetcherOptions.Section));
+        services.AddOptions<CatalogOptions>().Bind(config.GetSection(CatalogOptions.Section));
+
+        services.AddSingleton<Db>();
+        services.AddSingleton<MigrationRunner>();
+        services.AddSingleton<ISourceRepository, SourceRepository>();
+        services.AddSingleton<ICatalogWriter, CatalogWriter>();
+        services.AddSingleton<CatalogReader>();
+        services.AddSingleton<ICatalogReader>(sp => sp.GetRequiredService<CatalogReader>());
+        services.AddSingleton<ICatalogState>(sp => sp.GetRequiredService<CatalogReader>());
+        services.AddSingleton<IJobQueue, JobQueue>();
+        services.AddSingleton<IPublicationRepository, PublicationRepository>();
+        services.AddSingleton<IAuditLog, AuditLog>();
+        services.AddSingleton<IPublicationStore, FilePublicationStore>();
+        services.AddSingleton<ISnapshotStore, FileSnapshotStore>();
+        services.AddSingleton<ISafeFetcher, SafeFetcher>();
+
+        services.AddInfrastructureModules(config);
+        return services;
+    }
+}
+
+/// <summary>Extension point for modules added later (read models, identity, notifications…). Each module adds a
+/// call here.</summary>
+public static partial class InfrastructureModules
+{
+}
+
+public static class InfrastructureModuleRegistration
+{
+    public static IServiceCollection AddInfrastructureModules(this IServiceCollection services, IConfiguration config)
+    {
+        _ = config;
+        return services;
+    }
+}

@@ -1,0 +1,222 @@
+using Dapper;
+using IPAHub.Application.Ports;
+using IPAHub.Domain;
+
+namespace IPAHub.Infrastructure.Persistence;
+
+public sealed class SourceRepository(Db db) : ISourceRepository
+{
+    internal const string Columns = """
+        Id, Name, CanonicalUrl, Format, Status, TrustState, RightsState, RightsEvidence, Description, IconUrl, Website,
+        ActivityTier, PollOverrideMinutes, NextRunAt, LastFetchAt, LastSuccessAt, LastChangedAt, ConsecutiveFailures,
+        ETag, LastModified, LastContentHash, EntryCount, QualityScore, QualitySamples, ParentSourceId, DiscoveredFrom,
+        CreatedAt, UpdatedAt
+        """;
+
+    internal sealed class Row
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = "";
+        public string CanonicalUrl { get; set; } = "";
+        public string Format { get; set; } = "";
+        public string Status { get; set; } = "";
+        public string TrustState { get; set; } = "";
+        public string RightsState { get; set; } = "";
+        public string? RightsEvidence { get; set; }
+        public string? Description { get; set; }
+        public string? IconUrl { get; set; }
+        public string? Website { get; set; }
+        public string ActivityTier { get; set; } = "";
+        public int? PollOverrideMinutes { get; set; }
+        public DateTime? NextRunAt { get; set; }
+        public DateTime? LastFetchAt { get; set; }
+        public DateTime? LastSuccessAt { get; set; }
+        public DateTime? LastChangedAt { get; set; }
+        public int ConsecutiveFailures { get; set; }
+        public string? ETag { get; set; }
+        public string? LastModified { get; set; }
+        public string? LastContentHash { get; set; }
+        public int EntryCount { get; set; }
+        public decimal? QualityScore { get; set; }
+        public int QualitySamples { get; set; }
+        public long? ParentSourceId { get; set; }
+        public string? DiscoveredFrom { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime UpdatedAt { get; set; }
+
+        public SourceRecord ToRecord() => new()
+        {
+            Id = Id,
+            Name = Name,
+            CanonicalUrl = CanonicalUrl,
+            Format = EnumText.Parse<SourceFormat>(Format),
+            Status = EnumText.Parse<SourceStatus>(Status),
+            TrustState = EnumText.Parse<TrustState>(TrustState),
+            RightsState = EnumText.Parse<RightsState>(RightsState),
+            RightsEvidence = RightsEvidence,
+            Description = Description,
+            IconUrl = IconUrl,
+            Website = Website,
+            ActivityTier = EnumText.Parse<ActivityTier>(ActivityTier),
+            PollOverrideMinutes = PollOverrideMinutes,
+            NextRunAt = Utc(NextRunAt),
+            LastFetchAt = Utc(LastFetchAt),
+            LastSuccessAt = Utc(LastSuccessAt),
+            LastChangedAt = Utc(LastChangedAt),
+            ConsecutiveFailures = ConsecutiveFailures,
+            ETag = ETag,
+            LastModified = LastModified,
+            LastContentHash = LastContentHash,
+            EntryCount = EntryCount,
+            QualityScore = QualityScore is { } q ? (double)q : null,
+            QualitySamples = QualitySamples,
+            ParentSourceId = ParentSourceId,
+            DiscoveredFrom = DiscoveredFrom,
+            CreatedAt = Utc(CreatedAt)!.Value,
+            UpdatedAt = Utc(UpdatedAt)!.Value,
+        };
+    }
+
+    internal static DateTimeOffset? Utc(DateTime? d) =>
+        d is { } v ? new DateTimeOffset(DateTime.SpecifyKind(v, DateTimeKind.Utc)) : null;
+
+    public async Task<SourceRecord?> GetAsync(long id, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<Row>(new CommandDefinition($"SELECT {Columns} FROM Sources WHERE Id = @id", new { id }, cancellationToken: ct));
+        return row?.ToRecord();
+    }
+
+    public async Task<SourceRecord?> FindByUrlHashAsync(string urlHash, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<Row>(new CommandDefinition(
+            $"""
+             SELECT {Columns} FROM Sources WHERE UrlHash = @urlHash
+             UNION ALL
+             SELECT {string.Join(", ", Columns.Split(',').Select(x => "s." + x.Trim()))}
+             FROM SourceAliases a JOIN Sources s ON s.Id = a.SourceId WHERE a.UrlHash = @urlHash
+             LIMIT 1
+             """, new { urlHash }, cancellationToken: ct));
+        return row?.ToRecord();
+    }
+
+    public async Task<long> InsertAsync(SourceRecord s, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+            INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, RightsEvidence, Description,
+              IconUrl, Website, ParentSourceId, DiscoveredFrom, ActivityTier, PollOverrideMinutes, NextRunAt, CreatedAt, UpdatedAt)
+            VALUES (@Name, @CanonicalUrl, @UrlHash, @Format, @Status, @TrustState, @RightsState, @RightsEvidence, @Description,
+              @IconUrl, @Website, @ParentSourceId, @DiscoveredFrom, @ActivityTier, @PollOverrideMinutes, @NextRunAt, @CreatedAt, @CreatedAt);
+            SELECT LAST_INSERT_ID();
+            """, new
+        {
+            s.Name,
+            s.CanonicalUrl,
+            UrlHash = UrlCanonicalizer.Hash(s.CanonicalUrl),
+            Format = s.Format.ToString(),
+            Status = s.Status.ToString(),
+            TrustState = s.TrustState.ToString(),
+            RightsState = s.RightsState.ToString(),
+            s.RightsEvidence,
+            s.Description,
+            s.IconUrl,
+            s.Website,
+            s.ParentSourceId,
+            s.DiscoveredFrom,
+            ActivityTier = s.ActivityTier.ToString(),
+            s.PollOverrideMinutes,
+            NextRunAt = s.NextRunAt?.UtcDateTime,
+            CreatedAt = s.CreatedAt.UtcDateTime,
+        }, cancellationToken: ct));
+    }
+
+    public async Task ApplyFetchAsync(SourceFetchUpdate u, FetchHistoryRecord h, CancellationToken ct)
+    {
+        await db.InTransactionAsync(async (c, tx) =>
+        {
+            // Status: never overwrite an administrative state set concurrently by an admin (re-checked in SQL).
+            await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE Sources SET
+                  Status = CASE WHEN Status IN ('Disabled','Quarantined','Retired','PendingApproval') THEN Status ELSE @Status END,
+                  LastFetchAt = @FetchedAt,
+                  LastSuccessAt = CASE WHEN @Success THEN @FetchedAt ELSE LastSuccessAt END,
+                  LastChangedAt = CASE WHEN @ContentChanged THEN @FetchedAt ELSE LastChangedAt END,
+                  ConsecutiveFailures = @ConsecutiveFailures,
+                  NextRunAt = @NextRunAt,
+                  ActivityTier = @Tier,
+                  ETag = @ETag,
+                  LastModified = @LastModified,
+                  LastContentHash = @ContentHash,
+                  LastSchemaVersion = COALESCE(@SchemaVersion, LastSchemaVersion),
+                  EntryCount = COALESCE(@EntryCount, EntryCount),
+                  Format = CASE WHEN Format = 'Unknown' AND @DetectedFormat IS NOT NULL THEN @DetectedFormat ELSE Format END,
+                  Description = COALESCE(Description, @Description),
+                  IconUrl = COALESCE(IconUrl, @Icon),
+                  UpdatedAt = @FetchedAt,
+                  RowVersion = RowVersion + 1
+                WHERE Id = @SourceId
+                """, new
+            {
+                u.SourceId,
+                Status = u.Status.ToString(),
+                FetchedAt = u.FetchedAt.UtcDateTime,
+                u.Success,
+                u.ContentChanged,
+                u.ConsecutiveFailures,
+                NextRunAt = u.NextRunAt.UtcDateTime,
+                Tier = u.Tier.ToString(),
+                ETag = Cap(u.ETag, 512),
+                LastModified = Cap(u.LastModified, 128),
+                u.ContentHash,
+                SchemaVersion = Cap(u.SchemaVersion, 32),
+                u.EntryCount,
+                DetectedFormat = u.DetectedFormat?.ToString(),
+                Description = Cap(u.DescriptionFromDocument, 4000),
+                Icon = u.IconFromDocument,
+            }, tx, cancellationToken: ct));
+
+            await c.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO SourceFetchHistory (SourceId, StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, ErrorMessage, ContentHash, EntryCount, CorrelationId)
+                VALUES (@SourceId, @StartedAt, @DurationMs, @HttpStatus, @Result, @Bytes, @ErrorCode, @ErrorMessage, @ContentHash, @EntryCount, @CorrelationId)
+                """, new
+            {
+                h.SourceId,
+                StartedAt = h.StartedAt.UtcDateTime,
+                h.DurationMs,
+                h.HttpStatus,
+                Result = h.Result.ToString(),
+                h.Bytes,
+                ErrorCode = Cap(h.ErrorCode, 64),
+                ErrorMessage = Cap(h.ErrorMessage, 1000),
+                h.ContentHash,
+                h.EntryCount,
+                CorrelationId = Cap(h.CorrelationId, 64),
+            }, tx, cancellationToken: ct));
+            return 0;
+        }, ct);
+    }
+
+    public async Task<int> CountChangesAsync(long sourceId, TimeSpan window, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await c.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT COUNT(*) FROM SourceFetchHistory WHERE SourceId = @sourceId AND StartedAt >= @since AND Result = 'Changed'",
+            new { sourceId, since = (now - window).UtcDateTime }, cancellationToken: ct));
+    }
+
+    public async Task<IReadOnlyList<(long Id, DateTimeOffset DueAt)>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var rows = await c.QueryAsync<(long Id, DateTime DueAt)>(new CommandDefinition("""
+            SELECT Id, COALESCE(NextRunAt, CreatedAt) AS DueAt FROM Sources
+            WHERE Status IN ('Active','Degraded','Offline','Validating') AND (NextRunAt IS NULL OR NextRunAt <= @now)
+            ORDER BY (TrustState = 'PublisherVerified') DESC, NextRunAt
+            LIMIT @max
+            """, new { now = now.UtcDateTime, max }, cancellationToken: ct));
+        return rows.Select(r => (r.Id, new DateTimeOffset(DateTime.SpecifyKind(r.DueAt, DateTimeKind.Utc)))).ToList();
+    }
+
+    internal static string? Cap(string? s, int max) => s is null || s.Length <= max ? s : s[..max];
+}

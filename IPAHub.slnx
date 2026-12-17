@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/IPAHub.Application/IPAHub.Application.csproj" />
+    <Project Path="src/IPAHub.Contracts/IPAHub.Contracts.csproj" />
+    <Project Path="src/IPAHub.Domain/IPAHub.Domain.csproj" />
+    <Project Path="src/IPAHub.Host/IPAHub.Host.csproj" />
+    <Project Path="src/IPAHub.Infrastructure/IPAHub.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/IPAHub.IntegrationTests/IPAHub.IntegrationTests.csproj" />
+    <Project Path="tests/IPAHub.UnitTests/IPAHub.UnitTests.csproj" />
+  </Folder>
+</Solution>
