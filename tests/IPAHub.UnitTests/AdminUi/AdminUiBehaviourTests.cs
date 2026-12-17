@@ -120,7 +120,7 @@ public partial class AdminUiBehaviourTests
         var pubs = Script("js/pages/publications.js");
         Assert.Contains("IH.api('POST', '/admin/publications/unpin', { body: { reason: v.reason } })", pubs, StringComparison.Ordinal);
         Assert.Contains("'Resume automatic publishing…'", pubs, StringComparison.Ordinal);
-        Assert.Contains("p.state === 'Superseded' && p.id > current.id", pubs, StringComparison.Ordinal);
+        Assert.Contains("(p.state === 'Superseded' || p.state === 'RolledBack') && p.id > current.id", pubs, StringComparison.Ordinal);
         Assert.Contains("if (canPublish) box.appendChild(", pubs, StringComparison.Ordinal);
         // A rollback no longer lasts only "until the next publication".
         Assert.DoesNotContain("until the next publication", pubs, StringComparison.Ordinal);

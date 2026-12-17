@@ -1,8 +1,8 @@
 /* Admin publications (spec §11, §13): history, files with sizes and hashes, generate, rollback with confirmation, and
    resuming automatic publishing after a rollback. A rollback pins the restored generation: the scheduler does not
    replace it until an operator calls POST /admin/publications/unpin { reason }. The publication list has no pin flag, so
-   the pin is recognised from the history: the Current publication is older than a Superseded one (MarkCurrentAsync
-   supersedes the newer generation when an older one is restored). */
+   the pin is recognised from the history: the Current publication is older than a Superseded or RolledBack one (a
+   rollback marks the newer generation one of those when it restores an older one). */
 (function (IH, $) {
   'use strict';
   var h = IH.h;
@@ -27,7 +27,7 @@
         var current = null;
         items.forEach(function (p) { if (p.state === 'Current') current = p; });
         if (!current) return null;
-        var newer = items.filter(function (p) { return p.state === 'Superseded' && p.id > current.id; });
+        var newer = items.filter(function (p) { return (p.state === 'Superseded' || p.state === 'RolledBack') && p.id > current.id; });
         return newer.length ? { current: current, newest: newer.reduce(function (a, b) { return b.id > a.id ? b : a; }) } : null;
       }
 
