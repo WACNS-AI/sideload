@@ -1,0 +1,62 @@
+{
+  "META": {
+    "repoName": "IPAHub Test",
+    "repoIcon": "https://hub.example.com/icon.png"
+  },
+  "Games": [
+    {
+      "name": "Pixel Quest",
+      "version": "2.0",
+      "down": "https://dl.example.com/pixel-2.0.ipa",
+      "category": "Games",
+      "bundleID": "com.example.pixelquest",
+      "dev": "Pixel Co"
+    }
+  ],
+  "Emulators": [
+    {
+      "name": "Delta",
+      "version": "1.6.2",
+      "down": "https://dl.example.com/delta-1.6.2.ipa?token=abc&sig=1",
+      "category": "Emulators",
+      "bundleID": "com.example.Delta",
+      "icon": "https://cdn.example.com/delta.png",
+      "dev": "Riley",
+      "description": "A multi-system emulator.",
+      "changelog": "Bug fixes.",
+      "screenshots": [
+        "https://cdn.example.com/delta-1.png",
+        "https://cdn.example.com/delta-2.png"
+      ]
+    }
+  ],
+  "Tweaked": [
+    {
+      "name": "YouTube (uYou+)",
+      "version": "19.45.4",
+      "down": "https://dl.example.com/uyou-3.0.1.ipa",
+      "category": "Apps",
+      "bundleID": "com.google.ios.youtube",
+      "icon": "https://cdn.example.com/uyou.png",
+      "dev": "qnblackcat",
+      "changelog": "Updated to 19.45.4."
+    }
+  ],
+  "Other": [
+    {
+      "name": "No Icon Tool",
+      "version": "0.9",
+      "down": "https://dl.example.com/noicon.ipa",
+      "category": "Utilities",
+      "bundleID": "com.example.noicon"
+    },
+    {
+      "name": "YouTube",
+      "version": "19.45.4",
+      "down": "https://dl.example.com/yt-19.45.4.ipa",
+      "category": "Apps",
+      "bundleID": "com.google.ios.youtube",
+      "icon": "https://cdn.example.com/yt.png"
+    }
+  ]
+}
