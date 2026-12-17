@@ -130,6 +130,23 @@ public sealed class StartupDatabaseAlertTests : IDisposable
         Assert.NotNull(StartupAlertStamp.Read(_stamp));
     }
 
+    [Fact]
+    public async Task Failed_down_delivery_is_retried_after_the_minimum_interval_not_the_whole_window()
+    {
+        var handler = new RecordingHandler(HttpStatusCode.BadGateway);
+        await using var sp = Services(handler);
+        await Assert.ThrowsAsync<MySqlException>(() => StartupDatabaseAlert.MigrateOrAlertAsync(sp, CancellationToken.None, _stamp));
+        Assert.Single(handler.Bodies);
+
+        // MinMessageIntervalSeconds is 300 by default: quiet before, retried after; the reminder window is 60 minutes.
+        _clock.Advance(TimeSpan.FromMinutes(4));
+        await Assert.ThrowsAsync<MySqlException>(() => StartupDatabaseAlert.MigrateOrAlertAsync(sp, CancellationToken.None, _stamp));
+        Assert.Single(handler.Bodies);
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.ThrowsAsync<MySqlException>(() => StartupDatabaseAlert.MigrateOrAlertAsync(sp, CancellationToken.None, _stamp));
+        Assert.Equal(2, handler.Bodies.Count);
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, false)]

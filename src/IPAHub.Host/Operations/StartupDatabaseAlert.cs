@@ -60,7 +60,7 @@ public static class StartupDatabaseAlert
             }
             else
             {
-                var window = TimeSpan.FromMinutes(Math.Clamp(options.ReminderMinutes, 5, 10080));
+                var window = Window(options);
                 if (!StartupAlertStamp.DownAlertDue(stampPath, now, window))
                 {
                     log?.LogError("Database unreachable at start-up ({Category}); already alerted within the last {Minutes} minutes", category,
@@ -73,9 +73,12 @@ public static class StartupDatabaseAlert
             deadline.CancelAfter(AlertTimeout);
             var result = await services.GetRequiredService<DatabaseOutageAlerter>().AlertStartupAsync(kind, category, deadline.Token);
 
-            // Down: stamped even when no channel accepted it, so a restart loop does not retry every few seconds.
+            // Down: stamped so a restart loop does not alert on every start. When no channel accepted it, the stamp is
+            // backdated so the next start retries after MinMessageIntervalSeconds (like the probe loop's failed deliveries)
+            // instead of staying silent for the whole reminder window.
             // Recovered: cleared once delivered (or nothing was configured), otherwise the next start tries again.
-            if (kind == OutageMessageKind.Down) StartupAlertStamp.Write(stampPath, now);
+            if (kind == OutageMessageKind.Down)
+                StartupAlertStamp.Write(stampPath, result.Sent == 0 && result.Failed > 0 ? FailedDeliveryStamp(now, options) : now);
             else if (result.Failed == 0) StartupAlertStamp.Clear(stampPath);
 
             if (kind == OutageMessageKind.Down)
@@ -91,5 +94,15 @@ public static class StartupDatabaseAlert
             log?.LogWarning("Start-up database alert failed: {Error}", ex.GetType().Name);
             return null;
         }
+    }
+
+    private static TimeSpan Window(DatabaseAlertOptions o) => TimeSpan.FromMinutes(Math.Clamp(o.ReminderMinutes, 5, 10080));
+
+    /// <summary>The stamp time that makes the next Down alert due <see cref="DatabaseAlertOptions.MinMessageIntervalSeconds"/> from now.</summary>
+    internal static DateTimeOffset FailedDeliveryStamp(DateTimeOffset now, DatabaseAlertOptions o)
+    {
+        var window = Window(o);
+        var retry = TimeSpan.FromSeconds(Math.Clamp(o.MinMessageIntervalSeconds, 10, 86400));
+        return now - window + (retry < window ? retry : window);
     }
 }
