@@ -105,7 +105,7 @@
         $box.append(el('article', { cls: 'repo-card' }, [
           el('h3', { cls: 'h6 mb-1', text: r.title }),
           r.description ? el('p', { cls: 'small text-body-secondary mb-1', text: r.description }) : null,
-          el('p', { cls: 'small mb-2', text: fmt.words(r.format) + ' format · ' + fmt.number(r.entries) + ' entries · ' + fmt.bytes(r.sizeBytes) }),
+          el('p', { cls: 'small mb-2', text: fmt.format(r.format) + ' format · ' + fmt.number(r.entries) + ' entries · ' + fmt.bytes(r.sizeBytes) }),
           url ? ui.copyField('repo-url-' + i, r.title + ' URL', url) : el('p', { cls: 'small text-body-secondary', text: 'URL unavailable' })
         ]));
       });

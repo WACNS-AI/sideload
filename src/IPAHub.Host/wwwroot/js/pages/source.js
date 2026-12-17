@@ -41,7 +41,7 @@
       el('div', { cls: 'app-header-body' }, [
         el('h1', { cls: 'app-title', text: s.name }),
         s.description ? el('p', { cls: 'lead mb-2', text: s.description }) : null,
-        el('div', { cls: 'd-flex flex-wrap gap-2 mb-2' }, [ui.statusBadge(s.status), ui.trustBadge(s.trust), ui.badge(fmt.words(s.format) + ' format', 'neutral', 'file-json')]),
+        el('div', { cls: 'd-flex flex-wrap gap-2 mb-2' }, [ui.statusBadge(s.status), ui.trustBadge(s.trust), ui.badge(fmt.format(s.format) + ' format', 'neutral', 'file-json')]),
         el('div', { cls: 'mb-2' }, [ui.copyField('source-url', 'Source URL', ui.displayUrl(s.url))]),
         el('div', { cls: 'd-flex flex-wrap gap-2' }, [
           d.website ? ui.externalLink(d.website, 'Website', 'btn btn-outline-primary btn-sm') : null,

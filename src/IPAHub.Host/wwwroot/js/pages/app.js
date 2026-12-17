@@ -66,7 +66,10 @@
         cls: 'screenshot',
         attrs: { src: src, alt: 'Screenshot ' + (i + 1) + ' of ' + shots.length + ' of ' + a.name, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' }
       });
-      img.addEventListener('error', function () { img.closest('li').classList.add('d-none'); });
+      img.addEventListener('error', function () {
+        img.closest('li').classList.add('d-none');
+        if (!$s.children('li').not('.d-none').length) $('#screenshots-section').addClass('d-none');
+      });
       $s.append(el('li', {}, [img]));
     });
   }

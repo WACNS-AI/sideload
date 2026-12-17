@@ -157,6 +157,11 @@
       var map = { Games: 'Games', Apps: 'Apps', Emulators: 'Emulators', Utilities: 'Utilities', DeveloperTools: 'Developer tools', Unknown: 'Uncategorized' };
       return map[value] || value || 'Uncategorized';
     },
+    /** Source/export format names keep their product spelling. */
+    format: function (value) {
+      var map = { AltStore: 'AltStore', ESign: 'ESign', Scarlet: 'Scarlet', GitHubReleases: 'GitHub releases', Unknown: 'Unknown' };
+      return map[value] || value || 'Unknown';
+    },
     /** Splits PascalCase enum names for display: "PublisherVerified" -> "Publisher verified". */
     words: function (value) {
       if (!value) return 'Unknown';
