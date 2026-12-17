@@ -12,7 +12,8 @@ using Microsoft.Extensions.Time.Testing;
 namespace IPAHub.UnitTests.Catalog;
 
 /// <summary>The manifest and the publication record count the listings each file actually holds, not the listings
-/// the filter selected (exporters drop duplicate bundle ids, undated versions or icon-less apps).</summary>
+/// the filter selected (exporters drop duplicate bundle ids and, where dates are required, listings with no dated
+/// version; a missing icon gets a placeholder and never drops a listing).</summary>
 public sealed class PublicationEntryCountTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "ipahub-counts-" + Guid.NewGuid().ToString("N")[..8]);
@@ -87,7 +88,7 @@ public sealed class PublicationEntryCountTests : IDisposable
         var catalog = new Catalog(snapshot);
         var publications = new Publications();
         var store = new FilePublicationStore(Options.Create(new StorageOptions { Root = _root }));
-        // No repository icon: Feather must leave out the two listings without an icon.
+        // No repository icon: Feather and SideStore give the two listings without an icon the placeholder icon and keep them.
         var service = new PublicationService(catalog, catalog, publications, store,
             [new AltStoreExporter(), new AltStoreFullExporter(), new FeatherExporter(), new SideStoreExporter(), new ESignExporter(), new ScarletExporter(), new PlainExporter()],
             new AllEditions(), Options.Create(new PublicationOptions { BaseUrl = "https://hub.example.com", IconUrl = null }),
@@ -99,8 +100,8 @@ public sealed class PublicationEntryCountTests : IDisposable
         var counts = publications.Files.ToDictionary(f => f.Path, f => f.EntryCount);
         Assert.Equal(4, counts["repo.json"]);           // one of the two YouTube variants (unique bundle ids)
         Assert.Equal(5, counts["repo.full.json"]);      // duplicates allowed
-        Assert.Equal(3, counts["repo.feather.json"]);   // icon required, no repository icon to fall back on
-        Assert.Equal(2, counts["repo.sidestore.json"]);   // dated versions and an icon required, unique bundle ids
+        Assert.Equal(5, counts["repo.feather.json"]);   // icon required: placeholder icon, nothing dropped; duplicates allowed
+        Assert.Equal(3, counts["repo.sidestore.json"]); // dated versions required (the undated tool is dropped), unique bundle ids
         Assert.Equal(5, counts["repo.esign.json"]);
         Assert.Equal(5, counts["repo.scarlet.json"]);
         Assert.Equal(5, counts["repo.plain.json"]);
@@ -112,6 +113,10 @@ public sealed class PublicationEntryCountTests : IDisposable
             using var doc = JsonDocument.Parse(File.ReadAllBytes(store.ResolveCurrent(path)!));
             Assert.Equal(counts[path], doc.RootElement.GetProperty("apps").GetArrayLength());
         }
+
+        // Placeholder icons, never a dropped listing, in the formats whose clients require an icon.
+        using (var feather = JsonDocument.Parse(File.ReadAllBytes(store.ResolveCurrent("repo.feather.json")!)))
+            Assert.All(feather.RootElement.GetProperty("apps").EnumerateArray(), a => Assert.False(string.IsNullOrEmpty(a.GetProperty("iconURL").GetString())));
 
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(store.ResolveCurrent("manifest.json")!));
         foreach (var f in manifest.RootElement.GetProperty("files").EnumerateArray())
@@ -136,5 +141,21 @@ public sealed class PublicationEntryCountTests : IDisposable
             using var doc = JsonDocument.Parse(counted.ToArray());
             Assert.Equal(doc.RootElement.GetProperty("apps").GetArrayLength(), n);
         }
+    }
+
+    [Fact]
+    public void Counting_write_with_a_source_url_writes_that_url_and_the_same_listings()
+    {
+        var snapshot = ExportFixtures.Snapshot();
+        var apps = ExportFixtures.Ordered(snapshot);
+        var exporter = new SideStoreExporter();
+        using var plain = new MemoryStream();
+        var expected = exporter.WriteCounted(plain, apps, ExportFixtures.Identity, snapshot);
+        using var withUrl = new MemoryStream();
+        var n = exporter.WriteCounted(withUrl, apps, ExportFixtures.Identity, snapshot, "https://hub.example.com/repo.games.json");
+        Assert.Equal(expected, n);
+        using var doc = JsonDocument.Parse(withUrl.ToArray());
+        Assert.Equal("https://hub.example.com/repo.games.json", doc.RootElement.GetProperty("sourceURL").GetString());
+        Assert.Equal(n, doc.RootElement.GetProperty("apps").GetArrayLength());
     }
 }

@@ -11,10 +11,12 @@ namespace IPAHub.Application.Publication.Exporters;
 /// the most recently updated one is kept here; the others remain in formats that allow duplicates.
 /// Real-device compatibility is not verified by this code (spec §11).
 /// </summary>
-public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter
+public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter, IShapedCatalogExporter
 {
     public virtual string Key => "altstore";
     public virtual string AdapterVersion => "altstore-export/1";
+
+    public ExportDocumentShape Shape => ExportDocumentShape.SourceWithApps;
 
     protected virtual bool UniqueBundleIds => true;
 
@@ -38,9 +40,11 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         WriteSource(output, apps, identity, sourceUrl);
 
     /// <summary>Writes the file and returns how many listings it holds (after <see cref="Prepare"/> and
-    /// <see cref="Select"/> dropped what this format cannot carry).</summary>
-    public int WriteCounted(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot) =>
-        WriteSource(output, apps, identity, ExportJson.SourceUrl(identity, Key));
+    /// <see cref="Select"/> dropped what this format cannot carry: duplicate bundle IDs and, where dates are required,
+    /// listings with no dated version; a missing icon never drops a listing). <paramref name="sourceUrl"/> defaults to
+    /// the format's own static file.</summary>
+    public int WriteCounted(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot, string? sourceUrl = null) =>
+        WriteSource(output, apps, identity, sourceUrl ?? ExportJson.SourceUrl(identity, Key));
 
     private int WriteSource(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, string sourceUrl)
     {

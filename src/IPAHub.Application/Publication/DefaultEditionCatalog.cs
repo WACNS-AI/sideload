@@ -4,8 +4,11 @@ namespace IPAHub.Application.Publication;
 
 /// <summary>
 /// The static files of every publication (spec §11). repo.json is the AltStore-format default because it is read by
-/// the most installers. Category editions use the AltStore format too. Compatibility with each installer is
-/// untested until the real-device matrix in docs/compatibility.md is filled in.
+/// the most installers. Category editions use the AltStore format too. Every file declares its own identifier
+/// (repo.json the repository's, the others with their name appended, e.g. com.wacns.sideload.games) and its own URL as
+/// <c>sourceURL</c> (see <see cref="EditionDefinition"/>), so installers can hold several editions side by side and
+/// refresh each from its own file. Compatibility with each installer is untested until the real-device matrix in
+/// docs/compatibility.md is filled in.
 /// </summary>
 public sealed class DefaultEditionCatalog : IEditionCatalog
 {

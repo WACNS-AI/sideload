@@ -13,10 +13,12 @@ namespace IPAHub.Application.Publication.Exporters;
 /// listing (its latest build); the samples repeat bundle IDs, so every variant is kept. Unknown size, date or icon are
 /// omitted, never invented. See docs/compatibility.md. Not tested on devices.
 /// </summary>
-public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter
+public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter, IShapedCatalogExporter
 {
     public string Key => "esign";
     public string AdapterVersion => "esign-export/1";
+
+    public ExportDocumentShape Shape => ExportDocumentShape.SourceWithApps;
 
     public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot) =>
         Write(output, apps, identity, snapshot, ExportJson.SourceUrl(identity, Key));

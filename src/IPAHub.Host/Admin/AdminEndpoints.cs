@@ -116,6 +116,9 @@ public static class AdminEndpoints
                 AdminHttp.ToHttp(await svc.GenerateAsync(body.Reason, AdminHttp.Actor(ctx), ct), AdminHttp.Accepted))
             .RequireAuthorization(Policies.Publish);
 
+        g.MapPost("/publications/unpin", async (ReasonRequest body, HttpContext ctx, AdminOperationsService svc, CancellationToken ct) =>
+                AdminHttp.ToHttp(await svc.UnpinAsync(body.Reason, AdminHttp.Actor(ctx), ct), AdminHttp.Accepted)).RequireAuthorization(Policies.Publish);
+
         g.MapPost("/publications/{id:long}/rollback", async (long id, ReasonRequest body, HttpContext ctx, AdminOperationsService svc,
                 CancellationToken ct) => AdminHttp.ToHttp(await svc.RollbackAsync(id, body.Reason, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Publish);
