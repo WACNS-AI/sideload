@@ -130,7 +130,7 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
                      new ReportRequest("spam", "application", 1, "Long enough message here", null),
                      new ReportRequest("abuse", "user", 1, "Long enough message here", null),
                      new ReportRequest("abuse", "application", 1, "short", null),
-                     new ReportRequest("abuse", "application", null, "Long enough message here", null),
+                     new ReportRequest("abuse", "application", -1, "Long enough message here", null),
                  })
             Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(client, "/api/v1/reports", bad)).StatusCode);
 
@@ -146,6 +146,9 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
             (await PostAsync(client, "/api/v1/reports", new ReportRequest("other", "source", 1, new string('x', 4001), null))).StatusCode);
         Assert.Equal(HttpStatusCode.Accepted,
             (await PostAsync(client, "/api/v1/reports", new ReportRequest("Takedown", "Application", 7, new string('y', 4000), null))).StatusCode);
+        // targetId is optional (nullable in the contract and the table).
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await PostAsync(client, "/api/v1/reports", new ReportRequest("other", "application", null, "Generic correction request", null))).StatusCode);
     }
 
     [MySqlFact]

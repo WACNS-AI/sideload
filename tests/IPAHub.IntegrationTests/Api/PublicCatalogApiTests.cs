@@ -227,7 +227,8 @@ public sealed class PublicCatalogApiTests(MySqlFixture db) : IClassFixture<MySql
             Listing($"com.{t}.game", $"{t} Game", AppCategory.Games, tags: ["Arcade"], versions: Version($"com.{t}.game", "1.0", null, "14.0")),
             Listing($"com.{t}.tool", $"{t} Tool", AppCategory.DeveloperTools, modification: ModificationType.Modified,
                 versions: Version($"com.{t}.tool", "1.0", null, "16.2")),
-            Listing($"com.{t}.nomin", $"{t} NoMin", AppCategory.Apps));
+            Listing($"com.{t}.nomin", $"{t} NoMin", AppCategory.Apps),
+            Listing($"com.{t}.oddmin", $"{t} OddMin", AppCategory.Apps, versions: Version($"com.{t}.oddmin", "1.0", null, "iOS 14")));
         await _seed.ObserveAsync(verifiedSrc, Listing($"com.{t}.pub", $"{t} Pub", AppCategory.Apps));
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
             await c.ExecuteAsync("UPDATE Variants v JOIN Applications a ON a.Id = v.ApplicationId SET v.ProvenanceState = 'Verified' WHERE a.CanonicalBundleId = @b",
@@ -245,7 +246,7 @@ public sealed class PublicCatalogApiTests(MySqlFixture db) : IClassFixture<MySql
         Assert.Equal([$"com.{t}.pub"], await Bundles("verified=true"));
         Assert.Equal([$"com.{t}.pub"], await Bundles("minScore=90"));
         Assert.Equal([$"com.{t}.pub"], await Bundles($"source={verifiedSrc}"));
-        Assert.Equal(4, (await Bundles("updatedWithin=1")).Length);
+        Assert.Equal(5, (await Bundles("updatedWithin=1")).Length);
         var pub = (await GetAsync<Page<AppSummary>>(client, $"/api/v1/apps?q={t}&verified=true")).Items.Single();
         Assert.True(pub.Verified);
         Assert.Equal(92, pub.QualityScore);

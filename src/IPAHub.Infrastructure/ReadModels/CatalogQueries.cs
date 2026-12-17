@@ -226,7 +226,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
         if (q.MinOsKey is { } os)
         {
-            listing.Add($"pa_ver.MinOS IS NOT NULL AND pa_ver.MinOS <> '' AND {OsKey("pa_ver.MinOS")} <= @minOs");
+            // Only well-formed values ("15", "15.4", "15.4.1") are compared; anything else is unknown and never matches.
+            listing.Add($"pa_ver.MinOS REGEXP '^[0-9]{{1,2}}([.][0-9]{{1,2}}){{0,2}}$' AND {OsKey("pa_ver.MinOS")} <= @minOs");
             p.Add("minOs", os);
         }
 

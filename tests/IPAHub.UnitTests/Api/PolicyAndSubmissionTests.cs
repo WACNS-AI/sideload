@@ -104,7 +104,8 @@ public class SubmissionValidationTests
     public void Reports_validate_allowlists_and_lengths()
     {
         var ok = PublicSubmissions.Validate(new ReportRequest("Broken_Link", "Download", 3, "  This link 404s  ", null));
-        Assert.Equal(("broken_link", "download", 3L, "This link 404s"), (ok.Kind, ok.TargetType, ok.TargetId, ok.Message));
+        Assert.Equal(("broken_link", "download", (long?)3, "This link 404s"), (ok.Kind, ok.TargetType, ok.TargetId, ok.Message));
+        Assert.Null(PublicSubmissions.Validate(new ReportRequest("other", "application", null, "General correction text", null)).TargetId);
 
         Assert.Equal("kind", Assert.Throws<QueryValidationException>(() => PublicSubmissions.Validate(new ReportRequest("spam", "application", 1, "long enough text", null))).Parameter);
         Assert.Equal("kind", Assert.Throws<QueryValidationException>(() => PublicSubmissions.Validate(new ReportRequest(null!, "application", 1, "long enough text", null))).Parameter);

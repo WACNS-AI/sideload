@@ -153,7 +153,7 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
     }
 
     /// <summary>Validated report fields.</summary>
-    public sealed record ValidReport(string Kind, string TargetType, long TargetId, string Message, string? Contact);
+    public sealed record ValidReport(string Kind, string TargetType, long? TargetId, string Message, string? Contact);
 
     public static ValidReport Validate(ReportRequest? request)
     {
@@ -162,13 +162,13 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
             $"'kind' is required: one of {string.Join(", ", ReportKinds)}.");
         var target = QueryParams.OneOf(request.TargetType, "targetType", ReportTargets) ?? throw new QueryValidationException("targetType",
             $"'targetType' is required: one of {string.Join(", ", ReportTargets)}.");
-        if (request.TargetId is not { } targetId || targetId <= 0)
-            throw new QueryValidationException("targetId", "'targetId' must be the positive id of the reported item.");
+        if (request.TargetId is <= 0)
+            throw new QueryValidationException("targetId", "'targetId', when given, must be the positive id of the reported item.");
         var message = TextNormalizer.Clean(request.Message, MaxMessageLength + 1, multiline: true);
         if (message is null || message.Length < MinMessageLength || message.Length > MaxMessageLength)
             throw new QueryValidationException("message", $"'message' must be {MinMessageLength} to {MaxMessageLength} characters.");
         var contact = Clean(request.Contact, MaxContactLength, "contact");
-        return new ValidReport(kind, target, targetId, message, contact);
+        return new ValidReport(kind, target, request.TargetId, message, contact);
     }
 
     public async Task<ReportResponse> ReportAsync(ValidReport r, IPAddress? client, CancellationToken ct)
