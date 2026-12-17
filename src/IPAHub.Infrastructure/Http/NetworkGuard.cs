@@ -32,9 +32,9 @@ public static class NetworkGuard
 
     private static readonly (IPAddress Network, int Prefix)[] BlockedV6 =
     [
-        (IPAddress.Parse("::"), 128),
-        (IPAddress.Parse("::1"), 128),
+        (IPAddress.Parse("::"), 96), // unspecified, loopback and deprecated IPv4-compatible (::a.b.c.d, e.g. ::127.0.0.1)
         (IPAddress.Parse("::ffff:0:0"), 96), // IPv4-mapped: checked via the embedded IPv4 below, blocked if not convertible
+        (IPAddress.Parse("::ffff:0:0:0"), 96), // IPv4-translated (SIIT, RFC 2765): may reach private IPv4 through a translator
         (IPAddress.Parse("64:ff9b::"), 96), // NAT64: embedded IPv4 checked below
         (IPAddress.Parse("64:ff9b:1::"), 48),
         (IPAddress.Parse("100::"), 64),

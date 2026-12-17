@@ -1,6 +1,8 @@
+using IPAHub.Application.Ingestion;
 using IPAHub.Host.Operations;
 using IPAHub.Host.Workers;
 using IPAHub.Infrastructure.Operations;
+using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
@@ -42,6 +44,9 @@ public static partial class OperationsModule
         services.AddSingleton<HealthMonitor>();
         services.AddSingleton<NotificationSender>();
         services.AddSingleton<NotificationDispatcher>();
+        // Ingestion bookkeeping (parse fingerprints, suspicious-shrink acceptance). IngestionService takes it as an
+        // optional dependency; registered here because the core registration file is owned elsewhere.
+        services.TryAddSingleton<IIngestionStateStore, IngestionStateStore>();
 
         // Telegram/Discord only: fixed destinations validated per request, no redirects, no cookies, and no request
         // logging (the bot token / webhook secret is part of the URL).

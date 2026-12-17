@@ -1,0 +1,458 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using IPAHub.Application.Ingestion;
+using IPAHub.Application.Normalization;
+using IPAHub.Application.Ports;
+using IPAHub.Application.Sources;
+using IPAHub.Domain;
+using IPAHub.UnitTests.Adapters;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Time.Testing;
+
+namespace IPAHub.UnitTests.Ingestion;
+
+/// <summary>Review findings for IngestionService: unexpected exceptions, BOM, the suspicious-shrink exit, rejected
+/// documents and metadata, local queue timeouts, and re-parsing after adapter or settings changes.</summary>
+public class IngestionServiceTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
+    // ------------------------------------------------------------------ fakes
+
+    private sealed class Sources(SourceRecord record) : ISourceRepository
+    {
+        public SourceRecord Record { get; private set; } = record;
+        public SourceFetchUpdate? Update { get; private set; }
+        public FetchHistoryRecord? History { get; private set; }
+        public Task<SourceRecord?> GetAsync(long id, CancellationToken ct) => Task.FromResult<SourceRecord?>(Record);
+        public Task<SourceRecord?> FindByUrlHashAsync(string urlHash, CancellationToken ct) => throw new NotSupportedException();
+        public Task<long> InsertAsync(SourceRecord source, CancellationToken ct) => throw new NotSupportedException();
+
+        /// <summary>Applies the update the way SourceRepository's SQL does, so a second run sees the new state.</summary>
+        public Task ApplyFetchAsync(SourceFetchUpdate u, FetchHistoryRecord h, CancellationToken ct)
+        {
+            Update = u;
+            History = h;
+            Record = Record with
+            {
+                Status = u.Status,
+                ConsecutiveFailures = u.ConsecutiveFailures,
+                ETag = u.ETag,
+                LastModified = u.LastModified,
+                LastContentHash = u.ContentHash,
+                EntryCount = u.EntryCount ?? Record.EntryCount,
+                Format = Record.Format == SourceFormat.Unknown && u.DetectedFormat is { } f ? f : Record.Format,
+                Description = Record.Description ?? u.DescriptionFromDocument,
+                NextRunAt = u.NextRunAt,
+            };
+            return Task.CompletedTask;
+        }
+
+        public Task<int> CountChangesAsync(long sourceId, TimeSpan window, DateTimeOffset now, CancellationToken ct) => Task.FromResult(0);
+        public Task<IReadOnlyList<(long Id, DateTimeOffset DueAt)>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class Fetcher(Func<FetchRequest, FetchResponse> next) : ISafeFetcher
+    {
+        public List<FetchRequest> Requests { get; } = [];
+
+        public Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct)
+        {
+            Requests.Add(request);
+            return Task.FromResult(next(request));
+        }
+
+        public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class ThrowingFetcher(Exception ex) : ISafeFetcher
+    {
+        public Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct) => Task.FromException<FetchResponse>(ex);
+        public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    private sealed class Snapshots : ISnapshotStore
+    {
+        public int Saved { get; private set; }
+
+        public Task<string> SaveAsync(long sourceId, string contentHash, ReadOnlyMemory<byte> body, CancellationToken ct)
+        {
+            Saved++;
+            return Task.FromResult("k");
+        }
+
+        public Task<byte[]?> LoadAsync(string storageKey, CancellationToken ct) => Task.FromResult<byte[]?>(null);
+    }
+
+    private sealed class Catalog : ICatalogWriter
+    {
+        public int Applied { get; private set; }
+        public IReadOnlyList<NormalizedListing>? Listings { get; private set; }
+
+        public Task<ObservationResult> ApplyObservationAsync(SourceRecord source, IReadOnlyList<NormalizedListing> listings, DateTimeOffset observedAt, CancellationToken ct)
+        {
+            Applied++;
+            Listings = listings;
+            return Task.FromResult(new ObservationResult(listings.Count, 0, 0, 0, 0, 0, true));
+        }
+    }
+
+    private sealed class State : IIngestionStateStore
+    {
+        public string? Fingerprint { get; set; }
+        public string? SavedAdapterVersion { get; private set; }
+        public ShrinkStreak Streak { get; set; } = ShrinkStreak.None;
+        public string? Acceptance { get; set; }
+
+        public Task<string?> GetParseFingerprintAsync(long sourceId, CancellationToken ct) => Task.FromResult(Fingerprint);
+
+        public Task SaveParseFingerprintAsync(long sourceId, string fingerprint, string adapterVersion, DateTimeOffset now, CancellationToken ct)
+        {
+            Fingerprint = fingerprint;
+            SavedAdapterVersion = adapterVersion;
+            return Task.CompletedTask;
+        }
+
+        public Task<ShrinkStreak> GetShrinkStreakAsync(long sourceId, string contentHash, CancellationToken ct) => Task.FromResult(Streak);
+        public Task<string?> GetShrinkAcceptanceAsync(long sourceId, CancellationToken ct) => Task.FromResult(Acceptance);
+    }
+
+    private sealed class Settings(string? json) : ISourceSettingsReader
+    {
+        public string? Json { get; set; } = json;
+        public Task<string?> GetSettingsJsonAsync(long sourceId, CancellationToken ct) => Task.FromResult(Json);
+    }
+
+    private sealed class ThrowingAdapter : ISourceAdapter
+    {
+        public SourceFormat Format => SourceFormat.AltStore;
+        public string Version => "broken/1";
+        public int Detect(JsonElement root) => 100;
+        public ParsedSource Parse(JsonElement root, ParseLimits limits, AdapterContext? context = null) => throw new NullReferenceException("adapter bug");
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static string Doc(int apps, string? description = "A repo") => JsonSerializer.Serialize(new
+    {
+        name = "Fixture",
+        identifier = "com.fixture",
+        subtitle = description,
+        description,
+        iconURL = "https://src.example.com/icon.png",
+        apps = Enumerable.Range(1, apps).Select(i => new
+        {
+            name = $"App {i}",
+            bundleIdentifier = $"com.example.app{i}",
+            developerName = "Dev",
+            versions = new[] { new { version = "1.0", date = "2026-11-20", downloadURL = $"https://dl.example.com/app{i}/1.0.ipa", size = 1000 } },
+        }),
+    });
+
+    private static FetchResponse Ok(string json, string etag = "\"e2\"") => Ok(Encoding.UTF8.GetBytes(json), etag);
+
+    private static FetchResponse Ok(byte[] body, string etag = "\"e2\"") => new()
+    {
+        Status = FetchStatus.Ok,
+        HttpStatus = 200,
+        Body = body,
+        ContentHash = Hash(body),
+        ETag = etag,
+    };
+
+    private static string Hash(byte[] body) => Convert.ToHexStringLower(SHA256.HashData(body));
+    private static string Hash(string json) => Hash(Encoding.UTF8.GetBytes(json));
+
+    private static SourceRecord Source(SourceFormat format = SourceFormat.AltStore, int entryCount = 0, int failures = 0,
+        SourceStatus status = SourceStatus.Active) => new()
+    {
+        Id = 5,
+        Name = "Fixture",
+        CanonicalUrl = "https://src.example.com/repo.json",
+        Format = format,
+        Status = status,
+        ActivityTier = ActivityTier.Normal,
+        EntryCount = entryCount,
+        ConsecutiveFailures = failures,
+        ETag = "\"e1\"",
+        LastContentHash = new string('a', 64),
+    };
+
+    private sealed record Harness(IngestionService Service, Sources Repo, Catalog Catalog, Snapshots Snapshots, FakeTimeProvider Clock);
+
+    private static Harness Build(SourceRecord source, ISafeFetcher fetcher, IIngestionStateStore? state = null, ISourceSettingsReader? settings = null,
+        AdapterRegistry? registry = null, IngestionOptions? options = null)
+    {
+        var repo = new Sources(source);
+        var catalog = new Catalog();
+        var snapshots = new Snapshots();
+        var clock = new FakeTimeProvider(Now);
+        var service = new IngestionService(repo, fetcher, snapshots, catalog, registry ?? AdapterFixtures.Registry(),
+            new ListingNormalizer(new Classifier()), Options.Create(options ?? new IngestionOptions()), clock, NullLogger<IngestionService>.Instance,
+            settings, state);
+        return new Harness(service, repo, catalog, snapshots, clock);
+    }
+
+    // ------------------------------------------------------------------ unexpected exceptions
+
+    [Fact]
+    public async Task Fetcher_exception_is_recorded_as_a_transient_failure_and_the_source_rescheduled()
+    {
+        var h = Build(Source(failures: 1), new ThrowingFetcher(new IOException("The response ended prematurely.")));
+
+        var r = await h.Service.RunAsync(5, "c", CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.TransientFailure, r.Outcome);
+        Assert.Equal("fetch_error", r.ErrorCode);
+        Assert.NotNull(h.Repo.History);
+        Assert.Equal(FetchOutcome.TransientFailure, h.Repo.History!.Result);
+        Assert.Equal(2, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Degraded, h.Repo.Update.Status);
+        Assert.True(h.Repo.Update.NextRunAt > Now);
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_still_propagates()
+    {
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+        var h = Build(Source(), new ThrowingFetcher(new OperationCanceledException(cts.Token)));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Service.RunAsync(5, null, cts.Token));
+        Assert.Null(h.Repo.Update);
+    }
+
+    [Fact]
+    public async Task Adapter_exception_is_recorded_as_a_rejected_fetch()
+    {
+        var h = Build(Source(), new Fetcher(_ => Ok(Doc(3))), registry: new AdapterRegistry([new ThrowingAdapter()]));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Rejected, r.Outcome);
+        Assert.Equal("adapter_error", r.ErrorCode);
+        Assert.Equal(1, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(0, h.Catalog.Applied);
+    }
+
+    // ------------------------------------------------------------------ BOM
+
+    [Fact]
+    public async Task Bom_prefixed_document_is_parsed()
+    {
+        byte[] body = [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(Doc(3))];
+        var h = Build(Source(), new Fetcher(_ => Ok(body)));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.Equal(3, h.Catalog.Listings!.Count);
+    }
+
+    // ------------------------------------------------------------------ suspicious shrink
+
+    [Fact]
+    public async Task Suspicious_shrink_is_rejected_without_counting_as_a_failure_or_touching_metadata()
+    {
+        var doc = Doc(5);
+        var h = Build(Source(SourceFormat.Unknown, entryCount: 100), new Fetcher(_ => Ok(doc)), new State());
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Rejected, r.Outcome);
+        Assert.Equal(IngestionService.SuspiciousShrink, r.ErrorCode);
+        Assert.Equal(0, h.Catalog.Applied);
+        Assert.Equal(0, h.Snapshots.Saved);
+        var u = h.Repo.Update!;
+        Assert.Equal(0, u.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Active, u.Status);
+        Assert.False(u.Success);
+        Assert.Null(u.DetectedFormat);
+        Assert.Null(u.SchemaVersion);
+        Assert.Null(u.NameFromDocument);
+        Assert.Null(u.DescriptionFromDocument);
+        Assert.Null(u.IconFromDocument);
+        Assert.Null(u.EntryCount);
+        Assert.Equal("\"e1\"", u.ETag);
+        Assert.Equal(new string('a', 64), u.ContentHash);
+        Assert.Contains("Ingestion:AcceptShrink:5", h.Repo.History!.ErrorMessage);
+        Assert.Contains(Hash(doc), h.Repo.History.ErrorMessage);
+        Assert.Equal(Hash(doc), h.Repo.History.ContentHash);
+    }
+
+    [Fact]
+    public async Task Suspicious_shrink_keeps_an_existing_failure_count_unchanged()
+    {
+        var h = Build(Source(entryCount: 100, failures: 3, status: SourceStatus.Degraded), new Fetcher(_ => Ok(Doc(5))));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(3, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Degraded, h.Repo.Update.Status);
+    }
+
+    [Fact]
+    public async Task Administrator_acknowledgement_of_the_exact_document_accepts_the_shrink()
+    {
+        var doc = Doc(5);
+        var state = new State { Acceptance = " " + Hash(doc).ToUpperInvariant() + " " };
+        var h = Build(Source(entryCount: 100), new Fetcher(_ => Ok(doc)), state);
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.Equal(IngestionService.ShrinkAccepted, r.ErrorCode);
+        Assert.Equal(1, h.Catalog.Applied);
+        Assert.Equal(5, h.Repo.Update!.EntryCount);
+        Assert.Equal(Hash(doc), h.Repo.Update.ContentHash);
+        Assert.Equal("\"e2\"", h.Repo.Update.ETag);
+        Assert.Contains("administrator", h.Repo.History!.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Acknowledgement_of_another_document_does_not_accept_the_shrink()
+    {
+        var state = new State { Acceptance = new string('b', 64) };
+        var h = Build(Source(entryCount: 100), new Fetcher(_ => Ok(Doc(5))), state);
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Rejected, r.Outcome);
+        Assert.Equal(0, h.Catalog.Applied);
+    }
+
+    [Theory]
+    [InlineData(2, 25, 3, true)] // third identical observation, run started 25 h ago
+    [InlineData(2, 1, 3, false)] // enough observations, not enough time
+    [InlineData(1, 48, 3, false)] // enough time, only two observations
+    [InlineData(50, 100, 0, false)] // automatic acceptance disabled
+    public async Task Repeated_identical_shrink_is_accepted_after_enough_observations_and_time(int earlier, int hoursAgo, int observations, bool accepted)
+    {
+        var state = new State { Streak = new ShrinkStreak(earlier, Now.AddHours(-hoursAgo)) };
+        var h = Build(Source(entryCount: 100), new Fetcher(_ => Ok(Doc(5))), state,
+            options: new IngestionOptions { ShrinkAutoAcceptObservations = observations, ShrinkAutoAcceptHours = 24 });
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(accepted ? FetchOutcome.Changed : FetchOutcome.Rejected, r.Outcome);
+        Assert.Equal(accepted ? 1 : 0, h.Catalog.Applied);
+    }
+
+    // ------------------------------------------------------------------ rejected documents and metadata
+
+    [Fact]
+    public async Task Document_with_no_valid_entries_does_not_set_format_or_metadata()
+    {
+        var doc = JsonSerializer.Serialize(new
+        {
+            name = "Broken",
+            identifier = "com.broken",
+            description = "should not be stored",
+            iconURL = "https://src.example.com/broken.png",
+            apps = new[] { new { name = "No bundle", versions = Array.Empty<object>() } },
+        });
+        var h = Build(Source(SourceFormat.Unknown), new Fetcher(_ => Ok(doc)));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Rejected, r.Outcome);
+        Assert.Equal("no_valid_entries", r.ErrorCode);
+        var u = h.Repo.Update!;
+        Assert.Null(u.DetectedFormat);
+        Assert.Null(u.SchemaVersion);
+        Assert.Null(u.DescriptionFromDocument);
+        Assert.Null(u.IconFromDocument);
+        Assert.Null(u.NameFromDocument);
+    }
+
+    [Fact]
+    public async Task Applied_document_still_sets_format_and_metadata()
+    {
+        var h = Build(Source(SourceFormat.Unknown), new Fetcher(_ => Ok(Doc(3))));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(SourceFormat.AltStore, h.Repo.Update!.DetectedFormat);
+        Assert.Equal("A repo", h.Repo.Update.DescriptionFromDocument);
+    }
+
+    // ------------------------------------------------------------------ local queue timeout
+
+    [Fact]
+    public async Task Local_queue_timeout_does_not_count_against_the_source()
+    {
+        var h = Build(Source(failures: 1), new Fetcher(_ => new FetchResponse
+        {
+            Status = FetchStatus.Failed,
+            ErrorCode = FetchErrorCodes.LocalQueueTimeout,
+            ErrorMessage = "queued",
+        }));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.TransientFailure, r.Outcome);
+        Assert.Equal(1, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Active, h.Repo.Update.Status);
+    }
+
+    // ------------------------------------------------------------------ adapter version / settings fingerprint
+
+    [Fact]
+    public async Task Adapter_change_reparses_an_unchanged_document_once()
+    {
+        var doc = Doc(3);
+        var state = new State { Fingerprint = new string('0', 64) }; // produced by some older adapter
+        var fetcher = new Fetcher(req => req.ETag is null ? Ok(doc, "\"e1\"") : new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304 });
+        var h = Build(Source() with { LastContentHash = Hash(doc), EntryCount = 3 }, fetcher, state);
+
+        var first = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Null(fetcher.Requests[0].ETag); // no conditional request: the cached copy is not good enough
+        Assert.Null(fetcher.Requests[0].LastModified);
+        Assert.Equal(FetchOutcome.Unchanged, first.Outcome); // upstream did not change
+        Assert.Equal(1, h.Catalog.Applied); // but it was re-applied with the current adapter
+        Assert.False(h.Repo.Update!.ContentChanged);
+        Assert.Equal(3, h.Repo.Update.EntryCount);
+        Assert.Equal("AltStore/altstore/2", state.SavedAdapterVersion);
+        Assert.NotEqual(new string('0', 64), state.Fingerprint);
+
+        var second = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal("\"e1\"", fetcher.Requests[1].ETag); // fingerprint matches now: back to conditional requests
+        Assert.Equal(FetchOutcome.NotModified, second.Outcome);
+        Assert.Equal(1, h.Catalog.Applied);
+    }
+
+    [Fact]
+    public async Task Settings_change_reparses_and_matching_fingerprint_short_circuits()
+    {
+        var doc = Doc(3);
+        var state = new State();
+        var settings = new Settings("""{"bundleId":"a"}""");
+        var h = Build(Source() with { LastContentHash = Hash(doc), EntryCount = 3, ETag = null }, new Fetcher(_ => Ok(doc)), state, settings);
+
+        await h.Service.RunAsync(5, null, CancellationToken.None); // no fingerprint yet: parsed and recorded
+        Assert.Equal(1, h.Catalog.Applied);
+
+        await h.Service.RunAsync(5, null, CancellationToken.None); // same settings, same hash: skipped
+        Assert.Equal(1, h.Catalog.Applied);
+
+        settings.Json = """{"bundleId":"b"}""";
+        var third = await h.Service.RunAsync(5, null, CancellationToken.None); // settings changed: parsed again
+        Assert.Equal(2, h.Catalog.Applied);
+        Assert.Equal(FetchOutcome.Unchanged, third.Outcome);
+    }
+
+    [Fact]
+    public async Task Rejected_reparse_does_not_record_the_new_fingerprint()
+    {
+        var state = new State { Fingerprint = new string('0', 64) };
+        var h = Build(Source(entryCount: 100), new Fetcher(_ => Ok(Doc(5))), state);
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(new string('0', 64), state.Fingerprint);
+    }
+}
