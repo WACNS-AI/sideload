@@ -153,6 +153,7 @@ public sealed class HealthMonitorTask(
     IJobQueue queue,
     OperationsStore store,
     IOptions<HealthOptions> options,
+    TimeProvider clock,
     ILogger<HealthMonitorTask> log) : IScheduledTask
 {
     private readonly TickThrottle _throttle = new();
@@ -172,11 +173,14 @@ public sealed class HealthMonitorTask(
 
         await monitor.RunAsync(ct);
 
-        if (await dispatcher.HasDueAsync(now, ct))
+        // A fresh reading: messages queued by the evaluation above are stamped later than this tick's start.
+        var after = clock.GetUtcNow();
+        if (await dispatcher.HasDueAsync(after < now ? now : after, ct))
         {
             var job = (await store.FindJobsAsync([OperationsKeys.NotificationDrain], ct)).GetValueOrDefault(OperationsKeys.NotificationDrain);
             if (job is null || !OperationsStore.IsLive(job.State))
-                await queue.EnqueueAsync(JobType.NotificationDelivery, null, OperationsKeys.NotificationDrain, now, 50, null, ct, maxAttempts: 3);
+                await queue.EnqueueAsync(JobType.NotificationDelivery, null, OperationsKeys.NotificationDrain, after < now ? now : after, 50, null, ct,
+                    maxAttempts: 3);
         }
     }
 }

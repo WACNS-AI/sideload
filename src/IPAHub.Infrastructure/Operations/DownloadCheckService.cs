@@ -35,7 +35,7 @@ public sealed class DownloadCheckService(
         public DateTime? NextCheckAt { get; set; }
     }
 
-    /// <summary>Links whose check is due, oldest first. Only links of sources that are polled and not quarantined or
+    /// <summary>Links whose check is due, never-checked first (NULL sorts first), then oldest due. Only links of sources that are polled and not quarantined or
     /// blocked are checked (spec §9: subject to permission and rate limits).</summary>
     public async Task<IReadOnlyList<long>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
     {
@@ -47,7 +47,7 @@ public sealed class DownloadCheckService(
             WHERE (l.NextCheckAt IS NULL OR l.NextCheckAt <= @now)
               AND s.Status IN ('Active','Degraded','Offline')
               AND s.TrustState NOT IN ('Quarantined','Blocked')
-            ORDER BY COALESCE(l.NextCheckAt, l.FirstSeenAt), l.Id
+            ORDER BY l.NextCheckAt, l.Id
             LIMIT @max
             """, new { now = now.UtcDateTime, max }, cancellationToken: ct));
         return ids.ToList();
@@ -86,28 +86,35 @@ public sealed class DownloadCheckService(
 
         var changes = 0;
         var publicationChanged = 0;
+        var dirty = false;
         var deadline = TimeSpan.FromSeconds(Math.Clamp(_o.ProbeDeadlineSeconds, 2, 120));
         using var gate = new SemaphoreSlim(Math.Clamp(_o.ProbeConcurrency, 1, 16));
-        await Task.WhenAll(toCheck.Select(async row =>
+        try
         {
-            await gate.WaitAsync(ct);
-            try
+            await Task.WhenAll(toCheck.Select(async row =>
             {
-                var (changed, publication) = await CheckOneAsync(row, deadline, ct);
-                if (changed) Interlocked.Increment(ref changes);
-                if (publication) Interlocked.Increment(ref publicationChanged);
-            }
-            finally
-            {
-                gate.Release();
-            }
-        }));
-
-        var dirty = false;
-        if (publicationChanged > 0)
+                await gate.WaitAsync(ct);
+                try
+                {
+                    var (changed, publication) = await CheckOneAsync(row, deadline, ct);
+                    if (changed) Interlocked.Increment(ref changes);
+                    if (publication) Interlocked.Increment(ref publicationChanged);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }));
+        }
+        finally
         {
-            await catalog.MarkDirtyAsync(clock.GetUtcNow(), ct);
-            dirty = true;
+            // Links already updated are not due again, so a rerun would never mark the catalog: mark it even when the
+            // batch was interrupted (shutdown, database error) after some links changed.
+            if (Volatile.Read(ref publicationChanged) > 0)
+            {
+                await catalog.MarkDirtyAsync(clock.GetUtcNow(), CancellationToken.None);
+                dirty = true;
+            }
         }
 
         if (toCheck.Count > 0)
@@ -132,6 +139,9 @@ public sealed class DownloadCheckService(
 
         var now = clock.GetUtcNow();
         var before = EnumText.Parse<LinkState>(row.State);
+        // Unknown means the probe could not tell (timeout, 429, 5xx): the check is recorded and backs off, but the last
+        // known state stands, so an inconclusive probe never flips a link in or out of exports.
+        var after = probe.State == LinkState.Unknown ? before : probe.State;
         var failures = DownloadCheckPolicy.FailuresAfter(probe.State, row.ConsecutiveFailures);
         var next = now + DownloadCheckPolicy.NextDelay(probe.State, failures, row.Id);
         var method = probe.Method.Length > 16 ? probe.Method[..16] : probe.Method;
@@ -153,12 +163,12 @@ public sealed class DownloadCheckService(
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE DownloadLinks SET State = @state, LastCheckedAt = @now, ConsecutiveFailures = @failures, NextCheckAt = @next
                 WHERE Id = @id
-                """, new { id = row.Id, state = probe.State.ToString(), now = now.UtcDateTime, failures, next = next.UtcDateTime }, tx,
+                """, new { id = row.Id, state = after.ToString(), now = now.UtcDateTime, failures, next = next.UtcDateTime }, tx,
                 cancellationToken: ct));
             return 0;
         }, ct);
 
         metrics.DownloadChecks.Add(1, new KeyValuePair<string, object?>("result", probe.State.ToString()));
-        return (before != probe.State, DownloadCheckPolicy.ChangesPublication(before, probe.State));
+        return (before != after, DownloadCheckPolicy.ChangesPublication(before, after));
     }
 }

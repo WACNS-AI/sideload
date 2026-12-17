@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Ingestion;
+using IPAHub.Application.Ports;
 using IPAHub.Application.Sources;
 using IPAHub.Application.Sources.Adapters;
 using IPAHub.Domain;
@@ -301,5 +302,61 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         var task = new DiscoveryScheduleTask(db.Db, new JobQueue(db.Db), store, new FakeDisk(90), Options.Create(new DiscoveryOptions()));
         await task.TickAsync(now, CancellationToken.None);
         Assert.False(await store.JobExistsAsync(OperationsKeys.DiscoverFrom(src), CancellationToken.None));
+    }
+
+    private DiscoveryJobHandler Handler(JobQueue queue, double diskPercent) => new(Service(), queue, new FakeDisk(diskPercent),
+        Options.Create(new DiscoveryOptions()), _clock, NullLogger<DiscoveryJobHandler>.Instance);
+
+    [MySqlFact]
+    public async Task Job_handler_dispatches_on_the_key_fans_out_candidates_and_pauses_on_disk_pressure()
+    {
+        var now = _clock.GetUtcNow();
+        var queue = new JobQueue(db.Db);
+        var store = new OperationsStore(db.Db, new ConfigurationBuilder().Build());
+        var src = await OpsTestData.SourceAsync(db.Db, now);
+        var linkedA = OpsTestData.UniqueUrl("fan-a.example.com");
+        var linkedB = OpsTestData.UniqueUrl("fan-b.example.com");
+        await SaveSnapshotAsync(src, Doc("Fan", [linkedA, linkedB]));
+
+        // Disk at 90 %: a successful no-op (no retry, so the job never goes Dead), nothing discovered.
+        var paused = await Handler(queue, 90).HandleAsync(
+            new JobRecord(1, JobType.Discovery, src, OperationsKeys.DiscoverFrom(src), 1, 5, null, null, now), CancellationToken.None);
+        Assert.True(paused.Success);
+        Assert.Empty(await CandidatesFromAsync(src));
+
+        // "discover-from:" reads the snapshot and enqueues one validation job per new candidate.
+        var run = await Handler(queue, 40).HandleAsync(
+            new JobRecord(2, JobType.Discovery, src, OperationsKeys.DiscoverFrom(src), 1, 5, null, null, now), CancellationToken.None);
+        Assert.True(run.Success);
+        var created = await CandidatesFromAsync(src);
+        Assert.Equal(2, created.Count);
+        var jobs = await store.FindJobsAsync(created.Select(c => OperationsKeys.Candidate(c.Id)).ToList(), CancellationToken.None);
+        Assert.Equal(2, jobs.Count);
+        Assert.All(jobs.Values, j => Assert.Equal(JobState.Pending, j.State));
+
+        // "candidate:" validates; a valid document goes to review.
+        _fetcher.Get = _ => FakeFetcher.Ok(Doc("Fanned"));
+        var first = created[0].Id;
+        Assert.True((await Handler(queue, 40).HandleAsync(
+            new JobRecord(3, JobType.Discovery, first, OperationsKeys.Candidate(first), 1, 5, null, null, now), CancellationToken.None)).Success);
+        Assert.Equal("PendingReview", (await LoadCandidateAsync(first)).State);
+
+        // A transient failure asks the worker to retry later, before the job's own attempts run out.
+        _fetcher.Get = _ => FakeFetcher.Fail("timeout", permanent: false);
+        var second = created[1].Id;
+        var retry = await Handler(queue, 40).HandleAsync(
+            new JobRecord(4, JobType.Discovery, second, OperationsKeys.Candidate(second), 1, 5, null, null, now), CancellationToken.None);
+        Assert.False(retry.Success);
+        Assert.Equal(now.AddMinutes(30), retry.RetryAt);
+        var last = await Handler(queue, 40).HandleAsync(
+            new JobRecord(5, JobType.Discovery, second, OperationsKeys.Candidate(second), 3, 5, null, null, now), CancellationToken.None);
+        Assert.True(last.Success); // the candidate is rejected; the job itself completes
+        Assert.Equal("Rejected", (await LoadCandidateAsync(second)).State);
+
+        // Unknown key shape: dead, not retried forever.
+        var bogus = await Handler(queue, 40).HandleAsync(
+            new JobRecord(6, JobType.Discovery, src, "something-else:1", 1, 5, null, null, now), CancellationToken.None);
+        Assert.False(bogus.Success);
+        Assert.Null(bogus.RetryAt);
     }
 }

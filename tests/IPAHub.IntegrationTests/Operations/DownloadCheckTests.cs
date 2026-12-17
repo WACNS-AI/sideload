@@ -77,7 +77,10 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Equal(1, expRow.ConsecutiveFailures);
         Assert.InRange(expRow.NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromHours(5.3), TimeSpan.FromHours(6.7));
 
-        Assert.Equal("Unknown", (await LinkAsync(unknown)).State); // could not tell: not "dead"
+        // Could not tell: recorded as an Unknown check that backs off, but neither "dead" nor a change of the known state.
+        var unknownRow = await LinkAsync(unknown);
+        Assert.Equal("Available", unknownRow.State);
+        Assert.Equal(1, unknownRow.ConsecutiveFailures);
         Assert.Equal("Unavailable", (await LinkAsync(gone)).State);
 
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
@@ -88,6 +91,7 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
             Assert.Equal(4, checks.Count);
             Assert.Equal(("Expired", 403), (checks[expired].Result, checks[expired].HttpStatus));
             Assert.Equal("HEAD", checks[ok].Method);
+            Assert.Equal("Unknown", checks[unknown].Result);
         }
 
         // Re-running the same job (at-least-once) does not probe again: nothing is due.

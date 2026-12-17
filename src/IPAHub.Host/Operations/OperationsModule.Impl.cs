@@ -11,7 +11,7 @@ namespace IPAHub.Host.Modules;
 /// Operations module: discovery, download checks, retention, quality scoring, health/incidents, notifications and
 /// metrics (spec §5, §8, §9, §10, §15). Services live in IPAHub.Infrastructure.Operations; this file wires them into
 /// the job worker (one <see cref="IJobHandler"/> per job type), the scheduler (<see cref="IScheduledTask"/>s) and the
-/// HTTP pipeline (/metrics).
+/// /metrics endpoint. No middleware (UseCore is not implemented).
 /// </summary>
 public static partial class OperationsModule
 {
@@ -83,30 +83,15 @@ public static partial class OperationsModule
         _ = env;
     }
 
-    static partial void UseCore(WebApplication app)
+    /// <summary>
+    /// /metrics is always routed so the access decision is made inside the endpoint: the router treats /metrics/,
+    /// /METRICS etc. as the same endpoint, and a path-matching middleware in front of it could be bypassed. Anything not
+    /// allowed (disabled, not loopback or an allowed network, or arriving through a proxy) gets a plain 404.
+    /// </summary>
+    static partial void MapCore(WebApplication app)
     {
         var options = app.Services.GetRequiredService<IOptions<MetricsOptions>>().Value;
         var networks = MetricsAccess.ParseNetworks(options.AllowedNetworks);
-        // Gate before the endpoint runs: anything not allowed gets a plain 404, as if nothing were there.
-        app.Use(async (ctx, next) =>
-        {
-            if (ctx.Request.Path.Equals(MetricsPath, StringComparison.OrdinalIgnoreCase))
-            {
-                var proxied = ProxyHeaders.Any(h => ctx.Request.Headers.ContainsKey(h));
-                if (!options.Enabled || !MetricsAccess.IsAllowed(ctx.Connection.RemoteIpAddress, proxied, networks))
-                {
-                    ctx.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
-            }
-
-            await next(ctx);
-        });
-    }
-
-    static partial void MapCore(WebApplication app)
-    {
-        if (!app.Services.GetRequiredService<IOptions<MetricsOptions>>().Value.Enabled) return;
         app.MapGet(MetricsPath, async (PrometheusScraper scraper, MetricsSampler sampler, TimeProvider clock, ILoggerFactory logs, CancellationToken ct) =>
             {
                 // A process without the scheduler (Worker:Enabled=false) still reports fresh gauges.
@@ -124,6 +109,14 @@ public static partial class OperationsModule
                 }
 
                 return Results.Text(await scraper.ScrapeAsync(ct), PrometheusScraper.ContentType);
+            })
+            .AddEndpointFilter(async (ctx, next) =>
+            {
+                var http = ctx.HttpContext;
+                var proxied = ProxyHeaders.Any(h => http.Request.Headers.ContainsKey(h));
+                return options.Enabled && MetricsAccess.IsAllowed(http.Connection.RemoteIpAddress, proxied, networks)
+                    ? await next(ctx)
+                    : Results.NotFound();
             })
             .AllowAnonymous()
             .ExcludeFromDescription();

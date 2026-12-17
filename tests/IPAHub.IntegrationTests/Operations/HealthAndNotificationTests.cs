@@ -277,7 +277,7 @@ public sealed class HealthAndNotificationTests(MySqlFixture db) : IClassFixture<
         var handler = new HandlerRecorder(_ => new HttpResponseMessage(HttpStatusCode.OK));
         using var sampler = new MetricsSampler(db.Db, metrics, _disk);
         var task = new HealthMonitorTask(Monitor(), sampler, Dispatcher(handler, new Dictionary<string, string?>()), queue, store, Options.Create(new HealthOptions()),
-            NullLogger<HealthMonitorTask>.Instance);
+            _clock, NullLogger<HealthMonitorTask>.Instance);
 
         var channel = await ChannelAsync("Telegram", "Notifications:Telegram:None", "-1", true);
         await OutboxAsync(channel, "due");

@@ -79,8 +79,8 @@ public sealed class OperationsHostTests(MySqlFixture db) : IClassFixture<MySqlFi
     public async Task Metrics_are_404_when_disabled_even_from_loopback()
     {
         using var host = Host(db, enabled: false, remote: IPAddress.Loopback);
-        var resp = await host.Client().GetAsync(new Uri("/metrics", UriKind.Relative));
-        Assert.Equal(HttpStatusCode.NotFound, resp.StatusCode);
+        foreach (var path in new[] { "/metrics", "/metrics/" })
+            Assert.Equal(HttpStatusCode.NotFound, (await host.Client().GetAsync(new Uri(path, UriKind.Relative))).StatusCode);
     }
 
     [MySqlFact]
@@ -98,7 +98,7 @@ public sealed class OperationsHostTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Contains("ipahub_disk_used_percent ", text, StringComparison.Ordinal);
 
         // Through a proxy (forwarding headers present) it is hidden again.
-        using var proxied = new HttpRequestMessage(HttpMethod.Get, new Uri("/metrics", UriKind.Relative));
+        using var proxied = new HttpRequestMessage(HttpMethod.Get, new Uri("/metrics/", UriKind.Relative));
         proxied.Headers.Add("X-Forwarded-For", "203.0.113.7");
         Assert.Equal(HttpStatusCode.NotFound, (await client.SendAsync(proxied)).StatusCode);
     }
@@ -107,7 +107,12 @@ public sealed class OperationsHostTests(MySqlFixture db) : IClassFixture<MySqlFi
     public async Task Metrics_are_404_for_other_networks_and_unknown_addresses()
     {
         using (var host = Host(db, enabled: true, remote: IPAddress.Parse("203.0.113.9")))
-            Assert.Equal(HttpStatusCode.NotFound, (await host.Client().GetAsync(new Uri("/metrics", UriKind.Relative))).StatusCode);
+        {
+            var client = host.Client();
+            // Path variants the router treats as the same endpoint must not slip past the access check.
+            foreach (var path in new[] { "/metrics", "/metrics/", "/METRICS", "/Metrics/" })
+                Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(new Uri(path, UriKind.Relative))).StatusCode);
+        }
         using (var host = Host(db, enabled: true, remote: null))
             Assert.Equal(HttpStatusCode.NotFound, (await host.Client().GetAsync(new Uri("/metrics", UriKind.Relative))).StatusCode);
         using (var host = Host(db, enabled: true, remote: IPAddress.Parse("10.9.8.7"), networks: "10.9.0.0/16"))
