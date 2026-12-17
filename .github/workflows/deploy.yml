@@ -1,0 +1,235 @@
+# Tests, builds the linux/arm64 image, pushes it to ghcr.io/wacns-ai/ipahub:sha-<first 12 of the commit>, and deploys
+# it to the owner's shared Oracle server over SSH (deploy/setup.sh does the work on the server). docs/deploy.md has the
+# one-time setup: Cloudflare tunnel, repository secrets and variables, first deploy, verification and rollback.
+#
+# - Runs on every push to main and by hand (workflow_dispatch). A manual run with image_tag redeploys an image that is
+#   already in the registry (a rollback through CI) and skips test and build.
+# - The deploy job is skipped while the DEPLOY_HOST repository secret is empty, so the repository can exist before the
+#   server is set up. The server address is a secret: GitHub masks it in the logs of this public repository.
+# - Secrets are only ever passed through environment variables and stdin; nothing here echoes them.
+# - Actions are pinned to their major tag (full SHAs could not be verified offline when this was written).
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Redeploy an image already in the registry, e.g. sha-1a2b3c4d5e6f (skips test and build)"
+        required: false
+        type: string
+
+# One deploy at a time, and a running deploy is never cancelled by a newer push (it queues behind it).
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/wacns-ai/ipahub
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_GENERATE_ASPNET_CERTIFICATE: false
+
+jobs:
+  # What to deploy, and whether a server is configured at all (a job-level "if" cannot read secrets).
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
+      redeploy: ${{ steps.gate.outputs.redeploy }}
+      deploy_host_set: ${{ steps.gate.outputs.deploy_host_set }}
+    steps:
+      - id: gate
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+          HOST_SET: ${{ secrets.DEPLOY_HOST != '' }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            [[ "$INPUT_TAG" =~ ^sha-[0-9a-f]{7,40}$ ]] || { echo "::error::image_tag must look like sha-1a2b3c4d5e6f"; exit 1; }
+            tag=$INPUT_TAG redeploy=true
+          else
+            tag="sha-${GITHUB_SHA::12}" redeploy=false
+          fi
+          { echo "tag=$tag"; echo "redeploy=$redeploy"; echo "deploy_host_set=$HOST_SET"; } >> "$GITHUB_OUTPUT"
+          [ "$HOST_SET" = true ] || echo "::notice::DEPLOY_HOST is not set: the image is built and pushed, but not deployed."
+
+  test:
+    needs: gate
+    if: needs.gate.outputs.redeploy != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      mysql:
+        image: mysql:8.0.44
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password # throwaway service container; not a secret
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4 # major tag; SHA not verified offline
+      - uses: actions/setup-dotnet@v4 # major tag; SHA not verified offline
+        with:
+          global-json-file: global.json
+      - run: dotnet restore IPAHub.slnx
+      - run: dotnet build IPAHub.slnx -c Release --no-restore
+      - name: Test (unit + MySQL integration)
+        env:
+          IPAHUB_TEST_MYSQL: Server=127.0.0.1;Port=3306;User ID=root;Password=ci-root-password;
+        run: dotnet test IPAHub.slnx -c Release --no-build
+      - name: Deploy scripts (tests and lint)
+        run: |
+          bash scripts/test-deploy.sh
+          bash scripts/lint-deploy.sh
+
+  build:
+    needs: [gate, test]
+    if: needs.gate.outputs.redeploy != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4 # major tag; SHA not verified offline
+      - uses: docker/setup-buildx-action@v3 # major tag; SHA not verified offline
+      - uses: docker/login-action@v3 # major tag; SHA not verified offline
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push linux/arm64
+        uses: docker/build-push-action@v6 # major tag; SHA not verified offline
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ needs.gate.outputs.tag }}
+          build-args: GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          # A plain image without attestation manifests: the server's containerd failed on attestation blobs before.
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=ipahub
+          cache-to: type=gha,scope=ipahub,mode=max
+
+  deploy:
+    needs: [gate, test, build]
+    # !cancelled(): test and build are skipped on a redeploy, which must still run. Otherwise both must be green.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.gate.outputs.deploy_host_set == 'true'
+      && (needs.gate.outputs.redeploy == 'true' || (needs.test.result == 'success' && needs.build.result == 'success'))
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4 # major tag; SHA not verified offline
+        with:
+          sparse-checkout: |
+            deploy
+            scripts/ci
+
+      - name: SSH key and pinned host key
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_HOST_KEY: ${{ secrets.DEPLOY_SSH_HOST_KEY }}
+          SSH_USER: ${{ vars.DEPLOY_USER || 'ubuntu' }}
+        run: |
+          [ -n "$DEPLOY_SSH_KEY" ] || { echo "::error::DEPLOY_SSH_KEY secret is not set"; exit 1; }
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "::error::DEPLOY_HOST must be a host name or IPv4 address"; exit 1; }
+          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "::error::DEPLOY_USER is not a user name"; exit 1; }
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy)
+          # Accepts known_hosts lines or a bare "ssh-ed25519 AAAA..." key (the same secret as the other projects).
+          printf '%s\n' "$DEPLOY_SSH_HOST_KEY" | bash scripts/ci/known-hosts.sh "$DEPLOY_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          printf 'Host target\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  BatchMode yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile ~/.ssh/known_hosts\n  GlobalKnownHostsFile /dev/null\n  LogLevel ERROR\n  ServerAliveInterval 30\n  ServerAliveCountMax 10\n' \
+            "$DEPLOY_HOST" "$SSH_USER" > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Copy the compose file and scripts to /opt/ipahub
+        run: |
+          ssh target 'sudo install -d -m 755 -o root -g root /opt/ipahub'
+          ssh target 'sudo install -m 644 -o root -g root /dev/stdin /opt/ipahub/compose.yml' < deploy/compose.yml
+          for f in setup.sh backup.sh restore-drill.sh rollback.sh; do
+            ssh target "sudo install -m 700 -o root -g root /dev/stdin /opt/ipahub/$f" < "deploy/$f"
+          done
+
+      - name: Write /opt/ipahub/.env (root, mode 600)
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
+          MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
+          ADMIN_INITIAL_PASSWORD: ${{ secrets.ADMIN_INITIAL_PASSWORD }}
+          TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+          RCLONE_REMOTE: ${{ vars.RCLONE_REMOTE }}
+          IPAHUB_SUBNET: ${{ vars.IPAHUB_SUBNET }}
+          CLOUDFLARED_TAG: ${{ vars.CLOUDFLARED_TAG }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN; do
+            [ -n "${!name}" ] || fail "repository secret $name is missing (scripts/new-secrets.sh, docs/deploy.md)"
+          done
+          # Letters and digits only: these go into a connection string, where ; or = would silently break it.
+          [[ "$MYSQL_ROOT_PASSWORD" =~ ^[A-Za-z0-9]{16,128}$ ]] || fail "MYSQL_ROOT_PASSWORD must be 16-128 letters and digits"
+          [[ "$MYSQL_PASSWORD" =~ ^[A-Za-z0-9]{16,128}$ ]] || fail "MYSQL_PASSWORD must be 16-128 letters and digits"
+          [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
+          [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
+          [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
+          [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://ipahub.example.com (no trailing slash)"
+          [ -z "$RCLONE_REMOTE" ] || [[ "$RCLONE_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9_./-]*$ ]] || fail "RCLONE_REMOTE must look like remote:bucket/path"
+          [ -z "$IPAHUB_SUBNET" ] || [[ "$IPAHUB_SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fail "IPAHUB_SUBNET must be an IPv4 CIDR"
+          [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4"
+          for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE; do
+            case "${!name}" in *"'"*|*$'\n'*) fail "$name contains a single quote or a newline" ;; esac
+          done
+          {
+            for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
+                        PUBLIC_BASE_URL RCLONE_REMOTE IPAHUB_SUBNET CLOUDFLARED_TAG; do
+              if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
+            done
+            printf "IMAGE_TAG='%s'\n" "$TAG"
+          } | ssh target 'sudo install -m 600 -o root -g root /dev/stdin /opt/ipahub/.env'
+
+      - name: Pull and start on the server
+        env:
+          ACTOR: ${{ github.actor }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [[ "$TAG" =~ ^sha-[0-9a-f]{7,40}$ ]] || { echo "::error::bad tag"; exit 1; }
+          # The job's short-lived token (packages: read) lets the server pull while the package is private; setup.sh
+          # keeps it in a throwaway Docker config. Exit 2 = deployed, but the owner's other site failed its check.
+          printf '%s\n%s\n' "$ACTOR" "$TOKEN" | ssh target "sudo /opt/ipahub/setup.sh $TAG"
+
+      - name: Public address answers (warning only)
+        env:
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+        run: |
+          for _ in $(seq 1 18); do
+            if curl -fsS --max-time 10 "$PUBLIC_BASE_URL/health/ready" | grep -q '"db":"ok"'; then
+              echo "public address ok"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::warning::$PUBLIC_BASE_URL/health/ready did not answer with db ok. The server-side health check passed; check the tunnel's public hostname (docs/deploy.md)."
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -rf ~/.ssh

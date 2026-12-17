@@ -1,0 +1,105 @@
+# Operations
+
+How IPAHub runs on the shared Oracle server: resource budget, backups, monitoring, and what has **not** been measured.
+Deployment is in [deploy.md](deploy.md), incident procedures in [runbooks.md](runbooks.md).
+
+## Capacity: what is and is not known
+
+- **Not benchmarked.** The spec's targets (500,000 listings, 500 sources, five-minute polling, API p95 < 500 ms,
+  generation within 5 minutes; spec §1, §17) have **not** been tested on this server or anywhere else. No load test,
+  no large-catalog generation run and no memory profile under load exists yet. Treat them as goals.
+- The memory limits below are configuration, chosen to fit beside the other projects; they are not derived from
+  measurements of IPAHub. Watch actual use after the first weeks with real sources and adjust.
+- Availability: one VM is a single failure domain. The spec's 99.9% is an aspiration, not a promise.
+
+## Memory budget
+
+Server: 12 GB RAM, about 3 GB in use before IPAHub (read-only check, 2026-12-17). Limits are hard caps enforced by
+Docker (`mem_limit` = `memswap_limit`, so no swap); a container that exceeds its cap is OOM-killed and restarted.
+
+| IPAHub component | Limit (MiB) | When | Source |
+|---|---:|---|---|
+| `db` (MySQL 8.0, buffer pool 256M, max_connections 60, performance_schema off) | 768 | always | `deploy/compose.yml` |
+| `app` (API, website, workers, publisher in one .NET process) | 768 | always | `deploy/compose.yml` |
+| `cloudflared` | 128 | always | `deploy/compose.yml` |
+| **Steady-state ceiling** | **1,664** | | |
+| Migration one-off (`compose run --rm app --migrate`), beside the old `app` | 768 | during a deploy, seconds to minutes | `deploy/setup.sh` |
+| Restore-drill MySQL container | 1,024 | monthly, a few minutes | `deploy/restore-drill.sh` |
+| `--healthcheck` probe process | inside `app`'s 768 | every 30 s, about a second | `Dockerfile` |
+| **Worst-case transient ceiling** | **about 3,456** | deploy and drill at the same time (they are not scheduled together) | |
+
+The .NET GC sizes its heap from the container limit (by default 75% of it), so the app's 768 MiB caps its managed
+heap at roughly 576 MiB.
+
+The other projects' own limits, as written in their compose files (their business; listed only to show the server is
+overcommitted on paper, which is normal because limits are ceilings, not use): kingshot `db` 5 GiB, `app` 3 GiB,
+`app-staging` 1 GiB (only when its staging profile is on), `idle-floor` about 2.1 GiB, `cloudflared` 256 MiB;
+ipabot `telegram-bot-api` 512 MiB, `bot` 512 MiB, `worker` 2 GiB.
+
+Kingshot's `idle-floor` keeps the machine's memory use at about 25% so Oracle does not reclaim an idle Always Free
+VM; it holds less when other containers use more. IPAHub's memory therefore mostly replaces idle-floor's filler
+rather than adding to the peak.
+
+## CPU
+
+`app` is capped at 1.0 CPU of 2; every IPAHub container has `cpu_shares 256` (default 1024), so under contention the
+owner's live site gets about four times IPAHub's share. Fetch concurrency is bounded (`Fetcher:GlobalConcurrency` 4,
+`Fetcher:PerHostConcurrency` 2, `Worker:Concurrency` 4).
+
+## Disk
+
+Server: 96 GB, 83 GB free (2026-12-17). IPAHub uses:
+
+| What | Where | Bounded by |
+|---|---|---|
+| Database | `/var/lib/ipahub-mysql` | catalog size (not measured) |
+| Publication generations | `/opt/ipahub/data/publications` | `Publication:KeepGenerations` (10) |
+| Source snapshots (gzip) | `/opt/ipahub/data/snapshots` | `Storage:SnapshotsPerSource` (5) per source |
+| Backups | `/opt/ipahub/backups` | 7 daily + 4 weekly (`deploy/backup.sh`); a backup refuses to start under 1 GiB free |
+| Images | Docker | newest 3 `ghcr.io/wacns-ai/ipahub` tags kept (`deploy/setup.sh`) plus mysql and cloudflared |
+| Container logs | Docker | json-file 10 MB x 3 per container |
+| Script logs | `/var/log/ipahub-*.log` | logrotate weekly, 8 kept, compressed (`/etc/logrotate.d/ipahub`) |
+| IPA binaries | none | never stored ([ADR 0004](adr/0004-no-binary-hosting.md)) |
+
+Image and database sizes have not been measured yet. The spec's high-water marks (75/85/95%) are the thresholds to act
+on ([runbooks.md, Disk pressure](runbooks.md#disk-pressure)). Automatic disk alerts belong to the Operations module;
+until it is merged and verified, check `df -h` by hand.
+
+## Backups
+
+| | |
+|---|---|
+| What | Consistent `mysqldump --single-transaction` of the `ipahub` database (routines, triggers, events), gzip |
+| When | Daily 03:30 UTC (cron) and before every deploy's migrations (`setup.sh`, only when a database exists) |
+| Where | `/opt/ipahub/backups/ipahub-YYYYMMDD-HHMMSS.sql.gz[.enc]` + `.sha256`, root-only (mode 700 folder) |
+| Encryption | Optional: AES-256-CBC, PBKDF2 (200,000 iterations, SHA-256) with `BACKUP_PASSPHRASE`; `.enc` suffix |
+| Integrity | Checked after writing (decrypts, decompresses, ends with `-- Dump completed`); SHA-256 file and DB row |
+| Retention | Newest dump of each of the 7 most recent days with a dump, plus the newest of each of the 4 most recent ISO weeks |
+| Off-site | Optional `rclone copyto` to `RCLONE_REMOTE` (off by default); exit code 3 when only the off-site copy failed |
+| Record | One `BackupHistory` row per run: `State` = `Succeeded` or `Failed`, `StartedAt`, `FinishedAt`, `StorageKey` (file name), `SizeBytes`, `Sha256`, `Note` (e.g. `encrypted=yes, offsite=off`) |
+| Restore test | Monthly (1st, 04:45 UTC) and on demand: `restore-drill.sh` sets `RestoreTestedAt` and `RestoreStatus` = `Passed` or `Failed` on that row |
+| Logs | `/var/log/ipahub-backup.log`, `/var/log/ipahub-restore-drill.log` |
+
+Not backed up, on purpose: `/opt/ipahub/data` (publications are rebuilt from the database, snapshots are caches of
+upstream documents) and `.env` (its values are GitHub secrets). The spec's RPO is 24 hours; without `RCLONE_REMOTE`
+the backups share the VM's fate ([runbooks.md, VM loss](runbooks.md#vm-loss)).
+
+The daily backup starts at the same minute as kingshot's own nightly dump; both are small and the two databases are
+separate, but if that overlap ever shows up in kingshot's response times, move `/etc/cron.d/ipahub-backup` by
+changing `install_cron` in `deploy/setup.sh`.
+
+## Monitoring
+
+What exists in this commit:
+
+- `GET /health/live` (process) and `GET /health/ready` (database reachable, publication present; 503 when the database
+  is down), `src/IPAHub.Host/Health/HealthEndpoints.cs`. The image's `HEALTHCHECK` probes `/health/live` every 30 s.
+- Self-heal: `/etc/cron.d/ipahub-heal` restarts the `ipahub` app container when Docker reports it unhealthy
+  (`/var/log/ipahub-heal.log`).
+- Structured logs (Serilog compact JSON on stdout, correlation id on every line, no query strings):
+  `docker compose -p ipahub ... logs app`.
+- Deploy, backup and drill logs under `/var/log/ipahub-*.log`; backup state in `BackupHistory`.
+
+Metrics, incidents and notifications (spec §15: queue depth, publication age, fetch errors, disk, backup age) belong to
+the Operations module, which is not in this commit. Until it is merged, the checks are manual: `/health/ready`, the
+admin overview, `df -h`, and the newest `BackupHistory` row.
