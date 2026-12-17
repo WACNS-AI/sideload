@@ -125,13 +125,17 @@ never labelled with a developer unless the settings say so.
 
 ### Source settings (`Sources.SettingsJson` → `AdapterContext`)
 
+The adapter (`AdapterContext.FromSettings`) defines which settings exist. The admin API (`SourceSettingsKeys`, checked
+by `SourceSettings.Check`) accepts exactly those settings, under their canonical names, and stores them in this form
+and key order:
+
 ```json
 {
   "bundleId": "com.example.app",
   "name": "Example App",
   "developer": "Example Developer",
-  "subtitle": "optional",
-  "description": "optional",
+  "subtitle": "A short line",
+  "description": "Longer text.\nLine breaks are allowed.",
   "iconUrl": "https://example.com/icon.png",
   "category": "Utilities",
   "modification": "OpenSource",
@@ -140,16 +144,37 @@ never labelled with a developer unless the settings say so.
 }
 ```
 
-- **Key placement:** the keys may also sit inside an `"adapter": { ... }` object.
-- **Aliases:** keys are case-insensitive, and `bundleIdentifier`, `appName`, `developerName`, `iconURL` and `modificationType` are accepted as aliases.
-- **Bad input:** an invalid bundle ID or URL reads as null, and malformed JSON is ignored.
-- **Required values:** a bundle ID is required. The app name falls back to the source's registered name.
-- **Modification:** `modification` must be the name of a `ModificationType`. It is an explicit administrator statement, not an inference.
+| Key | Admin API accepts | Adapter use |
+|---|---|---|
+| `bundleId` | a valid reverse-DNS bundle identifier | `BundleId`; required by GitHub releases |
+| `name` | text, at most 200 characters, no control characters | `Name`; falls back to the source's registered name |
+| `developer` | text, at most 200 characters, no control characters | `Developer`; never guessed when unset |
+| `subtitle` | text, at most 300 characters, no control characters | `Subtitle` |
+| `description` | text; line breaks and tabs allowed, other control characters not | `Description` |
+| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl` |
+| `category` | an `AppCategory` name, any letter case (stored as the name) | `CategoryHint` |
+| `modification` | a `ModificationType` name, any letter case (stored as the name) | `ModificationHint`; an explicit administrator statement, not an inference |
+| `includePrereleases` | `true` or `false` | GitHub prereleases listed as the `beta` variant; default `true` |
+| `assetPattern` | text, at most 200 characters, no control characters | picks the `.ipa` asset (`*` and `?` wildcards, case-insensitive) |
 
-`IngestionService` reads the settings through the optional `ISourceSettingsReader` port. It must be implemented by
-Infrastructure, as a `SELECT SettingsJson FROM Sources WHERE Id = @id`. Until that implementation is registered,
-ingestion still works, and a GitHub releases source is rejected with `unsupported_format` and the message
-"GitHub releases source needs a bundle ID in its settings …".
+- **Admin API is strict:** every key is optional, but the object must be flat, at most 4096 UTF-8 bytes, use only the
+  keys above with exactly that spelling, and give each the type shown (every value but `includePrereleases` is a
+  non-empty string). Anything else is rejected with a message, so a mistake is seen when it is made. An empty string or
+  `{}` clears the settings.
+- **Adapter is lenient:** for settings stored another way (older rows, direct database edits), it also accepts the keys
+  inside an `"adapter": { ... }` object, in any letter case, and the aliases `bundleIdentifier`/`bundleID`, `appName`,
+  `developerName`, `iconURL` and `modificationType`. `includePrereleases` may also be `"true"`/`"false"` or `1`/`0`.
+  Wrong types and invalid values (a bad bundle ID or URL, an unknown modification) read as unset, unknown keys are
+  ignored, and malformed JSON is ignored. Longer text is cut to the adapter's limits (200 characters for name,
+  developer, assetPattern; 300 for subtitle; 16,000 for description; 64 for category).
+- **Required values:** a GitHub releases source needs a bundle ID; the app name falls back to the source's registered
+  name.
+
+`IngestionService` reads the settings through the `ISourceSettingsReader` port, implemented in Infrastructure by
+`SourceSettingsReader` (`SELECT SettingsJson FROM Sources WHERE Id = @id`) and registered by the host. Without settings,
+a GitHub releases source is rejected with `unsupported_format` and the message "GitHub releases source needs a bundle
+ID in its settings …". A settings change makes the next fetch re-parse an unchanged upstream document, because the
+settings are part of the parse fingerprint.
 
 ## Research sources (consulted 2026-12-17)
 

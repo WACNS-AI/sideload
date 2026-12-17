@@ -320,7 +320,7 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
         // Rejected shapes: unknown key, wrong types, invalid values, not an object, too large.
         foreach (var bad in new[]
                  {
-                     """{"bundleId":"com.example.app","subtitle":"x"}""",
+                     """{"bundleId":"com.example.app","appName":"x"}""",
                      """{"bundleId":42}""",
                      """{"includePrereleases":"yes"}""",
                      """{"bundleId":"not a bundle"}""",
@@ -354,11 +354,14 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
         // A settings-only change is a change; it is audited with the icon URL redacted.
         var updated = await (await op.PatchJson($"/sources/{id}", new
         {
-            settingsJson = """{"bundleId":"com.example.app","name":"Renamed","modification":"opensource","category":"utilities"}""",
+            settingsJson = """{"bundleId":"com.example.app","name":"Renamed","modification":"opensource","category":"utilities","subtitle":"Short","description":"Line one.\nLine two."}""",
             reason = "publisher renamed it",
         })).JsonAsync(HttpStatusCode.OK);
         var after = Settings(updated);
         Assert.Equal("Renamed", after.GetProperty("name").GetString());
+        // Subtitle and description are adapter settings too (AdapterContext reads them), so the API accepts them.
+        Assert.Equal("Short", after.GetProperty("subtitle").GetString());
+        Assert.Equal("Line one.\nLine two.", after.GetProperty("description").GetString());
         Assert.Equal("OpenSource", after.GetProperty("modification").GetString());
         Assert.Equal("Utilities", after.GetProperty("category").GetString());
         Assert.False(after.TryGetProperty("includePrereleases", out _));

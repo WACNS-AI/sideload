@@ -5,6 +5,7 @@ using IPAHub.Contracts;
 using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Persistence;
+using IPAHub.Infrastructure.ReadModels;
 using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Admin;
@@ -12,13 +13,24 @@ namespace IPAHub.Infrastructure.Admin;
 /// <summary>
 /// Catalog moderation (spec §8, §10): listing eligibility (exclude/include/takedown/restore), reversible merge and
 /// split, metadata correction, reports and download health. Every change marks the catalog dirty so the next
-/// publication reflects it; a takedown also queues an immediate publication.
+/// publication reflects it; a takedown also queues an immediate publication. The change, the moderation record, the
+/// revision bump, the publish job and the audit row commit in one transaction (<see cref="AdminTransactional"/>).
 /// </summary>
-public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState catalog, IAuditLog audit, TimeProvider clock)
+public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clock)
 {
     /// <summary>Publication job key shared with the scheduler, so a takedown and a scheduled publish coalesce.</summary>
     public const string PublishKey = "publish";
     public const int PublishPriority = 0;
+    public const int PublishMaxAttempts = 3;
+
+    /// <summary>The job queue and catalog state are written inside each change's transaction (they share the
+    /// database), so these ports are not called; this overload keeps the dependency-injection and direct-construction
+    /// shape of earlier versions.</summary>
+    public AdminCatalogService(Db db, IJobQueue jobs, ICatalogState catalog, IAuditLog audit, TimeProvider clock) : this(db, audit, clock)
+    {
+        ArgumentNullException.ThrowIfNull(jobs);
+        ArgumentNullException.ThrowIfNull(catalog);
+    }
 
     // ------------------------------------------------------------------ moderation
 
@@ -34,6 +46,9 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
         if (req.TargetId <= 0) return AdminResult<ModerationResultView>.Invalid("targetId is required.");
 
         var now = clock.GetUtcNow();
+        // A takedown must reach the published files promptly (spec §10, §11): queue a publication now rather than
+        // waiting for the scheduler's coalescing window.
+        var publish = action == ModerationActions.Takedown;
         int affected;
         try
         {
@@ -45,13 +60,11 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                         "SELECT Id FROM Reports WHERE Id = @reportId", new { reportId }, tx, cancellationToken: ct)) is null)
                     throw AdminRejection.NotFound($"Report {reportId} not found.");
 
-                var (from, to) = EligibilityChange(action);
-                var n = await c.ExecuteAsync(new CommandDefinition($"""
-                    UPDATE VersionSources vs
-                    {ScopeJoin(target)}
-                    SET vs.Eligibility = @to
-                    WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from
-                    """, new { id = req.TargetId, to = to.ToString(), from = from.Select(e => e.ToString()).ToArray() }, tx, cancellationToken: ct));
+                // A restore locks its taken-down rows before it reverses anything (see ModerationRestore).
+                var restoring = action == ModerationActions.Restore
+                    ? await ModerationRestore.LockTakenDownAsync(c, tx, target == ModerationTargetTypes.Observation ? ObservationJoin : string.Empty,
+                        ScopeWhere(target), req.TargetId, ct)
+                    : null;
 
                 // Include/restore reverse the earlier exclusions/takedowns of the same target.
                 if (action is ModerationActions.Include or ModerationActions.Restore)
@@ -67,6 +80,29 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     }, tx, cancellationToken: ct));
 
                 await RecordModerationAsync(c, tx, actor, action, target, req.TargetId, req.Reason, req.ReportId, now, ct);
+
+                int n;
+                if (restoring is not null)
+                {
+                    // Only the takedowns just reversed are lifted; what other actions still impose stays (finding: a
+                    // restore of a source must not re-publish an excluded observation or another scope's takedown).
+                    n = await ModerationRestore.ApplyAsync(c, tx, restoring, ct);
+                }
+                else
+                {
+                    var (from, to) = EligibilityChange(action);
+                    n = await c.ExecuteAsync(new CommandDefinition($"""
+                        UPDATE VersionSources vs
+                        {ScopeJoin(target)}
+                        SET vs.Eligibility = @to
+                        WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from
+                        """, new { id = req.TargetId, to = to.ToString(), from = from.Select(e => e.ToString()).ToArray() }, tx, cancellationToken: ct));
+                }
+
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                if (publish) await AdminTransactional.EnqueuePublishAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog." + action, Capitalize(target), Id(req.TargetId), req.Reason, null,
+                    new { Action = action, Affected = n, req.ReportId }, now);
                 return n;
             }, ct);
         }
@@ -75,19 +111,12 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<ModerationResultView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var publish = action == ModerationActions.Takedown;
-        // A takedown must reach the published files promptly (spec §10, §11): queue a publication now rather than
-        // waiting for the scheduler's coalescing window.
-        if (publish) await jobs.EnqueueAsync(JobType.Publish, null, PublishKey, now, PublishPriority, null, CancellationToken.None, maxAttempts: 3);
-
-        await audit.AuditAsync(actor, "catalog." + action, Capitalize(target), Id(req.TargetId), req.Reason, null,
-            new { Action = action, Affected = affected, req.ReportId }, now);
         return AdminResult<ModerationResultView>.Ok(new ModerationResultView(target, req.TargetId, action, affected, publish));
     }
 
     /// <summary>Which eligibilities an action changes, and into what. Takedown wins over exclusion; include never
-    /// lifts a takedown (only restore does).</summary>
+    /// lifts a takedown (only restore does). A restore changes only TakenDown rows; the state each one returns to is
+    /// decided by the actions that still cover it (<see cref="ModerationRestore"/>), Eligible being the common case.</summary>
     public static (Eligibility[] From, Eligibility To) EligibilityChange(string action) => action switch
     {
         ModerationActions.Exclude => ([Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent], Eligibility.Excluded),
@@ -97,20 +126,26 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
         _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Unknown moderation action."),
     };
 
-    private static string ScopeJoin(string target) => target switch
+    /// <summary>Joins from <c>VersionSources vs</c> that <see cref="ScopeWhere"/> needs, for the eligibility UPDATE.</summary>
+    internal static string ScopeJoin(string target) => target switch
     {
-        ModerationTargetTypes.Observation => "JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId",
+        ModerationTargetTypes.Observation => ObservationJoin,
         ModerationTargetTypes.Variant => "JOIN Versions ver ON ver.Id = vs.VersionId",
         ModerationTargetTypes.Application => "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId",
         _ => string.Empty,
     };
 
-    private static string ScopeWhere(string target) => target switch
+    private const string ObservationJoin = "JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId";
+
+    /// <summary>The rows a target covers (aliases <c>vs</c>, <c>ver</c>, <c>v</c>, <c>l</c>). An application covers its
+    /// merge group: its own variants and those of applications merged into it, which are published under it
+    /// (<see cref="PublishedFilter.VariantListedUnder"/>), so a takedown of a merge target removes everything listed under it.</summary>
+    internal static string ScopeWhere(string target) => target switch
     {
         ModerationTargetTypes.Observation => "l.Id = @id",
         ModerationTargetTypes.Version => "vs.VersionId = @id",
         ModerationTargetTypes.Variant => "ver.VariantId = @id",
-        ModerationTargetTypes.Application => "v.ApplicationId = @id",
+        ModerationTargetTypes.Application => PublishedFilter.VariantListedUnder("v", "@id", "mg_"),
         ModerationTargetTypes.Source => "vs.SourceId = @id",
         _ => throw new ArgumentOutOfRangeException(nameof(target), target, "Unknown moderation target."),
     };
@@ -222,6 +257,9 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     "UPDATE Applications SET MergedIntoId = @target, UpdatedAt = @now WHERE Id = @id",
                     new { target = target.Id, now = now.UtcDateTime, id = source.Id }, tx, cancellationToken: ct));
                 await RecordModerationAsync(c, tx, actor, "merge", ModerationTargetTypes.Application, source.Id, req.Reason, null, now, ct);
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog.merge", "Application", Id(source.Id), req.Reason, source.Audit(),
+                    new { MergedIntoId = target.Id }, now);
                 return source;
             }, ct);
         }
@@ -230,11 +268,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<AdminApplicationView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var after = await LoadAppAsync(req.SourceId);
-        await audit.AuditAsync(actor, "catalog.merge", "Application", Id(req.SourceId), req.Reason, before.Audit(),
-            new { MergedIntoId = req.TargetId }, now);
-        return AdminResult<AdminApplicationView>.Ok(after);
+        return AdminResult<AdminApplicationView>.Ok(await LoadAppAsync(before.Id));
     }
 
     public async Task<AdminResult<AdminApplicationView>> UnmergeAsync(UnmergeApplicationRequest req, AdminActor actor, CancellationToken ct)
@@ -257,6 +291,9 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     WHERE TargetType = 'application' AND TargetId = @id AND Action = 'merge' AND ReversedAt IS NULL
                     """, new { now = now.UtcDateTime, id = app.Id }, tx, cancellationToken: ct));
                 await RecordModerationAsync(c, tx, actor, "unmerge", ModerationTargetTypes.Application, app.Id, req.Reason, null, now, ct);
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog.unmerge", "Application", Id(app.Id), req.Reason, new { app.MergedIntoId },
+                    new { MergedIntoId = (long?)null }, now);
                 return app;
             }, ct);
         }
@@ -265,11 +302,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<AdminApplicationView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var after = await LoadAppAsync(req.ApplicationId);
-        await audit.AuditAsync(actor, "catalog.unmerge", "Application", Id(req.ApplicationId), req.Reason, new { before.MergedIntoId },
-            new { MergedIntoId = (long?)null }, now);
-        return AdminResult<AdminApplicationView>.Ok(after);
+        return AdminResult<AdminApplicationView>.Ok(await LoadAppAsync(before.Id));
     }
 
     /// <summary>Moves the given variants into a new application with the same bundle id, in one transaction (spec §8:
@@ -286,10 +319,9 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
 
         var now = clock.GetUtcNow();
         long newId;
-        AppRow original;
         try
         {
-            (newId, original) = await db.InTransactionAsync(async (c, tx) =>
+            (newId, _) = await db.InTransactionAsync(async (c, tx) =>
             {
                 var app = await LockAppAsync(c, tx, req.ApplicationId, ct) ?? throw AdminRejection.NotFound($"Application {req.ApplicationId} not found.");
                 if (app.MergedIntoId is not null) throw AdminRejection.Conflict($"Application {app.Id} is merged; unmerge it before splitting.");
@@ -334,6 +366,9 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     WHERE a.Id IN (@created, @id)
                     """, new { created, id = app.Id }, tx, cancellationToken: ct));
                 await RecordModerationAsync(c, tx, actor, "split", ModerationTargetTypes.Application, app.Id, req.Reason, null, now, ct);
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog.split", "Application", Id(app.Id), req.Reason, app.Audit(),
+                    new { NewApplicationId = created, Name = req.NewName.Trim(), VariantIds = variantIds }, now);
                 return (created, app);
             }, ct);
         }
@@ -342,11 +377,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<AdminApplicationView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var view = await LoadAppAsync(newId);
-        await audit.AuditAsync(actor, "catalog.split", "Application", Id(req.ApplicationId), req.Reason, original.Audit(),
-            new { NewApplicationId = newId, Name = view.Name, VariantIds = variantIds }, now);
-        return AdminResult<AdminApplicationView>.Ok(view);
+        return AdminResult<AdminApplicationView>.Ok(await LoadAppAsync(newId));
     }
 
     // ------------------------------------------------------------------ admin read of one application
@@ -509,10 +540,10 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return AdminResult<AdminApplicationView>.Invalid("Set category or unlockCategory, not both.");
 
         var now = clock.GetUtcNow();
-        AppRow before;
+        AdminApplicationView after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var app = await LockAppAsync(c, tx, id, ct) ?? throw AdminRejection.NotFound($"Application {id} not found.");
                 await c.ExecuteAsync(new CommandDefinition("""
@@ -536,7 +567,11 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     now = now.UtcDateTime,
                     id,
                 }, tx, cancellationToken: ct));
-                return app;
+                var updated = (await c.QuerySingleAsync<AppRow>(new CommandDefinition($"{AppSelect} WHERE a.Id = @id", new { id }, tx,
+                    cancellationToken: ct))).ToView();
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog.app.correct", "Application", Id(id), req.Reason, app.Audit(), AuditOf(updated), now);
+                return updated;
             }, ct);
         }
         catch (AdminRejection r)
@@ -544,9 +579,6 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<AdminApplicationView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var after = await LoadAppAsync(id);
-        await audit.AuditAsync(actor, "catalog.app.correct", "Application", Id(id), req.Reason, before.Audit(), AuditOf(after), now);
         return AdminResult<AdminApplicationView>.Ok(after);
     }
 
@@ -584,10 +616,10 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
 
         var now = clock.GetUtcNow();
         const string select = "SELECT Id, ApplicationId, VariantKey, Label, ModificationType, ProvenanceState, UpdatedAt FROM Variants WHERE Id = @id";
-        VariantRow before;
+        AdminVariantView after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var v = await c.QuerySingleOrDefaultAsync<VariantRow>(new CommandDefinition(select + " FOR UPDATE", new { id }, tx, cancellationToken: ct))
                         ?? throw AdminRejection.NotFound($"Variant {id} not found.");
@@ -597,7 +629,12 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     WHERE Id = @id
                     """, new { label = req.Label?.Trim(), mod = mod?.ToString(), prov = prov?.ToString(), now = now.UtcDateTime, id }, tx,
                     cancellationToken: ct));
-                return v;
+                var updated = (await c.QuerySingleAsync<VariantRow>(new CommandDefinition(select, new { id }, tx, cancellationToken: ct))).ToView();
+                await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "catalog.variant.update", "Variant", Id(id), req.Reason,
+                    new { v.Label, Modification = v.ModificationType, Provenance = v.ProvenanceState },
+                    new { updated.Label, updated.Modification, updated.Provenance }, now);
+                return updated;
             }, ct);
         }
         catch (AdminRejection r)
@@ -605,12 +642,6 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<AdminVariantView>();
         }
 
-        await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        var after = (await conn.QuerySingleAsync<VariantRow>(new CommandDefinition(select, new { id }))).ToView();
-        await audit.AuditAsync(actor, "catalog.variant.update", "Variant", Id(id), req.Reason,
-            new { before.Label, Modification = before.ModificationType, Provenance = before.ProvenanceState },
-            new { after.Label, after.Modification, after.Provenance }, now);
         return AdminResult<AdminVariantView>.Ok(after);
     }
 
@@ -665,10 +696,10 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return AdminResult<ReportDto>.Invalid("resolution is required (at most 2000 characters).");
 
         var now = clock.GetUtcNow();
-        ReportRow before;
+        ReportRow after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var r = await c.QuerySingleOrDefaultAsync<ReportRow>(new CommandDefinition(
                     $"SELECT {ReportColumns} FROM Reports WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -677,7 +708,10 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Reports SET State = @state, Resolution = @resolution, ResolvedAt = @now WHERE Id = @id",
                     new { state, resolution, now = now.UtcDateTime, id }, tx, cancellationToken: ct));
-                return r;
+                await audit.AuditAsync(c, tx, actor, "report.resolve", "Report", Id(id), req.Reason, new { r.State },
+                    new { State = state, Resolution = resolution }, now);
+                return await c.QuerySingleAsync<ReportRow>(new CommandDefinition($"SELECT {ReportColumns} FROM Reports WHERE Id = @id", new { id }, tx,
+                    cancellationToken: ct));
             }, ct);
         }
         catch (AdminRejection r)
@@ -685,9 +719,6 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
             return r.ToResult<ReportDto>();
         }
 
-        await audit.AuditAsync(actor, "report.resolve", "Report", Id(id), req.Reason, new { before.State }, new { State = state, Resolution = resolution }, now);
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        var after = await conn.QuerySingleAsync<ReportRow>(new CommandDefinition($"SELECT {ReportColumns} FROM Reports WHERE Id = @id", new { id }));
         return AdminResult<ReportDto>.Ok(after.ToDto());
     }
 

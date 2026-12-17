@@ -420,20 +420,25 @@ public static class ListingEligibilities
     public static readonly IReadOnlyList<string> All = [PendingReview, Eligible, Excluded, Absent, TakenDown];
 }
 
-/// <summary>Keys accepted in a source's SettingsJson (docs/formats/source-formats.md). bundleId is required by the
-/// GitHubReleases adapter; includePrereleases is a boolean, every other value a non-empty string.</summary>
+/// <summary>Keys accepted in a source's SettingsJson (docs/formats/source-formats.md): exactly the settings the
+/// adapters read (<c>AdapterContext.FromSettings</c>), under their canonical names. bundleId is required by the
+/// GitHubReleases adapter; includePrereleases is a boolean, every other value a non-empty string. <see cref="All"/> is
+/// also the order of the stored form.</summary>
 public static class SourceSettingsKeys
 {
     public const string BundleId = "bundleId";
     public const string Name = "name";
     public const string Developer = "developer";
+    public const string Subtitle = "subtitle";
+    public const string Description = "description";
     public const string IconUrl = "iconUrl";
     public const string Category = "category";
     public const string Modification = "modification";
     public const string IncludePrereleases = "includePrereleases";
     public const string AssetPattern = "assetPattern";
 
-    public static readonly IReadOnlyList<string> All = [BundleId, Name, Developer, IconUrl, Category, Modification, IncludePrereleases, AssetPattern];
+    public static readonly IReadOnlyList<string> All =
+        [BundleId, Name, Developer, Subtitle, Description, IconUrl, Category, Modification, IncludePrereleases, AssetPattern];
 }
 
 /// <summary>SettingDto.Value of a secret-looking key (names containing secret, token, password, apikey, webhook or ending
@@ -453,6 +458,10 @@ public static class AdminLimits
     public const int PollOverrideMax = 1440;
     public const int SettingValueMax = 4000;
     public const int SourceSettingsMaxBytes = 4096;
+    /// <summary>Longest name, developer and assetPattern in a source's settings (the adapter keeps 200 characters).</summary>
     public const int SourceSettingsTextMax = 200;
+    /// <summary>Longest subtitle in a source's settings (the adapter keeps 300 characters). A description is bounded only
+    /// by <see cref="SourceSettingsMaxBytes"/>.</summary>
+    public const int SourceSettingsSubtitleMax = 300;
     public const int PageLimitDefault = 50;
 }

@@ -18,13 +18,15 @@ public sealed class AdminSourceService(
     Db db,
     ISourceRepository sources,
     IJobQueue jobs,
-    ICatalogState catalog,
     IAuditLog audit,
     IOptions<FetcherOptions> fetcher,
     TimeProvider clock)
 {
     /// <summary>Manual refreshes and approvals jump ahead of scheduled fetches (priority 100).</summary>
     public const int RefreshPriority = 10;
+
+    /// <summary>Attempt budget of a requested fetch: the job queue's default.</summary>
+    public const int FetchMaxAttempts = 5;
 
     public static string FetchKey(long sourceId) => $"fetch:{sourceId}";
 
@@ -94,40 +96,45 @@ public sealed class AdminSourceService(
         if (await sources.FindByUrlHashAsync(UrlCanonicalizer.Hash(canonical), ct) is { } existing)
             return AdminResult<AdminSourceDto>.Conflict($"This URL is already registered as source {existing.Id}.");
 
+        // The source, its settings and the audit row commit together.
         var now = clock.GetUtcNow();
-        long id;
         try
         {
-            id = await sources.InsertAsync(new SourceRecord
+            var (created, storedSettings) = await db.InTransactionAsync(async (c, tx) =>
             {
-                Name = name,
-                CanonicalUrl = canonical,
-                Format = format,
-                Status = SourceStatus.PendingApproval,
-                TrustState = TrustState.Unreviewed,
-                RightsState = RightsState.Unknown,
-                ActivityTier = ActivityTier.Normal,
-                CreatedAt = now,
+                var id = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                    INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, ActivityTier, SettingsJson, CreatedAt, UpdatedAt)
+                    VALUES (@name, @canonical, @hash, @format, @status, @trust, @rights, @tier, @settings, @now, @now);
+                    SELECT LAST_INSERT_ID();
+                    """, new
+                {
+                    name,
+                    canonical,
+                    hash = UrlCanonicalizer.Hash(canonical),
+                    format = format.ToString(),
+                    status = nameof(SourceStatus.PendingApproval),
+                    trust = nameof(TrustState.Unreviewed),
+                    rights = nameof(RightsState.Unknown),
+                    tier = nameof(ActivityTier.Normal),
+                    settings = settings.Json,
+                    now = now.UtcDateTime,
+                }, tx, cancellationToken: ct));
+                var record = await LoadSourceAsync(c, tx, id, ct);
+                var stored = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
+                await audit.AuditAsync(c, tx, actor, "source.create", "Source", Id(id), req.Reason, null, AdminSupport.AuditView(record, stored), now);
+                return (record, stored);
             }, ct);
+            return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created, storedSettings));
         }
         catch (MySqlException ex) when (AdminSupport.IsDuplicateKey(ex))
         {
             return AdminResult<AdminSourceDto>.Conflict("This URL is already registered.");
         }
-
-        string? storedSettings = null;
-        await using (var c = await db.OpenAsync(CancellationToken.None))
-        {
-            if (settings.Json is not null)
-                await c.ExecuteAsync(new CommandDefinition("UPDATE Sources SET SettingsJson = @json WHERE Id = @id", new { json = settings.Json, id }));
-            storedSettings = await AdminSupport.SettingsJsonAsync(c, id, null, CancellationToken.None);
-        }
-
-        var created = (await sources.GetAsync(id, CancellationToken.None))!;
-        await audit.AuditAsync(actor, "source.create", "Source", id.ToString(System.Globalization.CultureInfo.InvariantCulture), req.Reason, null,
-            AdminSupport.AuditView(created, storedSettings), now);
-        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created, storedSettings));
     }
+
+    private static async Task<SourceRecord> LoadSourceAsync(MySqlConnection c, MySqlTransaction tx, long id, CancellationToken ct) =>
+        (await c.QuerySingleAsync<SourceRepository.Row>(new CommandDefinition(
+            $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id = @id", new { id }, tx, cancellationToken: ct))).ToRecord();
 
     public async Task<AdminResult<AdminSourceDto>> UpdateAsync(long id, UpdateSourceRequest req, AdminActor actor, CancellationToken ct)
     {
@@ -176,13 +183,10 @@ public sealed class AdminSourceService(
                 $"pollOverrideMinutes must be between {AdminValidation.PollOverrideMin} and {AdminValidation.PollOverrideMax}.");
 
         var now = clock.GetUtcNow();
-        SourceRecord before;
-        SourceRecord after;
-        string? settingsBefore;
         string? settingsAfter;
         try
         {
-            (before, after, settingsBefore, settingsAfter) = await db.InTransactionAsync(async (c, tx) =>
+            (_, _, _, settingsAfter) = await db.InTransactionAsync(async (c, tx) =>
             {
                 var row = await c.QuerySingleOrDefaultAsync<SourceRepository.Row>(new CommandDefinition(
                     $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -240,6 +244,9 @@ public sealed class AdminSourceService(
                     newSettings = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
                 }
 
+                if (AffectsPublication(b, a)) await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                await audit.AuditAsync(c, tx, actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(b, oldSettings),
+                    AdminSupport.AuditView(a, newSettings), now);
                 return (b, a, oldSettings, newSettings);
             }, ct);
         }
@@ -248,9 +255,6 @@ public sealed class AdminSourceService(
             return r.ToResult<AdminSourceDto>();
         }
 
-        if (AffectsPublication(before, after)) await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        await audit.AuditAsync(actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(before, settingsBefore),
-            AdminSupport.AuditView(after, settingsAfter), now);
         return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!, settingsAfter));
     }
 
@@ -306,22 +310,24 @@ public sealed class AdminSourceService(
                     WHERE Id IN @ids
                     """, new { status = t.ToString(), activate = t == SourceStatus.Active, now = now.UtcDateTime, ids = rows.Select(r => r.Id).ToArray() }, tx,
                     cancellationToken: ct));
+
+            // The status change, the dirty catalog, the queued refreshes and the audit row commit together.
+            if (target is { } status)
+            {
+                if (rows.Any(s => AffectsPublication(s, s with { Status = status }))) await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+            }
+            else
+            {
+                foreach (var s in rows)
+                    await AdminTransactional.EnqueueRequestAsync(c, tx, JobType.FetchSource, s.Id, FetchKey(s.Id), now, RefreshPriority, FetchMaxAttempts, ct);
+            }
+
+            await audit.AuditAsync(c, tx, actor, "source.bulk." + action, "Source", "bulk", req.Reason,
+                new { Sources = rows.Select(s => new { s.Id, Status = s.Status.ToString() }).ToList() },
+                new { Action = action, Status = target?.ToString(), Ids = rows.Select(s => s.Id).ToList() }, now);
             return rows;
         }, ct);
 
-        if (target is { } status)
-        {
-            if (affected.Any(s => AffectsPublication(s, s with { Status = status }))) await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        }
-        else
-        {
-            foreach (var s in affected)
-                await jobs.EnqueueAsync(JobType.FetchSource, s.Id, FetchKey(s.Id), now, RefreshPriority, null, CancellationToken.None);
-        }
-
-        await audit.AuditAsync(actor, "source.bulk." + action, "Source", "bulk", req.Reason,
-            new { Sources = affected.Select(s => new { s.Id, Status = s.Status.ToString() }).ToList() },
-            new { Action = action, Status = target?.ToString(), Ids = affected.Select(s => s.Id).ToList() }, now);
         return AdminResult<BulkResultDto>.Ok(new BulkResultDto(affected.Count, true));
     }
 
@@ -418,11 +424,10 @@ public sealed class AdminSourceService(
         if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
 
         var now = clock.GetUtcNow();
-        long sourceId;
-        CandidateRow candidate;
+        SourceRecord created;
         try
         {
-            (sourceId, candidate) = await db.InTransactionAsync(async (c, tx) =>
+            created = await db.InTransactionAsync(async (c, tx) =>
             {
                 var cand = await c.QuerySingleOrDefaultAsync<CandidateRow>(new CommandDefinition(
                     $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -466,7 +471,14 @@ public sealed class AdminSourceService(
                     UPDATE DiscoveryCandidates SET State = 'Approved', ApprovedSourceId = @newId, ReviewedBy = @by, ReviewedAt = @now, ReviewNote = @note
                     WHERE Id = @id
                     """, new { newId, by = actor.UserId, now = now.UtcDateTime, note = Cap(req.Reason.Trim(), 2000), id }, tx, cancellationToken: ct));
-                return (newId, cand);
+
+                // The first fetch and the audit row commit with the approval.
+                await AdminTransactional.EnqueueRequestAsync(c, tx, JobType.FetchSource, newId, FetchKey(newId), now, RefreshPriority, FetchMaxAttempts, ct);
+                var source = await LoadSourceAsync(c, tx, newId, ct);
+                await audit.AuditAsync(c, tx, actor, "candidate.approve", "DiscoveryCandidate", Id(id), req.Reason,
+                    new { cand.State, Url = UrlCanonicalizer.Redact(cand.Url) },
+                    new { State = nameof(CandidateState.Approved), SourceId = newId, Source = AdminSupport.AuditView(source) }, now);
+                return source;
             }, ct);
         }
         catch (AdminRejection r)
@@ -478,10 +490,6 @@ public sealed class AdminSourceService(
             return AdminResult<AdminSourceDto>.Conflict("This URL is already registered.");
         }
 
-        await jobs.EnqueueAsync(JobType.FetchSource, sourceId, FetchKey(sourceId), now, RefreshPriority, null, CancellationToken.None);
-        var created = (await sources.GetAsync(sourceId, CancellationToken.None))!;
-        await audit.AuditAsync(actor, "candidate.approve", "DiscoveryCandidate", Id(id), req.Reason, new { candidate.State, Url = UrlCanonicalizer.Redact(candidate.Url) },
-            new { State = nameof(CandidateState.Approved), SourceId = sourceId, Source = AdminSupport.AuditView(created) }, now);
         return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created));
     }
 
@@ -489,10 +497,10 @@ public sealed class AdminSourceService(
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<CandidateDto>.Invalid(reasonError);
         var now = clock.GetUtcNow();
-        CandidateRow before;
+        CandidateRow after;
         try
         {
-            before = await db.InTransactionAsync(async (c, tx) =>
+            after = await db.InTransactionAsync(async (c, tx) =>
             {
                 var cand = await c.QuerySingleOrDefaultAsync<CandidateRow>(new CommandDefinition(
                     $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -502,7 +510,10 @@ public sealed class AdminSourceService(
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE DiscoveryCandidates SET State = 'Rejected', ReviewedBy = @by, ReviewedAt = @now, ReviewNote = @note WHERE Id = @id
                     """, new { by = actor.UserId, now = now.UtcDateTime, note = Cap(req.Reason.Trim(), 2000), id }, tx, cancellationToken: ct));
-                return cand;
+                await audit.AuditAsync(c, tx, actor, "candidate.reject", "DiscoveryCandidate", Id(id), req.Reason, new { cand.State },
+                    new { State = nameof(CandidateState.Rejected) }, now);
+                return await c.QuerySingleAsync<CandidateRow>(new CommandDefinition(
+                    $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id", new { id }, tx, cancellationToken: ct));
             }, ct);
         }
         catch (AdminRejection r)
@@ -510,11 +521,6 @@ public sealed class AdminSourceService(
             return r.ToResult<CandidateDto>();
         }
 
-        await audit.AuditAsync(actor, "candidate.reject", "DiscoveryCandidate", Id(id), req.Reason, new { before.State },
-            new { State = nameof(CandidateState.Rejected) }, now);
-        await using var conn = await db.OpenAsync(CancellationToken.None);
-        var after = await conn.QuerySingleAsync<CandidateRow>(new CommandDefinition(
-            $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id", new { id }, cancellationToken: CancellationToken.None));
         return AdminResult<CandidateDto>.Ok(after.ToDto());
     }
 
