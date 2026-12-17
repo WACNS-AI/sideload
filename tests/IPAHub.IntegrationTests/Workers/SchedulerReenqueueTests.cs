@@ -132,7 +132,12 @@ public sealed class SchedulerReenqueueTests(MySqlFixture db) : IClassFixture<MyS
         Assert.Equal("Pending", revived.State);
         Assert.Equal(0, revived.Attempts);
     }
+}
 
+/// <summary>The scheduler and the admin actions must name the same work, or an operator's refresh would not coalesce
+/// with (or revive) the scheduler's job.</summary>
+public sealed class SchedulerKeyTests
+{
     [Fact]
     public void Scheduler_keys_match_the_keys_admin_actions_use()
     {

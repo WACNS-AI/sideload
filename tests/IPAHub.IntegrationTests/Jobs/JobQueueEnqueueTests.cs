@@ -220,7 +220,11 @@ public sealed class JobQueueEnqueueTests(MySqlFixture db) : IClassFixture<MySqlF
         Assert.Single(results, r => r);
         Assert.Equal("Pending", (await Get(finished)).State);
     }
+}
 
+/// <summary>Which finished jobs an enqueue may re-arm (no database needed).</summary>
+public sealed class JobQueueRearmRuleTests
+{
     [Theory]
     [InlineData(JobState.Succeeded, EnqueueMode.Recurring, true)]
     [InlineData(JobState.Succeeded, EnqueueMode.Request, true)]
