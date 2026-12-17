@@ -38,6 +38,10 @@ KEEP_PREDEPLOY=10
 PREDEPLOY_MIN_AGE_HOURS=48
 PBKDF2_ITER=200000
 MIN_FREE_KB=1048576 # 1 GiB
+# The ASP.NET Core Data Protection key ring ({Storage:Root}/keys): it encrypts the TOTP secrets stored in the database,
+# so it is saved next to every dump. restore_keys gives it back to the app's user.
+KEYS_DIR=$DIR/data/keys
+DATA_OWNER="$DATA_UID:$DATA_UID"
 
 # keys_name_for <dump name>: the key ring archive saved with that dump.
 keys_name_for() {
@@ -50,7 +54,8 @@ keys_name_for() {
 # names ignored); stdout = the dump names to delete (their .sha256 and key archives go with them).
 retention_victims() {
   local keep_daily=${1:-$KEEP_DAILY} keep_weekly=${2:-$KEEP_WEEKLY} keep_predeploy=${3:-$KEEP_PREDEPLOY}
-  local now=${4:-$(date -u +%s)}
+  local now=${4:-}
+  [[ -n "$now" ]] || now=$(date -u +%s)
   local -A day_seen=() week_seen=()
   local days=0 weeks=0 predeploys=0 name d t w keep at
   while IFS= read -r name; do

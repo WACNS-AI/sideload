@@ -81,8 +81,21 @@ sudo bash -c '
     | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot"
   plain_dump "$f" | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot ipahub"
 '
-dc up -d sideload-app                                          # the app's own user keeps its grant on ipahub.*
 ```
+
+   Then bring the schema and the image together (the app never migrates on start). The app's own database user keeps
+   its grant on `ipahub.*`.
+
+   - **A migration damaged the data** and you restored the pre-deploy backup: do not migrate again. Start the image
+     that dump belongs to, `sudo /opt/sideload/rollback.sh sha-<previous 12>` (it also writes that tag into `.env`),
+     and fix the migration forward in a new deploy.
+   - **Anything else** (lost or corrupt data, the image unchanged): apply the migrations the dump may lack (a
+     pre-deploy dump is one deploy behind the image in `.env`), then start the app:
+
+     ```bash
+     dc run --rm --no-deps migrate
+     dc up -d sideload-app
+     ```
 
 4. After the restore: everything ingested since the backup is fetched again by the normal schedule (sources keep their
    upstream URLs; conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the
@@ -129,8 +142,9 @@ The server is a single failure domain. Recovery on a replacement server:
    secrets still apply because the data directory is new) and starts the app.
 3. Copy the newest off-site backup and its key archive into `/opt/sideload/backups/` (root, mode 600), e.g.
    `sudo rclone copy <RCLONE_REMOTE> /opt/sideload/backups/ --include 'sideload-YYYYMMDD-HHMMSS*'`, then
-   `dc stop sideload-app` and restore the database with the "Database failure / restore" steps (without starting the
-   app at their end). The backup passphrase reaches the new server through the `BACKUP_PASSPHRASE` secret; to decrypt
+   `dc stop sideload-app` and restore the database with the "Database failure / restore" steps, up to and including
+   `dc run --rm --no-deps migrate` (the image the deploy just started may be newer than the dump), but do not start the
+   app yet. The backup passphrase reaches the new server through the `BACKUP_PASSPHRASE` secret; to decrypt
    somewhere else, use the copy in your password manager.
 4. **Restore the Data Protection key ring of the same backup before the app starts.** The TOTP secrets in the database
    are encrypted with it: with the new, empty key ring the new server generated, every MFA user (the owner included)

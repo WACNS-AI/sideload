@@ -365,7 +365,7 @@ deploy_sim() {
   (
     # shellcheck source=deploy/setup.sh
     . "$REPO/deploy/setup.sh" # errexit stays on, as on the server
-    DIR=$d MYSQL_DIR=$d/mysql BACKUP_DIR=$d/backups DEPLOY_LOG=$d/deploy.log KEYS_DIR=$d/data/keys
+    DIR=$d MYSQL_DIR=$d/mysql BACKUP_DIR=$d/backups DEPLOY_LOG=$d/deploy.log
     id() { echo 0; }
     uname() { echo aarch64; }
     chown() { :; }
@@ -386,6 +386,7 @@ deploy_sim() {
         ps*|logs*) return 0 ;;
       esac
       echo "compose $* tag=$IMAGE_TAG env=$(env_get "$DIR/.env" IMAGE_TAG)" >> "$DIR/calls"
+      # shellcheck disable=SC2053 # SIM_FAIL is a glob pattern on purpose
       [[ -z "${SIM_FAIL:-}" || "$*" != $SIM_FAIL ]]
     }
     main "$NEW"

@@ -37,12 +37,8 @@ HEALTH_TIMEOUT=300
 KINGSHOT_HEALTH_URL=https://kingshot.wacns.com/healthz
 # APP_UID of the non-root "app" user in mcr.microsoft.com/dotnet/aspnet (8.0 and later): the app writes /data as it.
 DATA_UID=1654
-DATA_OWNER="$DATA_UID:$DATA_UID"
 MYSQL_DIR=/var/lib/sideload-mysql
 BACKUP_DIR=$DIR/backups
-# The ASP.NET Core Data Protection key ring ({Storage:Root}/keys): it encrypts the TOTP secrets stored in the database,
-# so backup.sh saves it next to every dump.
-KEYS_DIR=$DIR/data/keys
 DEPLOY_LOG=/var/log/sideload-deploy.log
 CRON_DIR=/etc/cron.d
 LOGROTATE_DIR=/etc/logrotate.d
