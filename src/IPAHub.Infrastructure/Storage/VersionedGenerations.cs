@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Dapper;
 using IPAHub.Application.Ports;
+using IPAHub.Domain;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging;
@@ -19,7 +20,8 @@ public interface IGenerationSwitchLog
 
 /// <summary>When a generation was built, and the latest moderation decision that removed listings from publication.</summary>
 /// <param name="CreatedAt">Publications.CreatedAt of the generation; null when no publication row has that generation.</param>
-/// <param name="LatestRevocationAt">Latest unreversed takedown or exclusion; null when there is none.</param>
+/// <param name="LatestRevocationAt">Latest unreversed takedown or exclusion of a listing, or latest change of a source that
+/// is now revoked, restricted, quarantined, blocked, disabled or retired; null when there is none.</param>
 public sealed record GenerationRevocationInfo(DateTimeOffset? CreatedAt, DateTimeOffset? LatestRevocationAt);
 
 public interface IGenerationRevocationLookup
@@ -27,16 +29,26 @@ public interface IGenerationRevocationLookup
     Task<GenerationRevocationInfo> GetAsync(string generation, CancellationToken ct);
 }
 
-/// <summary>Reads <see cref="GenerationRevocationInfo"/> in one parameterized query.</summary>
+/// <summary>
+/// Reads <see cref="GenerationRevocationInfo"/> in one parameterized query. Two kinds of decision remove listings:
+/// listing moderation (ModerationActions; a restore/include sets ReversedAt) and source-level revocation (rights
+/// revoked or restricted, quarantine, block, disable, retire), which records no moderation row; for those the source's
+/// UpdatedAt is used, which is conservative: any later change of such a source also counts.
+/// </summary>
 public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocationLookup
 {
-    /// <summary>Moderation actions that take listings out of publication. Their reversal (restore/include) sets ReversedAt.</summary>
+    /// <summary>Moderation actions that take listings out of publication.</summary>
     public static readonly IReadOnlyList<string> RevokingActions = [ModerationActionNames.Takedown, ModerationActionNames.Exclude];
+
+    private static readonly string[] RevokedRights = [nameof(RightsState.Restricted), nameof(RightsState.Revoked)];
+    private static readonly string[] RevokedTrust = [nameof(TrustState.Quarantined), nameof(TrustState.Blocked)];
+    private static readonly string[] RevokedStatus = [nameof(SourceStatus.Disabled), nameof(SourceStatus.Quarantined), nameof(SourceStatus.Retired)];
 
     private sealed class Row
     {
         public DateTime? CreatedAt { get; set; }
-        public DateTime? LatestRevocationAt { get; set; }
+        public DateTime? LatestModerationAt { get; set; }
+        public DateTime? LatestSourceRevocationAt { get; set; }
     }
 
     public async Task<GenerationRevocationInfo> GetAsync(string generation, CancellationToken ct)
@@ -44,9 +56,17 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
         await using var c = await db.OpenAsync(ct);
         var row = await c.QuerySingleAsync<Row>(new CommandDefinition("""
             SELECT (SELECT p.CreatedAt FROM Publications p WHERE p.Generation = @generation) AS CreatedAt,
-                   (SELECT MAX(m.At) FROM ModerationActions m WHERE m.Action IN @actions AND m.ReversedAt IS NULL) AS LatestRevocationAt
-            """, new { generation, actions = RevokingActions.ToArray() }, cancellationToken: ct));
-        return new GenerationRevocationInfo(Utc(row.CreatedAt), Utc(row.LatestRevocationAt));
+                   (SELECT MAX(m.At) FROM ModerationActions m WHERE m.Action IN @actions AND m.ReversedAt IS NULL) AS LatestModerationAt,
+                   (SELECT MAX(s.UpdatedAt) FROM Sources s
+                    WHERE s.RightsState IN @rights OR s.TrustState IN @trust OR s.Status IN @status) AS LatestSourceRevocationAt
+            """, new { generation, actions = RevokingActions.ToArray(), rights = RevokedRights, trust = RevokedTrust, status = RevokedStatus },
+            cancellationToken: ct));
+        var latest = (Utc(row.LatestModerationAt), Utc(row.LatestSourceRevocationAt)) switch
+        {
+            ({ } m, { } s) => m > s ? m : s,
+            (var m, var s) => m ?? s,
+        };
+        return new GenerationRevocationInfo(Utc(row.CreatedAt), latest);
     }
 
     private static DateTimeOffset? Utc(DateTime? d) => d is { } v ? new DateTimeOffset(DateTime.SpecifyKind(v, DateTimeKind.Utc)) : null;
@@ -64,7 +84,8 @@ public sealed record VersionedAccess(bool Allowed, TimeSpan MaxAge)
 /// <list type="bullet">
 /// <item>the current generation (the same bytes /repo*.json serves);</item>
 /// <item>the generation it replaced, for <see cref="Grace"/> after the switch, so a client that read an older
-/// manifest.json can finish fetching, and only if it was built after the latest unreversed takedown or exclusion.</item>
+/// manifest.json can finish fetching, and only if it was built after the latest revocation (listing takedown or
+/// exclusion, or a source revoked, quarantined, blocked, disabled or retired).</item>
 /// </list>
 /// Everything else, and anything that cannot be checked (no switch record, no publication row, database error), is
 /// refused. Older generations stay on disk for rollback (<see cref="IPublicationStore.Prune"/>) but are not served.

@@ -136,12 +136,12 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
         return gen is null ? null : Resolve(gen, relativePath);
     }
 
-    public string? Resolve(string gen, string relativePath)
+    public string? Resolve(string generation, string relativePath)
     {
         if (!SafePath().IsMatch(relativePath) || relativePath.Contains("..", StringComparison.Ordinal)) return null;
-        if (!SafeGeneration().IsMatch(gen)) return null;
-        var full = Path.GetFullPath(Path.Combine(_generations, gen, relativePath));
-        var baseDir = Path.GetFullPath(Path.Combine(_generations, gen)) + Path.DirectorySeparatorChar;
+        if (!SafeGeneration().IsMatch(generation)) return null;
+        var full = Path.GetFullPath(Path.Combine(_generations, generation, relativePath));
+        var baseDir = Path.GetFullPath(Path.Combine(_generations, generation)) + Path.DirectorySeparatorChar;
         return full.StartsWith(baseDir, StringComparison.Ordinal) && File.Exists(full) ? full : null;
     }
 

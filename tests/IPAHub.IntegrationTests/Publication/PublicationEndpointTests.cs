@@ -147,7 +147,7 @@ public sealed class PublicationEndpointTests(MySqlFixture db) : IClassFixture<My
     }
 }
 
-/// <summary>The revocation query on its own database (MAX over ModerationActions is global).</summary>
+/// <summary>The revocation query on its own database (the maxima over ModerationActions and Sources are global).</summary>
 public sealed class GenerationRevocationLookupTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 {
     [MySqlFact]
@@ -172,5 +172,21 @@ public sealed class GenerationRevocationLookupTests(MySqlFixture db) : IClassFix
         var info = await lookup.GetAsync("gen-a", CancellationToken.None);
         Assert.Equal(new DateTimeOffset(t), info.CreatedAt);
         Assert.Equal(new DateTimeOffset(t.AddHours(2)), info.LatestRevocationAt); // the reversed takedown and the include do not count
+
+        // Source-level revocation records no moderation row: the revoked source's last change counts.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("""
+                INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Status, TrustState, RightsState, CreatedAt, UpdatedAt) VALUES
+                  ('ok', 'https://a.example.com/ok.json', REPEAT('a', 64), 'Active', 'Unreviewed', 'Permitted', @t, @late),
+                  ('revoked', 'https://a.example.com/rv.json', REPEAT('b', 64), 'Active', 'Unreviewed', 'Revoked', @t, @mid)
+                """, new { t, mid = t.AddHours(4), late = t.AddHours(9) });
+        }
+
+        Assert.Equal(new DateTimeOffset(t.AddHours(4)), (await lookup.GetAsync("gen-a", CancellationToken.None)).LatestRevocationAt);
+
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET TrustState = 'Quarantined', UpdatedAt = @at WHERE Name = 'ok'", new { at = t.AddHours(5) });
+        Assert.Equal(new DateTimeOffset(t.AddHours(5)), (await lookup.GetAsync("gen-a", CancellationToken.None)).LatestRevocationAt);
     }
 }

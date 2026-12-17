@@ -24,7 +24,8 @@ the same filesystem (`src/IPAHub.Infrastructure/Storage/FilePublicationStore.cs`
 
 `PublicationEndpoints` serves the current generation at `/repo*.json` and versioned copies at `/g/{gen}/...`. Only the
 current generation and, for `Publication:PreviousGenerationGraceSeconds` (300) after a switch, the one it replaced are
-served there, and never a generation created before the latest unreversed takedown or exclusion (spec §10, §11). The
+served there, and never a generation created before the latest revocation: an unreversed listing takedown or
+exclusion, or a source whose rights were revoked or that was quarantined, blocked, disabled or retired (spec §10, §11). The
 store records each switch in `/data/publications/previous`. `/g/` responses are `immutable` but their max-age never
 outlives that window. `Publication:KeepGenerations` (10) bounds how many stay on disk for rollback. A failed build never
 moves the pointer, so the last good generation stays live.

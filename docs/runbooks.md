@@ -168,7 +168,8 @@ A rights holder, the publisher or the owner asks for an entry or a source to be 
    (`POST /api/v1/admin/catalog/moderate`). For a whole source: set its rights state to `Revoked` and quarantine it.
 2. Publish immediately: `POST /api/v1/admin/publications/generate`. Takedowns override grace periods and rollback
    eligibility: never roll back to a generation that still contains the entry.
-3. Once the new generation is live, `/g/{generation}/...` refuses every generation created before the takedown (404).
+3. Once the new generation is live, `/g/{generation}/...` refuses every generation created before the takedown (404),
+   for listing takedowns/exclusions and for source-level revocation (rights revoked or restricted, quarantine, block).
    Older generation folders stay on disk for rollback only; delete them
    (`/opt/ipahub/data/publications/generations/<gen>`, never the current one) if the request requires the data gone.
 4. Cloudflare may cache public JSON for up to the `/g/` max-age (5 minutes by default): purge the affected URLs
