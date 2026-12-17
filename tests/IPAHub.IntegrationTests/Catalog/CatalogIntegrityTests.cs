@@ -116,14 +116,14 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         await ApplyAsync(src, Listing(bundle, "Taken", "default", "1.0"));
         var appId = await AppIdAsync(bundle);
 
-        await ModerateAsync(ModerationTargets.Application, appId, ModerationActionNames.Takedown);
+        await ModerateAsync(ModerationTargetTypes.Application, appId, ModerationActions.Takedown);
         var r = await ApplyAsync(src, Listing(bundle, "Taken", "default", "1.0", "2.0"));
         Assert.Equal(1, r.NewVersions);
         Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "1.0", src.Id));
         Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "2.0", src.Id));
         Assert.DoesNotContain(await SnapshotAppsAsync(), a => a.BundleId == bundle);
 
-        await ModerateAsync(ModerationTargets.Application, appId, ModerationActionNames.Restore);
+        await ModerateAsync(ModerationTargetTypes.Application, appId, ModerationActions.Restore);
         await ApplyAsync(src, Listing(bundle, "Taken", "default", "1.0", "2.0", "3.0"));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "2.0", src.Id));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "3.0", src.Id));
@@ -137,12 +137,12 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         var bundle = Unique("variant");
         await ApplyAsync(src, Listing(bundle, "Var", "default", "1.0"), Listing(bundle, "Var Plus", "plus", "1.0"));
 
-        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(bundle, "plus"), ModerationActionNames.Exclude);
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(bundle, "plus"), ModerationActions.Exclude);
         await ApplyAsync(src, Listing(bundle, "Var", "default", "1.0", "2.0"), Listing(bundle, "Var Plus", "plus", "1.0", "2.0"));
         Assert.Equal("Excluded", await EligibilityAsync(bundle, "plus", "2.0", src.Id));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "2.0", src.Id));
 
-        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(bundle, "plus"), ModerationActionNames.Include);
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(bundle, "plus"), ModerationActions.Include);
         await ApplyAsync(src, Listing(bundle, "Var", "default", "1.0", "2.0"), Listing(bundle, "Var Plus", "plus", "1.0", "2.0", "3.0"));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "plus", "3.0", src.Id));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "plus", "2.0", src.Id));
@@ -156,7 +156,7 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         var bundle = Unique("source");
         await ApplyAsync(bad, Listing(bundle, "Src", "default", "1.0"));
 
-        await ModerateAsync(ModerationTargets.Source, bad.Id, ModerationActionNames.Takedown);
+        await ModerateAsync(ModerationTargetTypes.Source, bad.Id, ModerationActions.Takedown);
         var other = Unique("source-new");
         await ApplyAsync(bad, Listing(bundle, "Src", "default", "1.0", "2.0"), Listing(other, "Brand new", "default", "1.0"));
         await ApplyAsync(good, Listing(bundle, "Src", "default", "2.0"));
@@ -175,8 +175,8 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         var bundle = Unique("narrow");
         await ApplyAsync(src, Listing(bundle, "Narrow", "default", "1.0"), Listing(bundle, "Narrow Plus", "plus", "1.0"));
 
-        await ModerateAsync(ModerationTargets.Application, await AppIdAsync(bundle), ModerationActionNames.Exclude);
-        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(bundle, "plus"), ModerationActionNames.Include);
+        await ModerateAsync(ModerationTargetTypes.Application, await AppIdAsync(bundle), ModerationActions.Exclude);
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(bundle, "plus"), ModerationActions.Include);
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "plus", "1.0", src.Id));
 
         await ApplyAsync(src, Listing(bundle, "Narrow", "default", "1.0", "2.0"), Listing(bundle, "Narrow Plus", "plus", "1.0", "2.0"));
@@ -194,7 +194,7 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         await ApplyAsync(src, Listing(bundle, "Obs", "default", "1.0"));
         await ApplyAsync(mirror, Listing(bundle, "Obs", "default", "1.0"));
 
-        await ModerateAsync(ModerationTargets.Observation, await LinkIdAsync(bundle, "default", "1.0", src.Id), ModerationActionNames.Exclude);
+        await ModerateAsync(ModerationTargetTypes.Observation, await LinkIdAsync(bundle, "default", "1.0", src.Id), ModerationActions.Exclude);
         Assert.Equal("Excluded", await EligibilityAsync(bundle, "default", "1.0", src.Id));
         Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "1.0", mirror.Id));
 
@@ -219,10 +219,10 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         var src = await SourceAsync();
         var bundle = Unique("precedence");
         await ApplyAsync(src, Listing(bundle, "Prec", "default", "1.0"));
-        await ModerateAsync(ModerationTargets.Version, await ScalarAsync(
+        await ModerateAsync(ModerationTargetTypes.Version, await ScalarAsync(
             "SELECT ver.Id FROM Versions ver JOIN Variants v ON v.Id = ver.VariantId JOIN Applications a ON a.Id = v.ApplicationId WHERE a.CanonicalBundleId = @bundle",
-            new { bundle }), ModerationActionNames.Takedown);
-        await ModerateAsync(ModerationTargets.Application, await AppIdAsync(bundle), ModerationActionNames.Exclude);
+            new { bundle }), ModerationActions.Takedown);
+        await ModerateAsync(ModerationTargetTypes.Application, await AppIdAsync(bundle), ModerationActions.Exclude);
 
         await ApplyAsync(src, Listing(bundle, "Prec", "default", "1.0", "2.0"));
         Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "1.0", src.Id));
@@ -269,7 +269,7 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         Assert.Equal(new[] { "2.0", "1.0" }, moved.Versions.Select(v => v.Version));
 
         // Public read model: the target is published through the merged variants even when its own listing is not.
-        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(target, "default"), ModerationActionNames.Exclude);
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(target, "default"), ModerationActions.Exclude);
         Assert.Equal(1, await PublishedCountAsync(targetId));
         Assert.Equal(0, await PublishedCountAsync(mergedId));
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
@@ -329,7 +329,7 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         var mergedId = await AppIdAsync(merged);
         var targetId = await AppIdAsync(target);
         Assert.True((await Admin.MergeAsync(new MergeApplicationsRequest(mergedId, targetId, "Integration test merge"), Actor, CancellationToken.None)).IsOk);
-        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(target, "default"), ModerationActionNames.Exclude);
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(target, "default"), ModerationActions.Exclude);
 
         using var factory = new HostFactory(db);
         using var client = factory.CreateClient();
