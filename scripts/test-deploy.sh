@@ -56,6 +56,7 @@ equal "refused edits change nothing" "IMAGE_TAG='sha-1a2b3c4d5e6f'" "$(grep '^IM
 if [[ "$(uname -s)" == Linux ]]; then
   equal ".env stays mode 600" "600" "$(stat -c %a "$env_file")"
 fi
+# shellcheck source=/dev/null
 (load_env_from() { set -a; . "$1"; set +a; printf '%s' "$IMAGE_TAG"; }; equal ".env sources in bash" "sha-1a2b3c4d5e6f" "$(load_env_from "$env_file")")
 
 echo "== subnets"

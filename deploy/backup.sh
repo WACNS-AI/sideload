@@ -158,8 +158,9 @@ backup_main() {
   printf '%s  %s\n' "$sha" "$name" > "$file.sha256"
   log "wrote $name ($size bytes, sha256 $sha)"
 
-  if [[ -n "${RCLONE_REMOTE:-}" ]]; then
-    if command -v rclone >/dev/null && rclone copyto "$file" "$RCLONE_REMOTE/$name" && rclone copyto "$file.sha256" "$RCLONE_REMOTE/$name.sha256"; then
+  local remote=${RCLONE_REMOTE:-}
+  if [[ -n "$remote" ]]; then
+    if command -v rclone >/dev/null && rclone copyto "$file" "$remote/$name" && rclone copyto "$file.sha256" "$remote/$name.sha256"; then
       offsite=uploaded
       log "copied off-site with rclone"
     else
@@ -174,8 +175,8 @@ backup_main() {
     rm -f "$BACKUP_DIR/$victim" "$BACKUP_DIR/$victim.sha256"
     log "retention: removed $victim"
     if [[ "$offsite" == uploaded ]]; then
-      rclone deletefile "$RCLONE_REMOTE/$victim" 2>/dev/null || true
-      rclone deletefile "$RCLONE_REMOTE/$victim.sha256" 2>/dev/null || true
+      rclone deletefile "$remote/$victim" 2>/dev/null || true
+      rclone deletefile "$remote/$victim.sha256" 2>/dev/null || true
     fi
   done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | retention_victims "$KEEP_DAILY" "$KEEP_WEEKLY")
 
