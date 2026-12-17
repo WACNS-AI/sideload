@@ -6,6 +6,7 @@ using IPAHub.Contracts.Admin;
 using IPAHub.Host.Security;
 using IPAHub.Infrastructure.Identity;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace IPAHub.IntegrationTests.Security;
 
@@ -259,6 +260,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         bearer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", created.Secret);
         var me = (await bearer.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
         Assert.Equal(["Auditor"], me.Roles);
+        Assert.Equal("", me.CsrfToken);
         Assert.Equal("apikey:" + prefix, me.UserName);
         // admin.read is not Owner.
         Assert.Equal(HttpStatusCode.Forbidden, (await bearer.GetAsync("/api/v1/admin/users")).StatusCode);
@@ -289,6 +291,40 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         malformed.DefaultRequestHeaders.Add("X-Api-Key", "ihk_nope");
         Assert.Equal(HttpStatusCode.Unauthorized, (await malformed.GetAsync("/api/v1/auth/me")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync("/api/v1/admin/apikeys/999999999/revoke", new ReasonRequest("x"))).StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task Production_uses_a_secure_host_prefixed_cookie_and_csrf_over_https()
+    {
+        using var f = new SecurityHostFactory(db, environment: "Production");
+        using var c = f.NewClient("https://localhost");
+        var ok = await c.LoginAsync(Owner, OwnerPw);
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var cookie = ok.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("__Host-ipahub=", StringComparison.Ordinal));
+        Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+
+        var me = (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
+        Assert.False(string.IsNullOrEmpty(me.CsrfToken));
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await c.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest("prod-user", UserPw, ["Auditor"], "integration test"))).StatusCode);
+        c.DefaultRequestHeaders.Add("X-CSRF-Token", me.CsrfToken);
+        Assert.Equal(HttpStatusCode.Created,
+            (await c.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest("prod-user", UserPw, ["Auditor"], "integration test"))).StatusCode);
+        var hsts = await c.GetAsync("/health/live");
+        Assert.True(hsts.Headers.Contains("Strict-Transport-Security"));
+
+        // Over plain HTTP (e.g. untrusted X-Forwarded-Proto) the CSRF endpoint must not crash.
+        using var plain = f.NewClient();
+        Assert.Equal(HttpStatusCode.BadRequest, (await plain.GetAsync("/api/v1/auth/csrf")).StatusCode);
+        // A browser never sends the Secure cookie over HTTP; replay it by hand to reach the CSRF guard.
+        using var replayed = f.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false, AllowAutoRedirect = false });
+        replayed.DefaultRequestHeaders.Add("Cookie", cookie.Split(';')[0]);
+        Assert.Equal("", (await replayed.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.CsrfToken);
+        replayed.DefaultRequestHeaders.Add("X-CSRF-Token", me.CsrfToken);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await replayed.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest("prod-user-2", UserPw, [], "integration test"))).StatusCode);
     }
 
     [MySqlFact]

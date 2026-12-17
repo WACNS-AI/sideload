@@ -12,7 +12,8 @@ namespace IPAHub.IntegrationTests.Security;
 /// <see cref="HostFactory"/> it does not replace the default scheme with "Test", so cookie sessions, CSRF and API keys
 /// behave exactly as in production (except cookies are not forced Secure in the Testing environment).
 /// </summary>
-public sealed class SecurityHostFactory(MySqlFixture db, IReadOnlyDictionary<string, string>? settings = null) : WebApplicationFactory<Program>
+public sealed class SecurityHostFactory(MySqlFixture db, IReadOnlyDictionary<string, string>? settings = null, string environment = "Testing")
+    : WebApplicationFactory<Program>
 {
     public const string OwnerPassword = "Test-Owner-Password-123!";
 
@@ -20,7 +21,7 @@ public sealed class SecurityHostFactory(MySqlFixture db, IReadOnlyDictionary<str
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment("Testing");
+        builder.UseEnvironment(environment);
         builder.UseSetting("Database:ConnectionString", db.ConnectionString);
         builder.UseSetting("Database:MigrateOnStart", "false");
         builder.UseSetting("Storage:Root", StorageRoot);
