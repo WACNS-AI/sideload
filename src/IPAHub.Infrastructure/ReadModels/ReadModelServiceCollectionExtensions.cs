@@ -10,6 +10,9 @@ public static class ReadModelServiceCollectionExtensions
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddOptions<ReportOptions>().BindConfiguration(ReportOptions.Section);
+        services.AddOptions<ReadModelOptions>().BindConfiguration(ReadModelOptions.Section);
+        services.AddSingleton<ReadModelCache>();
+        services.AddSingleton<PublicAppProjection>();
         services.AddSingleton<CatalogQueries>();
         services.AddSingleton<SourceQueries>();
         services.AddSingleton<StatusQueries>();

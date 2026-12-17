@@ -39,6 +39,7 @@ public static class PublicApiEndpoints
         // ---------------------------------------------------------------- catalog
         api.MapGet("/apps", (CatalogQueries q, [AsParameters] AppListParameters p, CancellationToken ct) => Ok(q.ListAppsAsync(p.ToQuery(), ct)))
             .Read("PublicListApps", "Catalog", "List published applications with filters, sort and cursor pagination.")
+            .WithMetadata(FullTextSearchMetadata.WhenQueried)
             .Produces<Page<AppSummary>>();
 
         api.MapGet("/apps/{id:long}", async (long id, CatalogQueries q, CancellationToken ct) =>
@@ -65,8 +66,8 @@ public static class PublicApiEndpoints
 
         api.MapGet("/search", (string? q, string? category, string? cursor, string? limit, CatalogQueries queries, CancellationToken ct) =>
                 Ok(queries.ListAppsAsync(AppListQuery.Parse(q: q, category: category, cursor: cursor, limit: limit, searchRequired: true), ct)))
-            .Read("PublicSearch", "Catalog", "Full-text search over names, bundle IDs and descriptions; an exact bundle-ID match ranks first.",
-                RateLimits.Search)
+            .Read("PublicSearch", "Catalog", "Full-text search over names, bundle IDs and descriptions; an exact bundle-ID match ranks first.")
+            .WithMetadata(FullTextSearchMetadata.Always)
             .Produces<Page<AppSummary>>();
 
         api.MapGet("/categories", (CatalogQueries q, CancellationToken ct) => Ok(q.CategoriesAsync(ct)))
@@ -108,6 +109,7 @@ public static class PublicApiEndpoints
                 return Results.Ok(await catalog.ListAppsAsync(query with { SourceId = id }, ct));
             })
             .Read("PublicGetSourceApps", "Sources", "Published applications listed by an approved source.")
+            .WithMetadata(FullTextSearchMetadata.WhenQueried)
             .Produces<Page<AppSummary>>();
 
         // ---------------------------------------------------------------- status and publications

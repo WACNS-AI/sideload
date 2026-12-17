@@ -10,9 +10,11 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// <summary>
 /// Public statistics, status and publication metadata (spec §12, §13). Every number is a real count from the database
 /// (spec §13: no fake statistics); counts cover published data only, so a source without permission is never counted.
+/// The whole-catalog counts are computed once per catalog revision (<see cref="ReadModelCache"/>); source counts, the
+/// last publication and the revision are read live on every request.
 /// </summary>
 public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<CatalogOptions> catalogOptions, IOptions<PublicationOptions> publication,
-    TimeProvider clock)
+    TimeProvider clock, ReadModelCache cache)
 {
     public const int PublicationHistory = 20;
 
@@ -43,6 +45,8 @@ public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<Catalo
         public int EntryCount { get; set; }
     }
 
+    private sealed record CatalogCounts(long Applications, ListingCounts Listings);
+
     private sealed class ListingCounts
     {
         public long Variants { get; set; }
@@ -70,7 +74,24 @@ public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<Catalo
 
     private const string PublicationColumns = "Id, CatalogRevision, State, Generation, ManifestHash, EntryCount, TotalBytes, CreatedAt, CompletedAt";
 
-    public Task<StatisticsDto> StatisticsAsync(CancellationToken ct) =>
+    public async Task<StatisticsDto> StatisticsAsync(CancellationToken ct)
+    {
+        var revision = await catalog.CurrentRevisionAsync(ct);
+        var counts = await cache.GetAsync("statistics", revision, () => CountsAsync(CancellationToken.None), ct);
+        var categories = await catalog.CategoriesAsync(ct);
+        return await catalog.ReadAsync(async (c, tx) =>
+        {
+            var byStatus = await SourcesByStatusAsync(c, tx, ct);
+            var current = await CurrentAsync(c, tx, ct);
+            var live = await CatalogQueries.RevisionAsync(c, tx, ct);
+            return new StatisticsDto(counts.Applications, counts.Listings.Variants, counts.Listings.Versions, counts.Listings.Links,
+                byStatus.GetValueOrDefault(nameof(SourceStatus.Active)), byStatus.Values.Sum(), categories,
+                current is null ? null : CatalogQueries.Utc(current.CompletedAt ?? current.CreatedAt), live);
+        }, ct);
+    }
+
+    /// <summary>Published applications, variants, versions and links (whole-catalog aggregates).</summary>
+    private Task<CatalogCounts> CountsAsync(CancellationToken ct) =>
         catalog.ReadAsync(async (c, tx) =>
         {
             var grace = PublishedFilter.Grace(clock.GetUtcNow(), catalogOptions.Value);
@@ -84,12 +105,7 @@ public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<Catalo
                 {PublishedFilter.ListingJoins("ver", "")}
                 WHERE a.MergedIntoId IS NULL AND {PublishedFilter.Listing("")}
                 """, new { grace }, tx, cancellationToken: ct));
-            var byStatus = await SourcesByStatusAsync(c, tx, ct);
-            var categories = await catalog.CategoriesAsync(c, tx, ct);
-            var current = await CurrentAsync(c, tx, ct);
-            var revision = await CatalogQueries.RevisionAsync(c, tx, ct);
-            return new StatisticsDto(apps, listing.Variants, listing.Versions, listing.Links, byStatus.GetValueOrDefault(nameof(SourceStatus.Active)),
-                byStatus.Values.Sum(), categories, current is null ? null : CatalogQueries.Utc(current.CompletedAt ?? current.CreatedAt), revision);
+            return new CatalogCounts(apps, listing);
         }, ct);
 
     /// <summary>Publishable sources (approved, trusted, permitted) by status.</summary>
