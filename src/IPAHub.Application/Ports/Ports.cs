@@ -157,13 +157,32 @@ public interface ICatalogState
 public sealed record JobRecord(long Id, JobType Type, long? EntityId, string IdempotencyKey, int Attempts, int MaxAttempts,
     string? PayloadJson, string? CorrelationId, DateTimeOffset DueAt);
 
+/// <summary>How <see cref="IJobQueue.EnqueueAsync"/> treats an existing job with the same idempotency key.</summary>
+public enum EnqueueMode
+{
+    /// <summary>An explicit request for the work (an operator action, a takedown, a new submission). A pending job's due
+    /// time is pulled forward to the requested time even during retry backoff, and a finished job is re-armed whatever
+    /// its outcome (Succeeded, Failed, Dead or Cancelled).</summary>
+    Request,
+
+    /// <summary>Periodic re-enqueueing of recurring work (the scheduler). A pending job that has already failed keeps its
+    /// retry backoff (only a never-attempted pending job is pulled forward), and only a job that Succeeded is re-armed:
+    /// a Dead, Failed or Cancelled job stays as it is until an operator retries it or an explicit request re-arms it.</summary>
+    Recurring,
+}
+
 /// <summary>Durable at-least-once job queue in MySQL with leases (spec §6). Never claims exactly-once.</summary>
 public interface IJobQueue
 {
-    /// <summary>Inserts a job, or does nothing if a pending/leased job with the same idempotency key exists.
-    /// Returns true when a new job was created.</summary>
+    /// <summary>Queues the work identified by <paramref name="idempotencyKey"/> (one row per key). With no row, a job is
+    /// inserted. A pending job is coalesced: its priority becomes the higher of the two (lower number) and, as
+    /// <paramref name="mode"/> allows, its due time the earlier of the two; its attempts, attempt budget and payload are
+    /// kept. A leased (running) job is left alone. A finished job is re-armed (Pending, attempts reset, new due time,
+    /// priority, payload and attempt budget) when <paramref name="mode"/> allows it, otherwise left alone.
+    /// Returns true only when a job was created or re-armed; false when the request coalesced into a pending or
+    /// running job, or the finished job was left alone.</summary>
     Task<bool> EnqueueAsync(JobType type, long? entityId, string idempotencyKey, DateTimeOffset dueAt, int priority, string? payloadJson,
-        CancellationToken ct, int maxAttempts = 5);
+        CancellationToken ct, int maxAttempts = 5, EnqueueMode mode = EnqueueMode.Request);
 
     Task<IReadOnlyList<JobRecord>> ClaimAsync(string workerId, IReadOnlyCollection<JobType> types, int max, TimeSpan lease, DateTimeOffset now,
         CancellationToken ct);

@@ -13,6 +13,9 @@ public sealed class WorkerOptions
     public int LeaseSeconds { get; set; } = 300;
     public int PollMilliseconds { get; set; } = 2000;
     public string WorkerId { get; set; } = $"{Environment.MachineName}-{Environment.ProcessId}";
+    /// <summary>First delay before retrying to record a job's outcome after a database error; doubles per retry
+    /// (<see cref="JobWorker.OutcomeRecordAttempts"/> tries in all, about 15 s with the default).</summary>
+    public int OutcomeRetryMilliseconds { get; set; } = 500;
 }
 
 /// <summary>Result of one job attempt.</summary>
@@ -100,6 +103,9 @@ public sealed class JobWorker(
         }
     }
 
+    /// <summary>Tries to record a job's outcome this many times before leaving it to its lease.</summary>
+    public const int OutcomeRecordAttempts = 6;
+
     private async Task RunAsync(JobRecord job, Type handlerType, TimeSpan lease, CancellationToken stoppingToken)
     {
         using var logScope = log.BeginScope(new Dictionary<string, object?> { ["CorrelationId"] = job.CorrelationId, ["JobId"] = job.Id, ["JobType"] = job.Type });
@@ -107,27 +113,67 @@ public sealed class JobWorker(
         var heartbeat = HeartbeatAsync(job.Id, lease, heartbeatCts.Token);
         try
         {
-            await using var scope = scopes.CreateAsyncScope();
-            var handler = (IJobHandler)scope.ServiceProvider.GetRequiredService(handlerType);
-            var result = await handler.HandleAsync(job, stoppingToken);
-            if (result.Success) await queue.CompleteAsync(job.Id, _o.WorkerId, clock.GetUtcNow(), CancellationToken.None);
-            else await queue.FailAsync(job.Id, _o.WorkerId, result.Error ?? "failed", result.RetryAt, clock.GetUtcNow(), CancellationToken.None);
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Released in ExecuteAsync's finally.
-        }
-        catch (Exception ex)
-        {
-            log.LogError(ex, "Job {JobId} ({JobType}) failed", job.Id, job.Type);
-            var backoff = TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, job.Attempts)));
-            await queue.FailAsync(job.Id, _o.WorkerId, ex.GetType().Name + ": " + ex.Message, clock.GetUtcNow() + backoff, clock.GetUtcNow(),
-                CancellationToken.None);
+            JobHandlerResult result;
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                var handler = (IJobHandler)scope.ServiceProvider.GetRequiredService(handlerType);
+                result = await handler.HandleAsync(job, stoppingToken);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return; // Released in ExecuteAsync's finally.
+            }
+            catch (Exception ex)
+            {
+                log.LogError(ex, "Job {JobId} ({JobType}) failed", job.Id, job.Type);
+                var backoff = TimeSpan.FromMinutes(Math.Min(60, Math.Pow(2, job.Attempts)));
+                result = JobHandlerResult.Retry(ex.GetType().Name + ": " + ex.Message, clock.GetUtcNow() + backoff);
+            }
+
+            // Recorded separately from the handler: a database error while recording a success must never turn the
+            // finished work into a failed attempt (which would run it again, or mark it Dead on its last attempt).
+            await RecordOutcomeAsync(job, result);
         }
         finally
         {
             await heartbeatCts.CancelAsync();
             try { await heartbeat; } catch (OperationCanceledException) { }
+        }
+    }
+
+    /// <summary>Records the outcome, retrying transient database errors with a doubling delay while the heartbeat keeps
+    /// the lease. If it still cannot be recorded the job keeps its lease until it expires; lease recovery then makes it
+    /// runnable again (at-least-once, so handlers are idempotent).</summary>
+    private async Task RecordOutcomeAsync(JobRecord job, JobHandlerResult result)
+    {
+        var delay = TimeSpan.FromMilliseconds(Math.Max(1, _o.OutcomeRetryMilliseconds));
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var now = clock.GetUtcNow();
+                if (result.Success) await queue.CompleteAsync(job.Id, _o.WorkerId, now, CancellationToken.None);
+                else await queue.FailAsync(job.Id, _o.WorkerId, result.Error ?? "failed", result.RetryAt, now, CancellationToken.None);
+                return;
+            }
+            catch (Exception ex) when (attempt < OutcomeRecordAttempts)
+            {
+                log.LogWarning(ex, "Recording the outcome of job {JobId} ({JobType}) failed (try {Try} of {Tries}); retrying",
+                    job.Id, job.Type, attempt, OutcomeRecordAttempts);
+                await Task.Delay(delay, CancellationToken.None);
+                delay *= 2;
+            }
+            catch (Exception ex)
+            {
+                if (result.Success)
+                    log.LogError(ex, "Job {JobId} ({JobType}) succeeded but its completion could not be recorded; it keeps its lease until the lease expires and then runs again",
+                        job.Id, job.Type);
+                else
+                    log.LogError(ex, "Job {JobId} ({JobType}) failed and the failure could not be recorded; it keeps its lease until the lease expires",
+                        job.Id, job.Type);
+                return;
+            }
         }
     }
 

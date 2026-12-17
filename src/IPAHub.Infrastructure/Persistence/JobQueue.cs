@@ -1,6 +1,7 @@
 using Dapper;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
+using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
@@ -12,36 +13,84 @@ namespace IPAHub.Infrastructure.Persistence;
 public sealed class JobQueue(Db db) : IJobQueue
 {
     public async Task<bool> EnqueueAsync(JobType type, long? entityId, string idempotencyKey, DateTimeOffset dueAt, int priority, string? payloadJson,
-        CancellationToken ct, int maxAttempts = 5)
+        CancellationToken ct, int maxAttempts = 5, EnqueueMode mode = EnqueueMode.Request)
     {
-        await using var c = await db.OpenAsync(ct);
-        // A finished job with the same key is replaced (re-armed); a pending or leased one is left alone.
-        var affected = await c.ExecuteAsync(new CommandDefinition("""
-            INSERT INTO ScheduledJobs (JobType, EntityId, IdempotencyKey, State, Priority, DueAt, Attempts, MaxAttempts, PayloadJson, CreatedAt, UpdatedAt)
-            VALUES (@Type, @entityId, @idempotencyKey, 'Pending', @priority, @dueAt, 0, @maxAttempts, @payloadJson, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
-            ON DUPLICATE KEY UPDATE
-              Attempts = IF(State IN ('Pending','Leased'), Attempts, 0),
-              LastError = IF(State IN ('Pending','Leased'), LastError, NULL),
-              DueAt = IF(State IN ('Pending','Leased'), LEAST(DueAt, VALUES(DueAt)), VALUES(DueAt)),
-              Priority = IF(State IN ('Pending','Leased'), LEAST(Priority, VALUES(Priority)), VALUES(Priority)),
-              PayloadJson = IF(State IN ('Pending','Leased'), PayloadJson, VALUES(PayloadJson)),
-              MaxAttempts = VALUES(MaxAttempts),
-              LeaseOwner = IF(State IN ('Pending','Leased'), LeaseOwner, NULL),
-              LeaseExpiresAt = IF(State IN ('Pending','Leased'), LeaseExpiresAt, NULL),
-              UpdatedAt = UTC_TIMESTAMP(6),
-              State = IF(State IN ('Pending','Leased'), State, 'Pending')
-            """, new
+        var args = new
         {
             Type = type.ToString(),
             entityId,
-            idempotencyKey,
+            key = idempotencyKey,
             priority,
             dueAt = dueAt.UtcDateTime,
             maxAttempts,
             payloadJson,
-        }, cancellationToken: ct));
-        return affected > 0;
+            request = mode == EnqueueMode.Request,
+        };
+        await using var c = await db.OpenAsync(ct);
+
+        // Each step is one guarded statement, so concurrent enqueuers (several scheduler instances, an operator) never
+        // both report "created": a step whose guard no longer matches starts over from a fresh read of the row.
+        for (var round = 0; round < 3; round++)
+        {
+            var state = await c.QuerySingleOrDefaultAsync<string?>(new CommandDefinition(
+                "SELECT State FROM ScheduledJobs WHERE IdempotencyKey = @key", args, cancellationToken: ct));
+            if (state is null)
+            {
+                try
+                {
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        INSERT INTO ScheduledJobs (JobType, EntityId, IdempotencyKey, State, Priority, DueAt, Attempts, MaxAttempts, PayloadJson, CreatedAt, UpdatedAt)
+                        VALUES (@Type, @entityId, @key, 'Pending', @priority, @dueAt, 0, @maxAttempts, @payloadJson, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                        """, args, cancellationToken: ct));
+                    return true;
+                }
+                catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
+                {
+                    continue; // inserted concurrently: coalesce into that job instead
+                }
+            }
+
+            switch (EnumText.Parse<JobState>(state))
+            {
+                case JobState.Pending:
+                    // Coalesce. A job that has already failed is in retry backoff: a recurring enqueue must not cut the
+                    // backoff short (spec §6), so only an explicit request or a never-attempted job moves its due time.
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE ScheduledJobs SET
+                          DueAt = IF(@request OR (Attempts = 0 AND LastError IS NULL), LEAST(DueAt, @dueAt), DueAt),
+                          Priority = LEAST(Priority, @priority),
+                          UpdatedAt = UTC_TIMESTAMP(6)
+                        WHERE IdempotencyKey = @key AND State = 'Pending'
+                          AND (Priority > @priority OR (DueAt > @dueAt AND (@request OR (Attempts = 0 AND LastError IS NULL))))
+                        """, args, cancellationToken: ct));
+                    return false;
+                case JobState.Leased:
+                    return false; // running now; its outcome decides what happens next
+                case var finished when CanRearm(finished, mode):
+                    var rearmed = await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE ScheduledJobs SET State = 'Pending', Attempts = 0, LastError = NULL, DueAt = @dueAt, Priority = @priority,
+                          MaxAttempts = @maxAttempts, PayloadJson = @payloadJson, LeaseOwner = NULL, LeaseExpiresAt = NULL, UpdatedAt = UTC_TIMESTAMP(6)
+                        WHERE IdempotencyKey = @key AND State = @state
+                        """, new { args.dueAt, args.priority, args.maxAttempts, args.payloadJson, args.key, state }, cancellationToken: ct));
+                    if (rearmed > 0) return true;
+                    continue; // changed concurrently (re-armed or retried by someone else): look again
+                default:
+                    return false; // Dead/Failed/Cancelled under a recurring enqueue: only an operator brings it back
+            }
+        }
+
+        // Three concurrent changes in a row: another enqueuer is queueing this same work right now.
+        return false;
     }
+
+    /// <summary>Whether a finished job may be re-armed. A recurring enqueue re-arms only work that succeeded, so the
+    /// scheduler never revives a job that exhausted its attempts or that an operator cancelled.</summary>
+    internal static bool CanRearm(JobState finished, EnqueueMode mode) => finished switch
+    {
+        JobState.Succeeded => true,
+        JobState.Failed or JobState.Dead or JobState.Cancelled => mode == EnqueueMode.Request,
+        _ => false,
+    };
 
     public async Task<IReadOnlyList<JobRecord>> ClaimAsync(string workerId, IReadOnlyCollection<JobType> types, int max, TimeSpan lease,
         DateTimeOffset now, CancellationToken ct)

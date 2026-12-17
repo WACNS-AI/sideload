@@ -21,6 +21,9 @@ public sealed class SchedulerService(
     ILogger<SchedulerService> log) : BackgroundService
 {
     public static readonly TimeSpan Tick = TimeSpan.FromSeconds(30);
+    public const string PublishKey = "publish";
+
+    public static string FetchKey(long sourceId) => $"fetch:{sourceId}";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -46,8 +49,11 @@ public sealed class SchedulerService(
         var recovered = await queue.RecoverExpiredLeasesAsync(now, ct);
         if (recovered > 0) log.LogWarning("Recovered {Count} expired job leases", recovered);
 
+        // Recurring enqueues: a job in retry backoff keeps its backoff, and a Dead or Cancelled job is not revived here
+        // (only an operator retry or an explicit request does that), so a source or publication that fails every time
+        // is not retried every tick.
         foreach (var (id, dueAt) in await sources.ListDueAsync(now, 200, ct))
-            await queue.EnqueueAsync(JobType.FetchSource, id, $"fetch:{id}", dueAt < now ? now : dueAt, 100, null, ct);
+            await queue.EnqueueAsync(JobType.FetchSource, id, FetchKey(id), dueAt < now ? now : dueAt, 100, null, ct, mode: EnqueueMode.Recurring);
 
         var (revision, dirtySince) = await catalog.GetAsync(ct);
         if (dirtySince is { } since)
@@ -56,7 +62,7 @@ public sealed class SchedulerService(
             var quietFor = TimeSpan.FromSeconds(o.CoalesceSeconds);
             var waited = now - since;
             if (waited >= quietFor || waited >= TimeSpan.FromSeconds(o.MaxDelaySeconds))
-                await queue.EnqueueAsync(JobType.Publish, null, "publish", now, 10, null, ct, maxAttempts: 3);
+                await queue.EnqueueAsync(JobType.Publish, null, PublishKey, now, 10, null, ct, maxAttempts: 3, mode: EnqueueMode.Recurring);
         }
 
         await using var scope = scopes.CreateAsyncScope();
