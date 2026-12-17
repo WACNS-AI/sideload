@@ -1,3 +1,4 @@
+using IPAHub.Contracts.Admin;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Persistence;
@@ -55,16 +56,16 @@ public class ModerationReplayTests
     [Fact]
     public void Action_names_match_the_admin_module()
     {
-        Assert.Equal(ModerationActionNames.All.OrderBy(a => a), ModerationReplay.Actions.OrderBy(a => a));
-        Assert.Equal(ModerationActionNames.Exclude, ModerationReplay.Exclude);
-        Assert.Equal(ModerationActionNames.Takedown, ModerationReplay.Takedown);
+        Assert.Equal(ModerationActions.All.OrderBy(a => a), ModerationReplay.Actions.OrderBy(a => a));
+        Assert.Equal(ModerationActions.Exclude, ModerationReplay.Exclude);
+        Assert.Equal(ModerationActions.Takedown, ModerationReplay.Takedown);
     }
 
     [Fact]
     public void Replay_agrees_with_the_admin_eligibility_changes()
     {
         // For every action, a row the admin module would move into Excluded/TakenDown is what the replay imposes.
-        foreach (var action in ModerationActionNames.All)
+        foreach (var action in ModerationActions.All)
         {
             var (from, to) = IPAHub.Infrastructure.Admin.AdminCatalogService.EligibilityChange(action);
             var replayed = Replay(action) ?? Eligibility.Eligible;
