@@ -30,7 +30,9 @@ public sealed class PublicAppProjection(Db db, IOptions<CatalogOptions> catalogO
     public static readonly DateTime NotPublished = new(1000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     private const string LockName = "ipahub.public-app-stats";
-    private const int LockWaitSeconds = 120;
+    /// <summary>Wait for another process's refresh; kept well below the command timeout so GET_LOCK returns 0 instead of
+    /// the command being cancelled.</summary>
+    private const int LockWaitSeconds = 30;
     private const int RowsPerStatement = 500;
 
     private readonly Lock _sync = new();
@@ -62,8 +64,10 @@ public sealed class PublicAppProjection(Db db, IOptions<CatalogOptions> catalogO
 
     /// <summary>
     /// Makes the projection usable for a request: nothing when it is current; when it lags but was refreshed within
-    /// <see cref="ReadModelOptions.ProjectionMaxStaleSeconds"/>, starts a background refresh and returns at once;
-    /// otherwise waits for a refresh. A failed refresh is logged and the request proceeds (the queries stay correct).
+    /// <see cref="ReadModelOptions.ProjectionMaxStaleSeconds"/>, returns at once and starts a background refresh (at most
+    /// one per <see cref="ReadModelOptions.ProjectionMinRefreshIntervalSeconds"/>, so a busy catalog whose revision moves
+    /// every few seconds does not keep a whole-catalog refresh running back to back); otherwise waits for a refresh.
+    /// A failed refresh is logged and the request proceeds (the queries stay correct).
     /// </summary>
     public async Task EnsureFreshAsync(CancellationToken ct)
     {
@@ -77,7 +81,7 @@ public sealed class PublicAppProjection(Db db, IOptions<CatalogOptions> catalogO
             var maxStale = TimeSpan.FromSeconds(Math.Max(0, options.Value.ProjectionMaxStaleSeconds));
             if (state.RefreshedAt is { } at && now - at <= maxStale && maxStale > TimeSpan.Zero)
             {
-                _ = RefreshInBackground();
+                if (now - at >= TimeSpan.FromSeconds(Math.Max(0, options.Value.ProjectionMinRefreshIntervalSeconds))) _ = RefreshInBackground();
                 return;
             }
 
@@ -125,7 +129,7 @@ public sealed class PublicAppProjection(Db db, IOptions<CatalogOptions> catalogO
         var started = clock.GetTimestamp();
         await using var c = await db.OpenAsync(ct);
         var locked = await c.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT GET_LOCK(@name, @wait)",
-            new { name = LockName, wait = LockWaitSeconds }, cancellationToken: ct));
+            new { name = LockName, wait = LockWaitSeconds }, commandTimeout: LockWaitSeconds + 30, cancellationToken: ct));
         if (locked != 1)
         {
             log.LogWarning("Public application projection: another refresh holds the lock for over {Seconds} s", LockWaitSeconds);

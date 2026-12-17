@@ -307,12 +307,16 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             p.Add("since", now.UtcDateTime.AddDays(-days));
         }
 
-        var where = new StringBuilder(PublishedFilter.AppPublished("a", "pa_", listing.Count == 0 ? null : string.Join(" AND ", listing)));
+        // Cheap conditions first: MySQL evaluates the AND-list in order, so the published EXISTS only runs for rows that
+        // pass them.
+        var where = new StringBuilder();
         if (q.Category is { } cat)
         {
-            where.Append(" AND a.Category = @category");
+            where.Append("a.Category = @category AND ");
             p.Add("category", cat.ToString());
         }
+
+        where.Append(PublishedFilter.AppPublished("a", "pa_", listing.Count == 0 ? null : string.Join(" AND ", listing)));
 
         if (q.Tag is { } tag)
         {
@@ -348,21 +352,28 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         }
 
         var cursorOnX = q.Cursor is null ? "" : $" WHERE (x.SortKey {cmp} @ck OR (x.SortKey = @ck AND x.Id {cmp} @cid))";
-        var sql = new StringBuilder();
-        sql.Append("SELECT ").Append(IndexWalkHint).Append(' ');
+        var walk = WalksSortIndex(q);
+        var sql = new StringBuilder("SELECT ");
+        if (walk) sql.Append(IndexWalkHint).Append(' ');
         if (q.Sort is AppSort.Score or AppSort.Updated)
         {
             p.Add("statsMaxId", statsMaxId);
             var col = q.Sort == AppSort.Score ? "st.Score" : "st.PublishedUpdatedAt";
             var live = q.Sort == AppSort.Score ? ScoreExpr("a") : PublishedUpdatedExpr("a");
             sql.Append("x.Id, x.SortKey FROM ((SELECT a.Id, ").Append(col).Append(" AS SortKey FROM ")
-                .Append(q.Search is null
-                    ? "PublicAppStats st STRAIGHT_JOIN Applications a ON a.Id = st.ApplicationId"
-                    : from + " JOIN PublicAppStats st ON st.ApplicationId = a.Id")
-                .Append(" WHERE st.ApplicationId <= @statsMaxId AND ").Append(where);
+                .Append(q.Search is not null
+                    ? from + " JOIN PublicAppStats st ON st.ApplicationId = a.Id"
+                    : walk
+                        ? "PublicAppStats st STRAIGHT_JOIN Applications a ON a.Id = st.ApplicationId"
+                        : "PublicAppStats st JOIN Applications a ON a.Id = st.ApplicationId")
+                .Append(" WHERE st.ApplicationId <= @statsMaxId");
+            // Projection columns first (both indexes cover Score and PublishedUpdatedAt): rows they reject never reach
+            // the published EXISTS. Like the ordering, these filters follow the projection and lag it by one refresh.
             if (q.MinScore is not null) sql.Append(" AND st.Score >= @minScore");
+            if (q.UpdatedWithinDays is not null) sql.Append(" AND st.PublishedUpdatedAt >= @since");
             if (q.Cursor is not null)
                 sql.Append($" AND ({col} {cmp} @ck OR ({col} = @ck AND st.ApplicationId {cmp} @cid))");
+            sql.Append(" AND ").Append(where);
             sql.Append(" ORDER BY ").Append(col).Append(' ').Append(dir).Append(", st.ApplicationId ").Append(dir).Append(" LIMIT @take)");
             sql.Append(" UNION ALL (SELECT a.Id, ").Append(live).Append(" AS SortKey FROM ").Append(from)
                 .Append(" WHERE a.Id > @statsMaxId AND ").Append(where);
@@ -387,6 +398,15 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         sql.Append(" ORDER BY x.SortKey ").Append(dir).Append(", x.Id ").Append(dir).Append(" LIMIT @take");
         return sql.ToString();
     }
+
+    /// <summary>
+    /// True when the list is a plain browse (optionally by category or with value filters) that should walk its sort
+    /// index and stop after one page. Filters that select a small set through their own index (a source, a tag, the
+    /// verified or modification flags, a search) are left to the optimizer: a forced walk would run the published EXISTS
+    /// for every application to find the few that match.
+    /// </summary>
+    internal static bool WalksSortIndex(AppListQuery q) =>
+        q.Search is null && q.SourceId is null && q.Tag is null && !q.VerifiedOnly && q.Modification is null;
 
     /// <summary>Exact bundle-ID match first, then FULLTEXT relevance quantized to an integer so the cursor key compares
     /// exactly (no float equality).</summary>
@@ -702,13 +722,16 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             FROM Versions ver
             STRAIGHT_JOIN Variants v ON v.Id = ver.VariantId
             STRAIGHT_JOIN Applications a ON a.Id = v.ApplicationId
-            WHERE a.MergedIntoId IS NULL AND {PublishedFilter.VersionPublished("ver")}
+            WHERE a.MergedIntoId IS NULL
             """);
+        // The category test is cheap and comes before the published EXISTS (MySQL evaluates the AND-list in order).
         if (q.Category is { } cat)
         {
             sql.Append(" AND a.Category = @category");
             p.Add("category", cat.ToString());
         }
+
+        sql.Append(" AND ").Append(PublishedFilter.VersionPublished("ver"));
 
         if (q.Days is { } days)
         {

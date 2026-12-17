@@ -25,6 +25,12 @@ public sealed class ReadModelOptions
     /// existing applications; it never hides or exposes one.</summary>
     public int ProjectionMaxStaleSeconds { get; set; } = 3600;
 
+    /// <summary>A background refresh of a lagging projection starts at most this long after the previous refresh, in
+    /// seconds: the lag under constant catalog churn is about this interval plus one refresh duration, and the database
+    /// is not kept busy with back-to-back whole-catalog refreshes. Waiting refreshes (see
+    /// <see cref="ProjectionMaxStaleSeconds"/>) ignore it.</summary>
+    public int ProjectionMinRefreshIntervalSeconds { get; set; } = 60;
+
     /// <summary>Refresh the projection at least this often even without a revision change, in seconds.</summary>
     public int ProjectionMaxAgeSeconds { get; set; } = 600;
 

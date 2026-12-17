@@ -50,6 +50,32 @@ public class ReadModelSqlTests
     }
 
     [Fact]
+    public void Selective_filters_leave_the_join_order_to_the_optimizer()
+    {
+        var (browse, _) = AppList(AppListQuery.Parse(category: "games", minScore: "50"));
+        Assert.StartsWith("SELECT " + CatalogQueries.IndexWalkHint, browse);
+        Assert.Contains("STRAIGHT_JOIN", browse);
+        foreach (var q in new[]
+                 {
+                     AppListQuery.Parse(source: "7"), AppListQuery.Parse(tag: "arcade"), AppListQuery.Parse(verified: "true"),
+                     AppListQuery.Parse(modification: "modified"), AppListQuery.Parse(q: "spotify"), AppListQuery.Parse(sort: "name", source: "7"),
+                 })
+        {
+            var (sql, _) = AppList(q);
+            Assert.DoesNotContain("semijoin", sql);
+            Assert.DoesNotContain("STRAIGHT_JOIN", sql);
+        }
+    }
+
+    [Fact]
+    public void Cheap_conditions_come_before_the_published_exists()
+    {
+        var (sql, _) = AppList(AppListQuery.Parse(category: "games", minScore: "50", updatedWithin: "7"));
+        Assert.True(sql.IndexOf("a.Category = @category", StringComparison.Ordinal) < sql.IndexOf("EXISTS", StringComparison.Ordinal));
+        Assert.Contains("WHERE st.ApplicationId <= @statsMaxId AND st.Score >= @minScore AND st.PublishedUpdatedAt >= @since AND a.Category", sql);
+    }
+
+    [Fact]
     public void A_projection_cursor_is_a_range_on_the_projection_index()
     {
         var first = AppListQuery.Parse(sort: "score");

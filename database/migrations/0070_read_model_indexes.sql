@@ -13,15 +13,16 @@ ALTER TABLE Versions
 -- the read side when the catalog revision changes (PublicAppProjection). One row per application that was not merged
 -- away at refresh time. Score is the best quality score among the sources publishing the app (-1: none or unknown);
 -- PublishedUpdatedAt is the newest Versions.UpdateKey among its published listings ('1000-01-01': not published).
--- Used only to order and seek; every query still applies the live published predicate, so a stale row can change
--- an order for a moment but can never expose an unpublished application. No foreign key: the refresh must not take
+-- Used to order, seek and pre-filter (minScore, updatedWithin); every query still applies the live published predicate,
+-- so a stale row can delay a re-ordering for one refresh but can never expose an unpublished application. Each index
+-- also carries the other key, so the pre-filters are answered from the index being walked. No foreign key: the refresh must not take
 -- locks on Applications rows that the ingestion writer holds.
 CREATE TABLE PublicAppStats (
   ApplicationId BIGINT NOT NULL PRIMARY KEY,
   Score DECIMAL(5,1) NOT NULL,
   PublishedUpdatedAt DATETIME(6) NOT NULL,
-  KEY IX_PublicAppStats_Score (Score, ApplicationId),
-  KEY IX_PublicAppStats_Updated (PublishedUpdatedAt, ApplicationId)
+  KEY IX_PublicAppStats_Score (Score, ApplicationId, PublishedUpdatedAt),
+  KEY IX_PublicAppStats_Updated (PublishedUpdatedAt, ApplicationId, Score)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ;;
 -- The catalog revision PublicAppStats reflects, and the highest application id it covers: applications created

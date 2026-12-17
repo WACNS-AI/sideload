@@ -18,6 +18,10 @@ public sealed class QueryPlanFixture : IAsyncLifetime
 
     public MySqlFixture Db { get; } = new();
     public long BundleSample { get; private set; }
+    /// <summary>A source listing only <see cref="SmallSourceApps"/> applications, all tagged <see cref="RareTag"/>.</summary>
+    public long SmallSource { get; private set; }
+    public const int SmallSourceApps = 5;
+    public const string RareTag = "rareplantag";
     public double RefreshMs { get; private set; }
     public double SeedMs { get; private set; }
 
@@ -73,6 +77,9 @@ public sealed class QueryPlanFixture : IAsyncLifetime
             await c.ExecuteAsync($"ANALYZE TABLE {table}");
         SeedMs = sw.Elapsed.TotalMilliseconds;
         BundleSample = await c.ExecuteScalarAsync<long>("SELECT Id FROM Applications WHERE CanonicalBundleId = 'com.plan.app4242'");
+        SmallSource = await seed.SourceAsync("Plan small source", RightsState.Permitted, score: 65);
+        await seed.ObserveAsync(SmallSource, Enumerable.Range(0, SmallSourceApps)
+            .Select(i => ApiSeed.Listing($"com.plansmall.app{i}", $"Small app {i}", tags: ["RarePlanTag"])).ToArray());
 
         using var h = new ReadModelHarness(Db);
         sw.Restart();
@@ -100,6 +107,20 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
         var analyzed = await c.ExecuteScalarAsync<string>("EXPLAIN ANALYZE " + sql, p);
         output.WriteLine(analyzed);
         return rows;
+    }
+
+    /// <summary>Rows the storage engine read for <paramref name="sql"/> (sum of the session Handler_read_* counters,
+    /// less the cost of reading the counters).</summary>
+    private async Task<long> RowsReadAsync(string sql, DynamicParameters p)
+    {
+        await using var c = await fixture.Db.Db.OpenAsync(CancellationToken.None);
+        async Task<long> Counters() =>
+            (await c.QueryAsync<(string Name, string Value)>("SHOW SESSION STATUS LIKE 'Handler_read%'")).Sum(r => long.Parse(r.Value));
+        var t0 = await Counters();
+        var t1 = await Counters();
+        await c.QueryAsync(sql, p);
+        var t2 = await Counters();
+        return t2 - t1 - (t1 - t0);
     }
 
     private static DynamicParameters Params(int limit)
@@ -163,6 +184,53 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
         Assert.Equal(20, page.Items.Count);
         if (sort == "score") Assert.All(page.Items, a => Assert.Equal(90, a.QualityScore));
         else Assert.Equal(page.Items.OrderByDescending(a => a.UpdatedAt).ThenByDescending(a => a.Id).Select(a => a.Id), page.Items.Select(a => a.Id));
+    }
+
+    [MySqlTheory]
+    [InlineData("updated")]
+    [InlineData("score")]
+    [InlineData("name")]
+    public async Task Selective_filters_are_not_forced_into_a_whole_index_walk(string sort)
+    {
+        foreach (var (label, query) in new[]
+                 {
+                     ("browse", AppListQuery.Parse(sort: sort)),
+                     ("small source", AppListQuery.Parse(sort: sort, source: fixture.SmallSource.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                     ("rare tag", AppListQuery.Parse(sort: sort, tag: QueryPlanFixture.RareTag)),
+                 })
+        {
+            var p = Params(query.Limit);
+            var sql = CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, QueryPlanFixture.Apps + 100L);
+            var read = await RowsReadAsync(sql, p);
+            var forced = sql.StartsWith("SELECT /*+", StringComparison.Ordinal)
+                ? read
+                : await RowsReadAsync("SELECT " + CatalogQueries.IndexWalkHint + sql[6..].Replace("PublicAppStats st JOIN", "PublicAppStats st STRAIGHT_JOIN",
+                    StringComparison.Ordinal), p);
+            output.WriteLine($"sort={sort} {label}: {read} rows read (forced index walk: {forced})");
+            Assert.True(read < 3000, $"sort={sort} {label}: {read} rows read");
+        }
+
+        using var h = new ReadModelHarness(fixture.Db);
+        var small = await h.Catalog.ListAppsAsync(AppListQuery.Parse(sort: sort, source: fixture.SmallSource.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            CancellationToken.None);
+        Assert.Equal(QueryPlanFixture.SmallSourceApps, small.Items.Count);
+        var tagged = await h.Catalog.ListAppsAsync(AppListQuery.Parse(sort: sort, tag: QueryPlanFixture.RareTag), CancellationToken.None);
+        Assert.Equal(QueryPlanFixture.SmallSourceApps, tagged.Items.Count);
+    }
+
+    [MySqlFact]
+    public async Task Sparse_filter_combinations_are_measured()
+    {
+        // Games apps all come from the score-50 source, so this matches nothing and reads the projection index to its end:
+        // the worst case of a plain-browse walk. Reported, and bounded to the (covering) projection index.
+        foreach (var sort in new[] { "updated", "score" })
+        {
+            var query = AppListQuery.Parse(sort: sort, category: "games", minScore: "60");
+            var p = Params(query.Limit);
+            var read = await RowsReadAsync(CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, QueryPlanFixture.Apps + 100L), p);
+            output.WriteLine($"sort={sort} category=games minScore=60 (no match): {read} rows read");
+            Assert.True(read < 3 * QueryPlanFixture.Apps, $"{read} rows read");
+        }
     }
 
     [MySqlFact]
