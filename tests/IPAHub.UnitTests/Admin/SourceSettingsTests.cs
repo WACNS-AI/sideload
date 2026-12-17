@@ -42,8 +42,56 @@ public class SourceSettingsTests
         Assert.Equal("App-*.ipa", ctx.AssetPattern);
     }
 
+    [Fact]
+    public void Every_setting_the_adapter_reads_is_accepted_and_read_back()
+    {
+        // The adapter (AdapterContext.FromSettings) is the source of truth: each accepted key must reach it.
+        var r = SourceSettings.Check("""
+            { "bundleId": "com.example.app", "name": "Example", "developer": "Dev", "subtitle": "Short line",
+              "description": "First line.\nSecond\tline.", "iconUrl": "https://cdn.example.com/i.png", "category": "utilities",
+              "modification": "OpenSource", "includePrereleases": false, "assetPattern": "App-*.ipa" }
+            """);
+        Assert.Null(r.Error);
+        Assert.Equal(SourceSettingsKeys.All, JsonDocument.Parse(r.Json!).RootElement.EnumerateObject().Select(p => p.Name).ToList());
+
+        var ctx = AdapterContext.FromSettings(r.Json);
+        Assert.Equal("com.example.app", ctx.BundleId);
+        Assert.Equal("Example", ctx.Name);
+        Assert.Equal("Dev", ctx.Developer);
+        Assert.Equal("Short line", ctx.Subtitle);
+        Assert.Equal("First line.\nSecond\tline.", ctx.Description);
+        Assert.Equal("https://cdn.example.com/i.png", ctx.IconUrl);
+        Assert.Equal("Utilities", ctx.Category);
+        Assert.Equal(ModificationType.OpenSource, ctx.Modification);
+        Assert.False(ctx.IncludePrereleases);
+        Assert.Equal("App-*.ipa", ctx.AssetPattern);
+    }
+
+    [Fact]
+    public void Subtitle_follows_the_adapter_length()
+    {
+        Assert.Null(SourceSettings.Check(JsonSerializer.Serialize(new Dictionary<string, string> { ["subtitle"] = new('x', 300) })).Error);
+        Assert.Contains("300", SourceSettings.Check(JsonSerializer.Serialize(new Dictionary<string, string> { ["subtitle"] = new('x', 301) })).Error,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_documented_keys_are_exactly_the_accepted_keys()
+    {
+        var doc = File.ReadAllText(Path.Combine(AdminUi.AdminUiFiles.RepoRoot, "docs", "formats", "source-formats.md"));
+        var section = doc[doc.IndexOf("### Source settings", StringComparison.Ordinal)..];
+        var example = section[(section.IndexOf("```json", StringComparison.Ordinal) + 7)..];
+        example = example[..example.IndexOf("```", StringComparison.Ordinal)];
+        Assert.Equal(SourceSettingsKeys.All, JsonDocument.Parse(example).RootElement.EnumerateObject().Select(p => p.Name).ToList());
+        Assert.Null(SourceSettings.Check(example).Error);
+        foreach (var key in SourceSettingsKeys.All) Assert.Contains($"| `{key}` |", section, StringComparison.Ordinal);
+    }
+
     [Theory]
-    [InlineData("""{"subtitle":"x"}""", "Unknown settings key")]
+    [InlineData("""{"appName":"x"}""", "Unknown settings key")]
+    [InlineData("""{"adapter":{"bundleId":"com.example.app"}}""", "Unknown settings key")]
+    [InlineData("""{"subtitle":"line\nbreak"}""", "control characters")]
+    [InlineData("""{"description":"bell\u0007"}""", "control characters")]
     [InlineData("""{"BundleId":"com.example.app"}""", "Unknown settings key")]
     [InlineData("""{"bundleId":"com.a.b","bundleId":"com.c.d"}""", "more than once")]
     [InlineData("""{"bundleId":7}""", "non-empty string")]

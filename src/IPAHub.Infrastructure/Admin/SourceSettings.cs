@@ -13,10 +13,12 @@ public sealed record SourceSettingsInput(bool Provided, string? Json, string? Er
 }
 
 /// <summary>
-/// Validation of a source's adapter settings (Sources.SettingsJson, docs/formats/source-formats.md). The admin API accepts
-/// only a JSON object of at most <see cref="AdminLimits.SourceSettingsMaxBytes"/> UTF-8 bytes whose keys are exactly the
-/// names in <see cref="SourceSettingsKeys"/>, each with a value of the right type and shape. The adapter reads settings
-/// leniently (wrong types become null); the admin API rejects them instead, so a mistake is seen when it is made.
+/// Validation of a source's adapter settings (Sources.SettingsJson, docs/formats/source-formats.md). The adapter
+/// (<c>AdapterContext.FromSettings</c>) is the source of truth for which settings exist: <see cref="SourceSettingsKeys"/>
+/// lists every one it reads, under its canonical name. The admin API accepts only a flat JSON object of at most
+/// <see cref="AdminLimits.SourceSettingsMaxBytes"/> UTF-8 bytes whose keys are exactly those names, each with a value of
+/// the right type and shape. The adapter reads settings leniently (aliases, any letter case, an "adapter" sub-object;
+/// wrong types become null); the admin API rejects all of that instead, so a mistake is seen when it is made.
 /// The stored form is re-serialized compactly with the keys in their documented order. Pure.
 /// </summary>
 public static class SourceSettings
@@ -90,6 +92,16 @@ public static class SourceSettings
             case SourceSettingsKeys.Modification:
                 if (AdminValidation.TryParseName<ModificationType>(text, out var modification)) return modification.ToString();
                 error = $"modification must be one of: {string.Join(", ", Enum.GetNames<ModificationType>())}.";
+                return null;
+            case SourceSettingsKeys.Subtitle:
+                if (text.Length <= AdminLimits.SourceSettingsSubtitleMax && !text.Any(char.IsControl)) return text;
+                error = $"subtitle must be at most {AdminLimits.SourceSettingsSubtitleMax} characters without control characters.";
+                return null;
+            case SourceSettingsKeys.Description:
+                // Multi-line text: line breaks and tabs are fine, other control characters are not. Its length is bounded
+                // by the settings size limit (the adapter would keep far more).
+                if (!text.Any(ch => char.IsControl(ch) && ch is not ('\n' or '\r' or '\t'))) return text;
+                error = "description must not contain control characters other than line breaks and tabs.";
                 return null;
             default: // name, developer, assetPattern
                 if (text.Length <= AdminLimits.SourceSettingsTextMax && !text.Any(char.IsControl)) return text;
