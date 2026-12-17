@@ -77,10 +77,12 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Equal(1, expRow.ConsecutiveFailures);
         Assert.InRange(expRow.NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromHours(5.3), TimeSpan.FromHours(6.7));
 
-        // Could not tell: recorded as an Unknown check that backs off, but neither "dead" nor a change of the known state.
+        // Could not tell: recorded as an Unknown check retried within about an hour; neutral, so neither "dead", nor a
+        // failure, nor a change of the known state.
         var unknownRow = await LinkAsync(unknown);
         Assert.Equal("Available", unknownRow.State);
-        Assert.Equal(1, unknownRow.ConsecutiveFailures);
+        Assert.Equal(0, unknownRow.ConsecutiveFailures);
+        Assert.InRange(unknownRow.NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromMinutes(54), TimeSpan.FromMinutes(66));
         Assert.Equal("Unavailable", (await LinkAsync(gone)).State);
 
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
@@ -121,6 +123,62 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         var row = await LinkAsync(link);
         Assert.Equal(2, row.ConsecutiveFailures);
         Assert.True(row.NextCheckAt!.Value - _clock.GetUtcNow().UtcDateTime > first); // backed off
+    }
+
+    /// <summary>Regression: Unknown probes (429, 5xx, timeouts, no free local fetch slot) counted as failures, pushing
+    /// a link that is merely behind a busy host into the multi-day failure backoff.</summary>
+    [MySqlFact]
+    public async Task Unknown_probes_are_neutral_and_retried_soon_with_a_bounded_backoff()
+    {
+        _clock.Advance(TimeSpan.FromDays(5));
+        var now = _clock.GetUtcNow();
+        var src = await OpsTestData.SourceAsync(db.Db, now);
+        var ver = await OpsTestData.ListingAsync(db.Db, src, now);
+        var link = await OpsTestData.LinkAsync(db.Db, ver, src, now, LinkState.Unavailable);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET ConsecutiveFailures = 2 WHERE Id = @link", new { link });
+
+        var expected = new[] { 1.0, 2.0, 4.0 };
+        foreach (var (hours, status) in expected.Zip(new int?[] { 503, 429, null }))
+        {
+            _fetcher.Probe = _ => Probe(LinkState.Unknown, status, status is null ? "timeout" : "http_" + status);
+            var start = _clock.GetUtcNow();
+            Assert.Equal(1, (await Service().RunBatchAsync([link], 600, CancellationToken.None)).Checked);
+            var row = await LinkAsync(link);
+            Assert.Equal("Unavailable", row.State);
+            Assert.Equal(2, row.ConsecutiveFailures); // untouched
+            var delay = row.NextCheckAt!.Value - start.UtcDateTime;
+            Assert.InRange(delay.TotalHours, hours * 0.9 - 0.001, hours * 1.1 + 0.001);
+            _clock.Advance(delay);
+        }
+
+        // A conclusive result ends the inconclusive run and counts normally again.
+        _fetcher.Probe = _ => Probe(LinkState.Unavailable, 404);
+        await Service().RunBatchAsync([link], 600, CancellationToken.None);
+        Assert.Equal(3, (await LinkAsync(link)).ConsecutiveFailures);
+    }
+
+    [MySqlFact]
+    public async Task Local_queue_timeout_is_not_a_check_and_retries_within_minutes()
+    {
+        _clock.Advance(TimeSpan.FromDays(6));
+        var now = _clock.GetUtcNow();
+        var src = await OpsTestData.SourceAsync(db.Db, now);
+        var ver = await OpsTestData.ListingAsync(db.Db, src, now);
+        var link = await OpsTestData.LinkAsync(db.Db, ver, src, now, LinkState.Available, lastCheckedAt: now.AddDays(-1));
+        _fetcher.Probe = _ => new LinkProbeResult(LinkState.Unknown, null, "none", null, TimeSpan.Zero, FetchErrorCodes.LocalQueueTimeout);
+
+        var used = await Service().ChecksInLastHourAsync(now, CancellationToken.None);
+        var r = await Service().RunBatchAsync([link], 600, CancellationToken.None);
+        Assert.Equal(0, r.StateChanges);
+        var row = await LinkAsync(link);
+        Assert.Equal("Available", row.State);
+        Assert.Equal(0, row.ConsecutiveFailures);
+        Assert.Equal(now.AddDays(-1).UtcDateTime, row.LastCheckedAt); // not a check
+        Assert.InRange(row.NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15));
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        Assert.Equal(0, await c.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM DownloadChecks WHERE DownloadId = @link", new { link }));
+        Assert.Equal(used, await Service().ChecksInLastHourAsync(now, CancellationToken.None)); // no budget used
     }
 
     [MySqlFact]

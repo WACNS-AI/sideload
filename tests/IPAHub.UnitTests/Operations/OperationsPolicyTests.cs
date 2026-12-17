@@ -47,12 +47,43 @@ public sealed class DownloadCheckPolicyTests
         Assert.True(DownloadCheckPolicy.NextDelay(LinkState.Expired, 1000, 1) >= TimeSpan.FromDays(6));
     }
 
+    /// <summary>Regression: an inconclusive probe (timeout, 429, 5xx, no free local fetch slot) counted as a failure and
+    /// pushed the link into the 6 h → 7 days failure backoff.</summary>
     [Fact]
-    public void Unknown_counts_for_scheduling_but_available_resets()
+    public void Unknown_is_neutral_failures_count_and_available_resets()
     {
-        Assert.Equal(3, DownloadCheckPolicy.FailuresAfter(LinkState.Unknown, 2));
+        Assert.Equal(2, DownloadCheckPolicy.FailuresAfter(LinkState.Unknown, 2));
+        Assert.Equal(0, DownloadCheckPolicy.FailuresAfter(LinkState.Unknown, 0));
+        Assert.Equal(0, DownloadCheckPolicy.FailuresAfter(LinkState.Unknown, -3));
         Assert.Equal(1, DownloadCheckPolicy.FailuresAfter(LinkState.Unavailable, 0));
+        Assert.Equal(4, DownloadCheckPolicy.FailuresAfter(LinkState.Expired, 3));
         Assert.Equal(0, DownloadCheckPolicy.FailuresAfter(LinkState.Available, 9));
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 4)]
+    [InlineData(5, 16)]
+    [InlineData(6, 24)]
+    [InlineData(50, 24)]
+    public void Unknown_retries_soon_and_backs_off_to_a_day(int consecutiveUnknown, double expectedHours)
+    {
+        foreach (var id in new long[] { 1, 7, 99, 12345 })
+        {
+            var d = DownloadCheckPolicy.UnknownDelay(consecutiveUnknown, id);
+            Assert.InRange(d.TotalHours, expectedHours * 0.9 - 0.001, expectedHours * 1.1 + 0.001);
+            Assert.Equal(d, DownloadCheckPolicy.NextDelay(LinkState.Unknown, consecutiveUnknown, id));
+        }
+    }
+
+    [Fact]
+    public void Local_queue_timeout_retries_within_minutes()
+    {
+        foreach (var id in Enumerable.Range(1, 200))
+            Assert.InRange(DownloadCheckPolicy.LocalQueueDelay(id), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(15));
+        Assert.True(Enumerable.Range(1, 50).Select(i => DownloadCheckPolicy.LocalQueueDelay(i)).Distinct().Count() > 10);
     }
 
     [Theory]

@@ -272,4 +272,110 @@ public sealed class DatabaseOutageAlerterTests
         Assert.Equal(DatabaseState.Down, (await alerter.ProbeOnceAsync(CancellationToken.None)).State);
         Assert.Empty(h.Requests);
     }
+    /// <summary>Regression: when MySQL was unreachable at process start the migrations failed before the probe loop ever
+    /// ran, so nobody was told. The start-up alert uses configuration channels only.</summary>
+    [Fact]
+    public async Task Startup_alert_goes_to_configuration_channels_only_with_fixed_text()
+    {
+        var h = new NotificationSenderTests.RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        _store.Broken = true;
+        _store.Channels = [new DatabaseAlertChannel { Kind = "Discord", SecretRef = "Notifications:Discord:Ops" }];
+        var alerter = Alerter(h, new DatabaseAlertOptions
+        {
+            Channels =
+            [
+                new DatabaseAlertChannel { Kind = "Telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" },
+                new DatabaseAlertChannel { Kind = "Telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" }, // duplicate
+            ],
+        });
+
+        var r = await alerter.AlertStartupAsync(OutageMessageKind.Down, "mysql_unabletoconnecttohost", CancellationToken.None);
+        Assert.Equal(1, r.Sent);
+        Assert.Equal(0, r.Failed);
+        Assert.Equal(DatabaseState.Down, r.State);
+        var (uri, body) = Assert.Single(h.Requests);
+        Assert.Equal("api.telegram.org", uri.Host);
+        Assert.Equal(0, _store.ChannelReads);
+        using (var doc = JsonDocument.Parse(body))
+        {
+            var text = doc.RootElement.GetProperty("text").GetString()!;
+            Assert.Contains("Database unreachable at start-up (mysql_unabletoconnecttohost)", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("hunter2", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Server=", text, StringComparison.Ordinal);
+        }
+
+        var back = await alerter.AlertStartupAsync(OutageMessageKind.Recovered, null, CancellationToken.None);
+        Assert.Equal(DatabaseState.Up, back.State);
+        Assert.Equal(2, h.Requests.Count);
+        Assert.Contains("Database reachable again", h.Requests[^1].Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Startup_alert_does_nothing_when_database_alerts_are_disabled_and_counts_failed_deliveries()
+    {
+        var h = new NotificationSenderTests.RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
+        var channel = new DatabaseAlertChannel { Kind = "Telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" };
+        var off = await Alerter(h, new DatabaseAlertOptions { Enabled = false, Channels = [channel] })
+            .AlertStartupAsync(OutageMessageKind.Down, "timeout", CancellationToken.None);
+        Assert.Equal((0, 0), (off.Sent, off.Failed));
+        Assert.Empty(h.Requests);
+
+        var failed = await Alerter(h, new DatabaseAlertOptions { Channels = [channel] }).AlertStartupAsync(OutageMessageKind.Down, "timeout", CancellationToken.None);
+        Assert.Equal((0, 1), (failed.Sent, failed.Failed));
+    }
+
+    private static MySqlConnector.MySqlException MySqlError(MySqlConnector.MySqlErrorCode code) =>
+        (MySqlConnector.MySqlException)Activator.CreateInstance(typeof(MySqlConnector.MySqlException),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, [code, "Server=db;Password=hunter2"], null)!;
+
+    [Fact]
+    public void Unreachable_category_names_connection_failures_only()
+    {
+        Assert.Equal("mysql_unabletoconnecttohost", DatabaseOutageAlerter.UnreachableCategory(MySqlError(MySqlConnector.MySqlErrorCode.UnableToConnectToHost)));
+        Assert.Equal("mysql_accessdenied", DatabaseOutageAlerter.UnreachableCategory(MySqlError(MySqlConnector.MySqlErrorCode.AccessDenied)));
+        Assert.Equal("mysql_connectioncounterror", DatabaseOutageAlerter.UnreachableCategory(MySqlError(MySqlConnector.MySqlErrorCode.ConnectionCountError)));
+        Assert.Equal("socket", DatabaseOutageAlerter.UnreachableCategory(new InvalidOperationException("wrapped", new System.Net.Sockets.SocketException())));
+        Assert.Equal("timeout", DatabaseOutageAlerter.UnreachableCategory(new AggregateException(new ArgumentException("x"), new TimeoutException())));
+
+        // The database answered: a failing statement or an ungranted lock is not an outage.
+        Assert.Null(DatabaseOutageAlerter.UnreachableCategory(MySqlError(MySqlConnector.MySqlErrorCode.ParseError)));
+        Assert.Null(DatabaseOutageAlerter.UnreachableCategory(MySqlError(MySqlConnector.MySqlErrorCode.LockDeadlock)));
+        Assert.Null(DatabaseOutageAlerter.UnreachableCategory(new InvalidOperationException("Could not take the migration lock within 300 s.")));
+        Assert.Null(DatabaseOutageAlerter.UnreachableCategory(null));
+    }
+}
+
+public sealed class StartupAlertStampTests : IDisposable
+{
+    private readonly string _path = Path.Combine(Path.GetTempPath(), "ipahub-stamp-test-" + Guid.NewGuid().ToString("N") + ".stamp");
+    private static readonly DateTimeOffset T0 = new(2026, 12, 17, 9, 0, 0, TimeSpan.Zero);
+
+    public void Dispose() => StartupAlertStamp.Clear(_path);
+
+    [Fact]
+    public void A_restart_loop_alerts_once_per_window()
+    {
+        var window = TimeSpan.FromHours(6);
+        Assert.Null(StartupAlertStamp.Read(_path));
+        Assert.True(StartupAlertStamp.DownAlertDue(_path, T0, window));
+
+        StartupAlertStamp.Write(_path, T0);
+        Assert.Equal(T0, StartupAlertStamp.Read(_path));
+        Assert.False(StartupAlertStamp.DownAlertDue(_path, T0.AddMinutes(1), window));
+        Assert.False(StartupAlertStamp.DownAlertDue(_path, T0.AddHours(5.9), window));
+        Assert.True(StartupAlertStamp.DownAlertDue(_path, T0.AddHours(6), window));
+        Assert.True(StartupAlertStamp.DownAlertDue(_path, T0.AddHours(-1), window)); // clock went back: alert rather than stay silent
+
+        StartupAlertStamp.Clear(_path);
+        Assert.Null(StartupAlertStamp.Read(_path));
+        StartupAlertStamp.Clear(_path); // idempotent
+    }
+
+    [Fact]
+    public void A_corrupt_stamp_counts_as_none()
+    {
+        File.WriteAllText(_path, "not a time");
+        Assert.Null(StartupAlertStamp.Read(_path));
+        Assert.True(StartupAlertStamp.DownAlertDue(_path, T0, TimeSpan.FromHours(6)));
+    }
 }

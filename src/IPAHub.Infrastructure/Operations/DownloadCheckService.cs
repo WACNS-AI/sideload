@@ -12,7 +12,8 @@ public sealed record DownloadCheckBatchResult(int Checked, int SkippedNotDue, in
 /// <summary>
 /// Download link availability (spec §9): HEAD, or a one-byte range GET where HEAD is refused — never the whole file
 /// (<see cref="ISafeFetcher.ProbeAsync"/>). Unknown (could not tell: timeout, 5xx, 429) is kept distinct from
-/// Unavailable (404/410/DNS) and Expired (401/403, typically an expired signed URL). A link moving between publishable
+/// Unavailable (404/410/DNS) and Expired (401/403, typically an expired signed URL); it is neutral (no failure counted,
+/// state kept) and retried soon. A probe that found no free local fetch slot is not a check at all. A link moving between publishable
 /// and non-publishable states marks the catalog dirty once per batch.
 /// </summary>
 public sealed class DownloadCheckService(
@@ -139,11 +140,25 @@ public sealed class DownloadCheckService(
 
         var now = clock.GetUtcNow();
         var before = EnumText.Parse<LinkState>(row.State);
-        // Unknown means the probe could not tell (timeout, 429, 5xx): the check is recorded and backs off, but the last
-        // known state stands, so an inconclusive probe never flips a link in or out of exports.
+        if (probe.State == LinkState.Unknown && probe.ErrorCode == FetchErrorCodes.LocalQueueTimeout)
+        {
+            // No free local fetch slot: the upstream was never contacted, so this is not a check (no history row, no
+            // budget, no failure). Only the next check moves, a few minutes out.
+            await using var c = await db.OpenAsync(ct);
+            await c.ExecuteAsync(new CommandDefinition(
+                "UPDATE DownloadLinks SET NextCheckAt = @next WHERE Id = @id",
+                new { id = row.Id, next = (now + DownloadCheckPolicy.LocalQueueDelay(row.Id)).UtcDateTime }, cancellationToken: ct));
+            return (false, false);
+        }
+
+        // Unknown means the probe could not tell (timeout, 429, 5xx): the check is recorded and retried soon (backing off
+        // while the results stay inconclusive), but it is neutral: the failure count and the last known state stand, so an
+        // inconclusive probe never flips a link in or out of exports nor lengthens its failure backoff.
         var after = probe.State == LinkState.Unknown ? before : probe.State;
         var failures = DownloadCheckPolicy.FailuresAfter(probe.State, row.ConsecutiveFailures);
-        var next = now + DownloadCheckPolicy.NextDelay(probe.State, failures, row.Id);
+        var next = now + (probe.State == LinkState.Unknown
+            ? DownloadCheckPolicy.UnknownDelay(await UnknownRunAsync(row.Id, ct) + 1, row.Id)
+            : DownloadCheckPolicy.NextDelay(probe.State, failures, row.Id));
         var method = probe.Method.Length > 16 ? probe.Method[..16] : probe.Method;
 
         await db.InTransactionAsync(async (c, tx) =>
@@ -170,5 +185,15 @@ public sealed class DownloadCheckService(
 
         metrics.DownloadChecks.Add(1, new KeyValuePair<string, object?>("result", probe.State.ToString()));
         return (before != after, DownloadCheckPolicy.ChangesPublication(before, after));
+    }
+
+    /// <summary>How many of the link's most recent checks were Unknown in a row (at most <see cref="DownloadCheckPolicy.UnknownHistory"/>).</summary>
+    private async Task<int> UnknownRunAsync(long linkId, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var recent = await c.QueryAsync<string>(new CommandDefinition(
+            "SELECT Result FROM DownloadChecks WHERE DownloadId = @linkId ORDER BY CheckedAt DESC, Id DESC LIMIT @take",
+            new { linkId, take = DownloadCheckPolicy.UnknownHistory }, cancellationToken: ct));
+        return recent.TakeWhile(r => r == nameof(LinkState.Unknown)).Count();
     }
 }

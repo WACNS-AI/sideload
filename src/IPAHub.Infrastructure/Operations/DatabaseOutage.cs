@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Sockets;
 using Dapper;
 using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging;
@@ -316,6 +317,90 @@ public sealed class DatabaseOutageAlerter(
         return all;
     }
 
+    /// <summary>
+    /// The short error category when <paramref name="ex"/> (or an exception inside it) shows the database could not be
+    /// reached or refused the connection: no route or connect timeout, too many connections, access denied, unknown
+    /// database. Null for anything else (a failing migration statement, a lock that was not granted). Never exception text.
+    /// </summary>
+    public static string? UnreachableCategory(Exception? ex)
+    {
+        var pending = new Stack<Exception>();
+        if (ex is not null) pending.Push(ex);
+        var seen = 0;
+        while (pending.Count > 0 && seen++ < 32)
+        {
+            var e = pending.Pop();
+            switch (e)
+            {
+                case MySqlException m when m.ErrorCode is MySqlErrorCode.UnableToConnectToHost or MySqlErrorCode.ConnectionCountError
+                    or MySqlErrorCode.TooManyUserConnections or MySqlErrorCode.AccessDenied or MySqlErrorCode.DatabaseAccessDenied
+                    or MySqlErrorCode.UnknownDatabase:
+                    return "mysql_" + m.ErrorCode.ToString().ToLowerInvariant();
+                case SocketException:
+                    return "socket";
+                case TimeoutException:
+                    return "timeout";
+            }
+
+            if (e is AggregateException agg)
+                foreach (var inner in agg.InnerExceptions)
+                    pending.Push(inner);
+            else if (e.InnerException is { } inner)
+                pending.Push(inner);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Start-up alert, for a process that cannot start because the database is unreachable (the probe loop never runs
+    /// then): sends one <see cref="OutageMessageKind.Down"/> message, or the matching <see cref="OutageMessageKind.Recovered"/>
+    /// once a later start succeeds, to the channels from configuration only (no MySQL). Fixed text: the category, never
+    /// hosts, connection strings or exception messages. Does nothing when database alerts are disabled. Never throws for
+    /// a failed delivery.
+    /// </summary>
+    public async Task<DatabaseProbeResult> AlertStartupAsync(OutageMessageKind kind, string? category, CancellationToken ct)
+    {
+        var o = options.CurrentValue;
+        var state = kind == OutageMessageKind.Recovered ? DatabaseState.Up : DatabaseState.Down;
+        if (!o.Enabled) return new DatabaseProbeResult(state, category, 0, 0);
+
+        var now = clock.GetUtcNow();
+        var title = kind == OutageMessageKind.Recovered
+            ? "Database reachable again; the service started"
+            : $"Database unreachable at start-up ({category ?? "unknown"}); the service did not start";
+        var eventType = kind == OutageMessageKind.Recovered ? NotificationEvents.IncidentResolved : NotificationEvents.IncidentOpened;
+        var body = NotificationText.ForIncident(eventType, IncidentKinds.DatabaseUnavailable, IncidentSeverity.Critical, title, now).Body;
+
+        var channels = new Dictionary<string, DatabaseAlertChannel>(StringComparer.Ordinal);
+        foreach (var ch in o.Channels)
+            if (ch is not null && !string.IsNullOrWhiteSpace(ch.Kind) && !string.IsNullOrWhiteSpace(ch.SecretRef))
+                channels.TryAdd(ChannelKey(ch), ch);
+
+        int sent = 0, failed = 0;
+        foreach (var channel in channels.Values)
+        {
+            DeliveryResult result;
+            try
+            {
+                result = await sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                result = new DeliveryResult(false, ex.GetType().Name);
+            }
+
+            if (result.Success) sent++;
+            else
+            {
+                failed++;
+                log.LogWarning("Start-up database {Kind} alert to a {ChannelKind} channel failed: {Error}", kind, channel.Kind, result.Error);
+            }
+        }
+
+        return new DatabaseProbeResult(state, category, sent, failed);
+    }
+
     internal static string ChannelKey(DatabaseAlertChannel ch) =>
         string.Join('\u001f', ch.Kind.Trim().ToLowerInvariant(), ch.SecretRef.Trim(), ch.Target?.Trim() ?? "");
 
@@ -334,4 +419,58 @@ public sealed class DatabaseOutageAlerter(
     }
 
     private static string Inv(FormattableString s) => s.ToString(CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// Remembers, across process restarts, that a start-up database alert was sent: a container restarting in a loop while
+/// MySQL is down sends one alert per <c>window</c> instead of one per restart, and the first start that succeeds afterwards
+/// knows to send the recovery message. A small file holding the UTC time of the last alert; any I/O problem is treated
+/// as "no stamp" (alert rather than stay silent).
+/// </summary>
+public static class StartupAlertStamp
+{
+    public static string DefaultPath => Path.Combine(Path.GetTempPath(), "ipahub-startup-db-alert.stamp");
+
+    /// <summary>The time of the last start-up alert, or null when none is recorded.</summary>
+    public static DateTimeOffset? Read(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            return DateTimeOffset.TryParse(File.ReadAllText(path).Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+                ? at.ToUniversalTime()
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether a down alert is due: none recorded, or the last one is at least <paramref name="window"/> old (or in the future).</summary>
+    public static bool DownAlertDue(string path, DateTimeOffset now, TimeSpan window) =>
+        Read(path) is not { } last || now - last >= window || now < last;
+
+    public static void Write(string path, DateTimeOffset now)
+    {
+        try
+        {
+            File.WriteAllText(path, now.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: without the stamp the next restart alerts again.
+        }
+    }
+
+    public static void Clear(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 }

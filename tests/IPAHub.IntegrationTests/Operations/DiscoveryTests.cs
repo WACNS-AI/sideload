@@ -169,7 +169,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         var id = await CandidateAsync(OpsTestData.UniqueUrl("valid.example.com"));
         _fetcher.Get = _ => FakeFetcher.Ok(Doc("Valid Repo", apps: 3));
 
-        var r = await Service().ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        var r = await Service().ValidateCandidateAsync(id, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.PendingReview, r.Outcome);
 
         var row = await LoadCandidateAsync(id);
@@ -184,7 +184,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Null(row.ApprovedSourceId);
 
         // Already reviewed: a repeated job does nothing.
-        Assert.Equal(CandidateValidationOutcome.NotApplicable, (await Service().ValidateCandidateAsync(id, 1, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.NotApplicable, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
     }
 
     [MySqlFact]
@@ -192,26 +192,27 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
     {
         var gone = await CandidateAsync(OpsTestData.UniqueUrl("gone.example.com"));
         _fetcher.Get = _ => FakeFetcher.Fail("http_404", permanent: true, 404);
-        Assert.Equal(CandidateValidationOutcome.Rejected, (await Service().ValidateCandidateAsync(gone, 1, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.Rejected, (await Service().ValidateCandidateAsync(gone, 3, CancellationToken.None)).Outcome);
         var row = await LoadCandidateAsync(gone);
         Assert.Equal("Rejected", row.State);
         Assert.Contains("http_404", row.Evidence, StringComparison.Ordinal);
 
         var flaky = await CandidateAsync(OpsTestData.UniqueUrl("flaky.example.com"));
         _fetcher.Get = _ => FakeFetcher.Fail("timeout", permanent: false);
-        Assert.Equal(CandidateValidationOutcome.RetryLater, (await Service().ValidateCandidateAsync(flaky, 1, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.RetryLater, (await Service().ValidateCandidateAsync(flaky, 3, CancellationToken.None)).Outcome);
         Assert.Equal("Discovered", (await LoadCandidateAsync(flaky)).State);
-        Assert.Equal(CandidateValidationOutcome.Rejected, (await Service().ValidateCandidateAsync(flaky, 3, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.RetryLater, (await Service().ValidateCandidateAsync(flaky, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.Rejected, (await Service().ValidateCandidateAsync(flaky, 3, CancellationToken.None)).Outcome);
         Assert.Contains("unreachable", (await LoadCandidateAsync(flaky)).Evidence, StringComparison.Ordinal);
 
         var junk = await CandidateAsync(OpsTestData.UniqueUrl("junk.example.com"));
         _fetcher.Get = _ => FakeFetcher.Ok("{ not json");
-        Assert.Equal("invalid_json", (await Service().ValidateCandidateAsync(junk, 1, 3, CancellationToken.None)).Code);
+        Assert.Equal("invalid_json", (await Service().ValidateCandidateAsync(junk, 3, CancellationToken.None)).Code);
         Assert.Equal("Rejected", (await LoadCandidateAsync(junk)).State);
 
         var other = await CandidateAsync(OpsTestData.UniqueUrl("other-format.example.com"));
         _fetcher.Get = _ => FakeFetcher.Ok("{\"hello\":\"world\"}");
-        Assert.Equal("unsupported_format", (await Service().ValidateCandidateAsync(other, 1, 3, CancellationToken.None)).Code);
+        Assert.Equal("unsupported_format", (await Service().ValidateCandidateAsync(other, 3, CancellationToken.None)).Code);
     }
 
     [MySqlFact]
@@ -223,7 +224,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         var id = await CandidateAsync(url, parent);
         _fetcher.Get = _ => FakeFetcher.Ok(Doc("Trusted"));
 
-        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["TRUSTED.example.org"] }).ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["TRUSTED.example.org"] }).ValidateCandidateAsync(id, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.AutoApproved, r.Outcome);
         var source = await new SourceRepository(db.Db).GetAsync(r.SourceId!.Value, CancellationToken.None);
         Assert.NotNull(source);
@@ -242,7 +243,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
 
         // Same host but not allowlisted elsewhere: review.
         var other = await CandidateAsync(OpsTestData.UniqueUrl("untrusted.example.org"));
-        var r2 = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted.example.org"] }).ValidateCandidateAsync(other, 1, 3, CancellationToken.None);
+        var r2 = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted.example.org"] }).ValidateCandidateAsync(other, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.PendingReview, r2.Outcome);
     }
 
@@ -263,7 +264,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
             return FakeFetcher.Ok(Doc("Trusted race"));
         };
 
-        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-race.example.org"] }).ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-race.example.org"] }).ValidateCandidateAsync(id, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.NotApplicable, r.Outcome);
         Assert.Equal("already_rejected", r.Code);
         Assert.Null(r.SourceId);
@@ -289,7 +290,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
             return FakeFetcher.Ok(Doc("Trusted dup"));
         };
 
-        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-dup.example.org"] }).ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["trusted-dup.example.org"] }).ValidateCandidateAsync(id, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.Duplicate, r.Outcome);
         Assert.Equal(sourceId, r.SourceId);
         Assert.Equal("Duplicate", (await LoadCandidateAsync(id)).State);
@@ -301,7 +302,7 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         var url = OpsTestData.UniqueUrl("dup.example.com");
         var src = await OpsTestData.SourceAsync(db.Db, _clock.GetUtcNow(), url);
         var id = await CandidateAsync(url);
-        var r = await Service().ValidateCandidateAsync(id, 1, 3, CancellationToken.None);
+        var r = await Service().ValidateCandidateAsync(id, 3, CancellationToken.None);
         Assert.Equal(CandidateValidationOutcome.Duplicate, r.Outcome);
         Assert.Equal(src, r.SourceId);
         Assert.Equal(0, _fetcher.Gets);
@@ -397,9 +398,11 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
             new JobRecord(4, JobType.Discovery, second, OperationsKeys.Candidate(second), 1, 5, null, null, now), CancellationToken.None);
         Assert.False(retry.Success);
         Assert.Equal(now.AddMinutes(30), retry.RetryAt);
+        Assert.False((await Handler(queue, 40).HandleAsync(
+            new JobRecord(5, JobType.Discovery, second, OperationsKeys.Candidate(second), 2, 5, null, null, now), CancellationToken.None)).Success);
         var last = await Handler(queue, 40).HandleAsync(
             new JobRecord(5, JobType.Discovery, second, OperationsKeys.Candidate(second), 3, 5, null, null, now), CancellationToken.None);
-        Assert.True(last.Success); // the candidate is rejected; the job itself completes
+        Assert.True(last.Success); // the third failure counted on the candidate rejects it; the job itself completes
         Assert.Equal("Rejected", (await LoadCandidateAsync(second)).State);
 
         // Unknown key shape: dead, not retried forever.
@@ -407,5 +410,120 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
             new JobRecord(6, JobType.Discovery, src, "something-else:1", 1, 5, null, null, now), CancellationToken.None);
         Assert.False(bogus.Success);
         Assert.Null(bogus.RetryAt);
+    }
+    /// <summary>Regression: a fetch that found no free local fetch slot (the upstream was never contacted) used up a
+    /// validation attempt, so a busy worker could reject good candidates as unreachable.</summary>
+    [MySqlFact]
+    public async Task Local_queue_timeout_defers_without_using_a_validation_attempt()
+    {
+        var id = await CandidateAsync(OpsTestData.UniqueUrl("busy.example.com"));
+        _fetcher.Get = _ => FakeFetcher.Fail(FetchErrorCodes.LocalQueueTimeout, permanent: false);
+        for (var i = 0; i < 5; i++)
+        {
+            var r = await Service().ValidateCandidateAsync(id, 3, CancellationToken.None);
+            Assert.Equal(CandidateValidationOutcome.Deferred, r.Outcome);
+            Assert.Equal(FetchErrorCodes.LocalQueueTimeout, r.Code);
+            Assert.Equal("Discovered", (await LoadCandidateAsync(id)).State);
+        }
+
+        using (var doc = JsonDocument.Parse((await LoadCandidateAsync(id)).Evidence!))
+        {
+            Assert.Equal("retry_pending", doc.RootElement.GetProperty("reason").GetString());
+            Assert.Equal(5, doc.RootElement.GetProperty("deferrals").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("attempts").GetInt32());
+        }
+
+        // Only real failures count: two retries, the third rejects.
+        _fetcher.Get = _ => FakeFetcher.Fail("timeout", permanent: false);
+        Assert.Equal(CandidateValidationOutcome.RetryLater, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
+        _fetcher.Get = _ => FakeFetcher.Fail(FetchErrorCodes.LocalQueueTimeout, permanent: false);
+        Assert.Equal(CandidateValidationOutcome.Deferred, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
+        _fetcher.Get = _ => FakeFetcher.Fail("timeout", permanent: false);
+        Assert.Equal(CandidateValidationOutcome.RetryLater, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
+        Assert.Equal(CandidateValidationOutcome.Rejected, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
+        var row = await LoadCandidateAsync(id);
+        Assert.Equal("Rejected", row.State);
+        using var rejected = JsonDocument.Parse(row.Evidence!);
+        Assert.Equal("unreachable", rejected.RootElement.GetProperty("reason").GetString());
+        Assert.Equal(3, rejected.RootElement.GetProperty("attempts").GetInt32());
+        Assert.Equal(6, rejected.RootElement.GetProperty("deferrals").GetInt32());
+    }
+
+    /// <summary>Regression: an unexpected exception while fetching or parsing left the candidate in Validating, where
+    /// nothing ever picked it up again.</summary>
+    [MySqlFact]
+    public async Task Unexpected_error_returns_the_candidate_to_discovered_with_evidence()
+    {
+        var id = await CandidateAsync(OpsTestData.UniqueUrl("boom.example.com"));
+        _fetcher.Get = _ => throw new InvalidOperationException("adapter bug with Server=db;Password=hunter2");
+        for (var i = 1; i <= 4; i++)
+        {
+            var r = await Service().ValidateCandidateAsync(id, 3, CancellationToken.None);
+            Assert.Equal(CandidateValidationOutcome.RetryLater, r.Outcome);
+            Assert.Equal(DiscoveryService.ValidationErrorCode, r.Code);
+            var row = await LoadCandidateAsync(id);
+            Assert.Equal("Discovered", row.State);
+            Assert.DoesNotContain("hunter2", row.Evidence, StringComparison.Ordinal);
+            using var doc = JsonDocument.Parse(row.Evidence!);
+            Assert.Equal(DiscoveryService.ValidationErrorCode, doc.RootElement.GetProperty("errorCode").GetString());
+            Assert.Equal(i, doc.RootElement.GetProperty("errors").GetInt32());
+            Assert.Equal(0, doc.RootElement.GetProperty("attempts").GetInt32()); // never held against the candidate
+        }
+
+        // Once the fault is gone the candidate validates normally.
+        _fetcher.Get = _ => FakeFetcher.Ok(Doc("Recovered"));
+        Assert.Equal(CandidateValidationOutcome.PendingReview, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
+    }
+
+    [MySqlFact]
+    public async Task Job_handler_retries_deferrals_soon_and_never_lets_them_kill_the_job()
+    {
+        var now = _clock.GetUtcNow();
+        var queue = new JobQueue(db.Db);
+        var id = await CandidateAsync(OpsTestData.UniqueUrl("handler-busy.example.com"));
+        _fetcher.Get = _ => FakeFetcher.Fail(FetchErrorCodes.LocalQueueTimeout, permanent: false);
+
+        var first = await Handler(queue, 40).HandleAsync(
+            new JobRecord(1, JobType.Discovery, id, OperationsKeys.Candidate(id), 1, 10, null, null, now), CancellationToken.None);
+        Assert.False(first.Success);
+        Assert.Equal(now + DiscoveryJobHandler.DeferralDelay(1), first.RetryAt);
+        Assert.True(first.RetryAt <= now.AddMinutes(5));
+
+        // On the job's last attempt the job completes instead of going Dead; the candidate waits for the schedule.
+        var last = await Handler(queue, 40).HandleAsync(
+            new JobRecord(1, JobType.Discovery, id, OperationsKeys.Candidate(id), 10, 10, null, null, now), CancellationToken.None);
+        Assert.True(last.Success);
+        Assert.Equal("Discovered", (await LoadCandidateAsync(id)).State);
+
+        // An unexpected error keeps retrying with backoff, even on the last attempt (a Dead job surfaces the bug).
+        _fetcher.Get = _ => throw new InvalidOperationException("bug");
+        var error = await Handler(queue, 40).HandleAsync(
+            new JobRecord(1, JobType.Discovery, id, OperationsKeys.Candidate(id), 10, 10, null, null, now), CancellationToken.None);
+        Assert.False(error.Success);
+        Assert.NotNull(error.RetryAt);
+        Assert.Equal("Discovered", (await LoadCandidateAsync(id)).State);
+    }
+
+    [MySqlFact]
+    public async Task Schedule_picks_up_a_candidate_left_in_validating()
+    {
+        var now = _clock.GetUtcNow().AddDays(5);
+        var id = await CandidateAsync(OpsTestData.UniqueUrl("stuck.example.com"));
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DiscoveryCandidates SET State = 'Validating' WHERE Id = @id", new { id });
+        var store = new OperationsStore(db.Db, new ConfigurationBuilder().Build());
+        var task = new DiscoveryScheduleTask(db.Db, new JobQueue(db.Db), store, new FakeDisk(40), Options.Create(new DiscoveryOptions()));
+
+        await task.TickAsync(now, CancellationToken.None);
+        var job = (await store.FindJobsAsync([OperationsKeys.Candidate(id)], CancellationToken.None)).GetValueOrDefault(OperationsKeys.Candidate(id));
+        Assert.NotNull(job);
+        Assert.Equal(JobState.Pending, job.State);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            Assert.Equal(DiscoveryJobPolicy.CandidateJobAttempts, await c.ExecuteScalarAsync<int>(
+                "SELECT MaxAttempts FROM ScheduledJobs WHERE IdempotencyKey = @k", new { k = OperationsKeys.Candidate(id) }));
+
+        // The validator accepts it from Validating.
+        _fetcher.Get = _ => FakeFetcher.Ok(Doc("Unstuck"));
+        Assert.Equal(CandidateValidationOutcome.PendingReview, (await Service().ValidateCandidateAsync(id, 3, CancellationToken.None)).Outcome);
     }
 }
