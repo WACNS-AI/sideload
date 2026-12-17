@@ -105,8 +105,9 @@ public sealed class AdminOperationsService(
         // Not cancellable: once the pin is gone the publication that replaces the pinned generation must be queued.
         var created = await db.InTransactionAsync(async (c, tx) =>
         {
-            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
+            // CatalogState before ScheduledJobs: the lock order of every admin change that also publishes (moderation).
             await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, CancellationToken.None);
+            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
             await AdminTransactional.EnqueuePublishAsync(c, tx, now, CancellationToken.None);
             await audit.AuditAsync(c, tx, actor, "publication.generate", "Publication", null, reason!,
                 unpinned is null ? null : new { PinnedId = unpinned.PublicationId }, new { Queued = AdminCatalogService.PublishKey, Unpinned = unpinned is not null },
@@ -165,8 +166,9 @@ public sealed class AdminOperationsService(
         // Not cancellable: the pin is already gone, so the re-publication and its audit row must be recorded.
         var created = await db.InTransactionAsync(async (c, tx) =>
         {
-            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
+            // CatalogState before ScheduledJobs: the lock order of every admin change that also publishes (moderation).
             await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, CancellationToken.None);
+            var willCreate = await PublishJobWillBeCreatedAsync(c, tx);
             await AdminTransactional.EnqueuePublishAsync(c, tx, now, CancellationToken.None);
             await audit.AuditAsync(c, tx, actor, "publication.unpin", "Publication", pin.PublicationId.ToString(CultureInfo.InvariantCulture), reason!,
                 new { PinnedId = pin.PublicationId, pin.PinnedAt, pin.PinnedBy }, new { Queued = AdminCatalogService.PublishKey }, now);
