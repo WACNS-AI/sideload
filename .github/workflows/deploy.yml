@@ -185,6 +185,10 @@ jobs:
           ADMIN_INITIAL_PASSWORD: ${{ secrets.ADMIN_INITIAL_PASSWORD }}
           TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          # Optional: notification channel secrets (compose passes them as Notifications__TelegramBotToken and
+          # Notifications__DiscordWebhookUrl; docs/operations.md).
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
           RCLONE_REMOTE: ${{ vars.RCLONE_REMOTE }}
           SIDELOAD_SUBNET: ${{ vars.SIDELOAD_SUBNET }}
@@ -201,16 +205,21 @@ jobs:
           [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
           [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
           [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
+          # Optional; shapes NotificationSender accepts (src/IPAHub.Infrastructure/Operations/NotificationDelivery.cs), the Discord URL without a query string.
+          [ -z "$TELEGRAM_BOT_TOKEN" ] || [[ "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$ ]] || fail "TELEGRAM_BOT_TOKEN does not look like a Telegram bot token (123456:ABC...)"
+          [ -z "$DISCORD_WEBHOOK_URL" ] || [[ "$DISCORD_WEBHOOK_URL" =~ ^https://(discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$ ]] || fail "DISCORD_WEBHOOK_URL must be https://discord.com/api/webhooks/<id>/<token>"
           [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://sideload.wacns.com (no trailing slash)"
           [ -z "$RCLONE_REMOTE" ] || [[ "$RCLONE_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9_./-]*$ ]] || fail "RCLONE_REMOTE must look like remote:bucket/path"
           [ -z "$SIDELOAD_SUBNET" ] || [[ "$SIDELOAD_SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fail "SIDELOAD_SUBNET must be an IPv4 CIDR"
           [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4"
           # The official image at an exact version (setup.sh refuses a downgrade of an existing database).
           [ -z "$MYSQL_IMAGE" ] || [[ "$MYSQL_IMAGE" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]] || fail "MYSQL_IMAGE must be like mysql:8.4.7 (optionally @sha256:<digest>)"
-          for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE; do
+          for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
+                      TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL; do
             case "${!name}" in *"'"*|*$'\n'*) fail "$name contains a single quote or a newline" ;; esac
           done
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
+                      TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL \
                       PUBLIC_BASE_URL RCLONE_REMOTE SIDELOAD_SUBNET CLOUDFLARED_TAG MYSQL_IMAGE; do
             if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
           done | ssh target 'sudo /opt/sideload/setup.sh --install-env'

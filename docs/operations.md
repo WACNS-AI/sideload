@@ -114,16 +114,35 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
   `/api/v1/admin/incidents`.
 - Notifications go to the Telegram/Discord channels configured in the admin UI, through the database outbox
   (`Notifications:*`). A channel names its bot token or webhook URL by a configuration key under `Notifications:`
-  (an environment variable of the app container such as `Notifications__Telegram__Ops`); the secret itself is never
-  stored in the database. `deploy/compose.yml` passes only the variables it lists to the container, so such a key
-  has to be added to its `environment` (value from `.env`) before a channel can deliver.
+  (its `SecretRef`, `Notifications:SecretRefPrefix`); the secret itself is never stored in the database.
+  `deploy/compose.yml` passes only the variables it lists to the container. It lists two optional notification
+  secrets, each empty unless its GitHub secret is set (see the table below and [deploy.md](deploy.md)), so a
+  channel's `SecretRef` must be exactly one of these keys:
+
+  | Channel `SecretRef` | Container variable (`deploy/compose.yml`) | `.env` value | GitHub secret (optional) | Shape |
+  |---|---|---|---|---|
+  | `Notifications:TelegramBotToken` | `Notifications__TelegramBotToken` | `TELEGRAM_BOT_TOKEN` | `TELEGRAM_BOT_TOKEN` | `123456789:AA...` from @BotFather; the channel's `Target` is the chat id (`-100...`) or `@channelname` |
+  | `Notifications:DiscordWebhookUrl` | `Notifications__DiscordWebhookUrl` | `DISCORD_WEBHOOK_URL` | `DISCORD_WEBHOOK_URL` | `https://discord.com/api/webhooks/<id>/<token>`; no `Target` |
+
+  The deploy job writes the secrets into `/opt/sideload/.env` (refusing a value of the wrong shape) and the next
+  deploy recreates the container with them. With a secret unset the variable is empty and a channel that names it
+  fails with `secret_missing` (recorded on the outbox row, never the secret). Another key needs both a compose line
+  and a `.env` value, i.e. a change to `deploy/compose.yml` and the deploy job.
+  Channels are rows of `NotificationChannels` (`Kind` `Telegram` or `Discord`, `Name`, `SecretRef`, `Target`) with
+  `Subscriptions` rows naming the events (`incident.opened`, `incident.resolved`, `incident.*` or `*`); the admin UI
+  lists them (Notifications) read-only.
 - **Database outage alerts** (`Health:DatabaseAlerts:*`) do not depend on the database: the app probes it with
   `SELECT 1` every 30 s, declares an outage after 3 failed probes (about 90 s) and recovery after 2 good ones, and
   sends the messages directly, bypassing the outbox. Recipients are the channels listed in
-  `Health:DatabaseAlerts:Channels` (configuration, e.g. `Health__DatabaseAlerts__Channels__0__Kind=Telegram`,
-  `Health__DatabaseAlerts__Channels__0__SecretRef=Notifications:Telegram:Ops`, `Health__DatabaseAlerts__Channels__0__Target=<chat id>`,
-  passed to the container like the secret above) plus, by default, the admin-UI channels subscribed to incident
-  events, from a copy cached while the database was up. At most one message per channel per
+  `Health:DatabaseAlerts:Channels` (configuration: a list of `{ Kind, SecretRef, Target }`, e.g.
+  `Health__DatabaseAlerts__Channels__0__Kind=Telegram`,
+  `Health__DatabaseAlerts__Channels__0__SecretRef=Notifications:TelegramBotToken`,
+  `Health__DatabaseAlerts__Channels__0__Target=<chat id>`; entries without `Kind` or `SecretRef` are ignored) plus, by
+  default (`UseDatabaseChannels`), the enabled admin-UI channels subscribed to incident events, from a copy cached
+  while the database was up (refreshed every `ChannelRefreshMinutes`). `deploy/compose.yml` does not set
+  `Health__DatabaseAlerts__Channels__*`, so in production database alerts reach the admin-UI channels through that
+  cache, using the same `Notifications__TelegramBotToken` / `Notifications__DiscordWebhookUrl` secrets; a
+  configuration-only channel would need those three lines added to the compose `environment`. At most one message per channel per
   5 minutes (flapping coalesces), and a reminder every 6 hours while the outage lasts. With no channel at all, an
   outage is only visible as `/health/ready` 503 and the logs.
 - `GET /metrics` (Prometheus text) is off by default (`Metrics:Enabled`); when on, only loopback and

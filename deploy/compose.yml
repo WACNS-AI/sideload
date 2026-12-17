@@ -27,6 +27,12 @@ x-app-environment: &app-environment
   Admin__InitialPassword: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD is required}
   # Only cloudflared, on this network, may tell the app the visitor's real IP (X-Forwarded-For).
   ForwardedHeaders__KnownNetworks__0: ${SIDELOAD_SUBNET:-172.31.250.0/24}
+  # Optional notification secrets (GitHub secrets TELEGRAM_BOT_TOKEN / DISCORD_WEBHOOK_URL, empty when unset). A
+  # notification channel names one by its configuration key, never by value: SecretRef "Notifications:TelegramBotToken"
+  # or "Notifications:DiscordWebhookUrl" (under Notifications:SecretRefPrefix). Used by the admin-configured channels
+  # and by database outage alerts (docs/operations.md).
+  Notifications__TelegramBotToken: ${TELEGRAM_BOT_TOKEN:-}
+  Notifications__DiscordWebhookUrl: ${DISCORD_WEBHOOK_URL:-}
 
 # Same image, mounts and hardening for both.
 x-app: &app
