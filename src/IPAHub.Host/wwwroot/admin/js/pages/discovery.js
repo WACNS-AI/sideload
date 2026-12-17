@@ -35,7 +35,7 @@
           IH.definitionList([
             ['Candidate', '#' + c.id],
             ['URL', IH.urlText(c.url)],
-            ['Detected format', IH.isBlank(c.detectedFormat) ? null : IH.humanize(c.detectedFormat)],
+            ['Detected format', c.detectedFormat],
             ['Detected entries', IH.isBlank(c.detectedEntryCount) ? null : IH.fmtNumber(c.detectedEntryCount)],
             ['Discovered from', IH.isBlank(c.discoveredFrom) ? null : IH.urlText(c.discoveredFrom)],
             ['Submitted by', c.submittedBy],

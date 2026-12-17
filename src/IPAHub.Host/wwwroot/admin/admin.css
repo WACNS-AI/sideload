@@ -32,6 +32,7 @@
 }
 
 body {
+  position: relative;
   background: var(--ih-bg);
   color: var(--ih-text);
   font-family: var(--ih-font);
@@ -102,6 +103,10 @@ a { color: var(--ih-link); }
 .ih-brand:hover, .ih-brand:focus-visible { color: var(--ih-text); }
 .ih-brand-tag { color: var(--ih-text-muted); font-weight: 500; margin-left: .35rem; }
 .ih-theme-select { width: auto; min-width: 8.5rem; }
+@media (max-width: 575.98px) {
+  .ih-theme-select { min-width: 0; max-width: 8rem; }
+  .ih-user-name, .ih-brand-tag { display: none !important; }
+}
 .ih-user-name { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; white-space: nowrap; }
 
 /* ---------- layout */
@@ -169,7 +174,7 @@ a { color: var(--ih-link); }
 .ih-filters .ih-filter-actions { display: flex; gap: .5rem; flex: 0 0 auto; }
 
 /* ---------- tables */
-.ih-table-wrap { background: var(--ih-surface); border: 1px solid var(--ih-border); border-radius: var(--ih-radius); }
+.ih-table-wrap { position: relative; background: var(--ih-surface); border: 1px solid var(--ih-border); border-radius: var(--ih-radius); }
 .ih-table { margin: 0; --bs-table-bg: transparent; --bs-table-color: var(--ih-text); --bs-table-hover-bg: var(--ih-surface-2); --bs-table-hover-color: var(--ih-text); }
 .ih-table > :not(caption) > * > * { padding: .6rem .75rem; border-bottom-color: var(--ih-border); }
 .ih-table thead th { font-size: .8125rem; text-transform: uppercase; letter-spacing: .03em; color: var(--ih-text-muted); font-weight: 600; white-space: nowrap; }

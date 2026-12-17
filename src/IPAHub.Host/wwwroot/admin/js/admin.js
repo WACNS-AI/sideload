@@ -163,8 +163,11 @@
     return h('span', { 'class': 'badge ih-badge ih-badge-' + badgeKind(value), text: label ? label + ': ' + value : humanize(value) });
   }
 
+  /** "PendingApproval" -> "Pending Approval". Product names (source formats) are kept as they are. */
   function humanize(value) {
-    return String(value).replace(/([a-z])([A-Z])/g, '$1 $2');
+    var v = String(value);
+    if (C.sourceFormats.indexOf(v) >= 0) return v;
+    return v.replace(/([a-z])([A-Z])/g, '$1 $2');
   }
 
   function definitionList(pairs) {
@@ -756,6 +759,9 @@
   function renderNav(activeId) {
     var nav = byId('ih-nav');
     if (!nav) return;
+    var sidebar = byId('ih-sidebar');
+    if (sidebar) sidebar.hidden = !state.me;
+    $('[data-bs-target="#ih-sidebar"]').prop('hidden', !state.me);
     var ul = h('ul', { 'class': 'nav flex-column ih-nav' });
     C.pages.forEach(function (p) {
       if (!state.me || !can(p.policy)) return;
@@ -823,6 +829,9 @@
 
   function showLogin(message) {
     var gate = showGate();
+    var region = byId('ih-flash');
+    if (region) clear(region);
+    if (!state.me) renderNav(null);
     var base = nextId('login');
     var problem = h('div', { 'class': 'ih-login-problem' });
     var user = h('input', { 'class': 'form-control', id: base + '-user', name: 'userName', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });

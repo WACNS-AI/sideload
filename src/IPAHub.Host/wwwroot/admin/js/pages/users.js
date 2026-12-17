@@ -153,7 +153,8 @@
           var secret = created.secret;
           created.secret = null;
           if (secret) {
-            IH.showSecretOnce({ title: 'API key "' + created.key.name + '" created', description: 'Key prefix: ' + created.key.prefix + '. The prefix identifies the key in this list; it is not the key.', secret: secret });
+            IH.showSecretOnce({ title: 'API key "' + created.key.name + '" created', description: 'Key prefix: ' + created.key.prefix + '. The prefix identifies the key in this list; it is not the key.', secret: secret })
+              .then(function () { IH.byId('btn-add-key').focus(); });
             secret = null;
           }
         });

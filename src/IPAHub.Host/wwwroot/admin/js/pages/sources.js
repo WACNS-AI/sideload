@@ -71,7 +71,7 @@
           { header: 'Status', render: function (s) { return IH.badge(s.status); } },
           { header: 'Trust', render: function (s) { return IH.badge(s.trust); } },
           { header: 'Rights', render: function (s) { return IH.badge(s.rights); } },
-          { header: 'Format', render: function (s) { return IH.humanize(s.format); } },
+          { header: 'Format', render: function (s) { return s.format; } },
           { header: 'Entries', className: 'ih-num', render: function (s) { return IH.fmtNumber(s.entryCount); } },
           { header: 'Score', className: 'ih-num', render: function (s) { return IH.fmtScore(s.qualityScore); } },
           { header: 'Last success', render: function (s) { return IH.fmtDate(s.lastSuccessAt); } },
@@ -109,6 +109,7 @@
         C.bulkActions.forEach(function (a) { if (a.value === bulkAction.value) action = a; });
         if (!action) return;
         var previewed = null;
+        var applyLabel = function (n) { return action.label + ' ' + n + ' source' + (n === 1 ? '' : 's'); };
         IH.formDialog({
           title: action.label + ': ' + ids.length + ' selected source' + (ids.length === 1 ? '' : 's'),
           intro: [h('p', { 'class': 'fw-semibold', text: action.effect }),
@@ -126,8 +127,8 @@
                 previewed = r.affected;
                 ctx.showNote(h('div', { 'class': 'alert ' + (r.affected > 0 ? 'alert-warning' : 'alert-info') + ' ih-preview', role: 'status' },
                   h('strong', { text: r.affected + ' of ' + ids.length + ' selected sources will change. ' }),
-                  r.affected > 0 ? 'Select "Apply" to make the change.' : 'Nothing would change, so there is nothing to apply.'));
-                if (r.affected > 0) ctx.setSubmitLabel(action.label + ' ' + r.affected + ' source' + (r.affected === 1 ? '' : 's'));
+                  r.affected > 0 ? 'Select "' + applyLabel(r.affected) + '" to make the change.' : 'Nothing would change, so there is nothing to apply.'));
+                if (r.affected > 0) ctx.setSubmitLabel(applyLabel(r.affected));
                 else ctx.lockSubmit(true);
                 return { keepOpen: true };
               });
@@ -202,7 +203,7 @@
             ['Trust', IH.badge(s.trust)],
             ['Rights', IH.badge(s.rights)],
             ['Rights evidence', IH.isBlank(s.rightsEvidence) ? null : IH.preText(s.rightsEvidence)],
-            ['Format', IH.humanize(s.format)],
+            ['Format', s.format],
             ['Activity tier', IH.humanize(s.activityTier)],
             ['Poll override', IH.isBlank(s.pollOverrideMinutes) ? 'None (adaptive polling)' : s.pollOverrideMinutes + ' minutes'],
             ['Next run', IH.fmtDate(s.nextRunAt)],

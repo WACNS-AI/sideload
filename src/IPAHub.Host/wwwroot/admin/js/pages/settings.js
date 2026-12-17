@@ -40,7 +40,7 @@
           size: 'lg',
           intro: h('p', null, 'Editing version ', h('strong', { text: String(setting.version) }), '. If someone saves this setting before you, their value is shown here first.'),
           fields: [
-            { name: 'value', label: 'Value', type: 'textarea', rows: 6, mono: true, value: setting.value, maxLength: 4000, trim: false, spellcheck: false }
+            { name: 'value', label: 'Value', type: 'textarea', rows: 6, mono: true, value: setting.value, maxLength: 4000, trim: false, spellcheck: false, optionalHint: false }
           ],
           submitLabel: 'Save',
           onSubmit: function (v, ctx) {
