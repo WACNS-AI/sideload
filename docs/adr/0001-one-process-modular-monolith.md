@@ -19,9 +19,9 @@ with ports in `src/IPAHub.Application/Ports/Ports.cs`. Background work can be sw
 
 ## Consequences
 
-- One container (`app`, 768 MiB limit) instead of three; one deploy unit; shared contracts without a network hop.
+- One container (`sideload-app`, 768 MiB limit) instead of three; one deploy unit; shared contracts without a network hop.
 - A crash or memory leak in background work takes the API down too. Mitigations: bounded concurrency
   (`Worker:Concurrency`, `Fetcher:*`), leases so a restart loses no work (`JobQueue`), the image health check and the
-  `ipahub-heal` cron restart.
+  `sideload-heal` cron restart.
 - Splitting later: run a second container from the same image with `Worker:Enabled=false` (API) and another with the
   API not exposed (worker). Measure first.

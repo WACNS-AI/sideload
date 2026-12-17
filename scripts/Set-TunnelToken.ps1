@@ -18,7 +18,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Repo = 'WACNS-AI/ipahub',
+    [string]$Repo = 'WACNS-AI/sideload',
     [switch]$FromSaved
 )
 

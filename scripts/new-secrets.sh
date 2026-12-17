@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sets the GitHub Actions secrets (and two variables) that .github/workflows/deploy.yml needs, on WACNS-AI/ipahub.
+# Sets the GitHub Actions secrets (and two variables) that .github/workflows/deploy.yml needs, on WACNS-AI/sideload.
 # Run on your own PC with the GitHub CLI signed in (gh auth login). Values never appear on screen or on disk here:
 # generated ones go straight from openssl into "gh secret set"; typed ones are read with echo off. Only the names
 # of what was set or kept are printed.
@@ -8,19 +8,19 @@
 #                                                    Cloudflare tunnel token (Enter skips a prompt)
 #   bash scripts/new-secrets.sh --backup-passphrase  also BACKUP_PASSPHRASE (typed by you; keep a copy in your
 #                                                    password manager: without it the encrypted backups are useless)
-#   bash scripts/new-secrets.sh --public-url https://ipahub.example.com    sets the PUBLIC_BASE_URL variable
+#   bash scripts/new-secrets.sh --public-url https://sideload.wacns.com    sets the PUBLIC_BASE_URL variable
 #   bash scripts/new-secrets.sh --deploy-key ~/.ssh/<key> --host <server>  copies the SSH deploy key (the same one the
 #                                                    owner's other projects deploy with), the server address and the
 #                                                    host key your PC already trusts (~/.ssh/known_hosts) into
 #                                                    DEPLOY_SSH_KEY, DEPLOY_HOST and DEPLOY_SSH_HOST_KEY
-#   --repo OWNER/NAME                                another repository (default WACNS-AI/ipahub)
+#   --repo OWNER/NAME                                another repository (default WACNS-AI/sideload)
 #
 # Existing secrets are never overwritten. That matters for MYSQL_ROOT_PASSWORD and MYSQL_PASSWORD: MySQL applies them
 # only when its data directory is first created, so a new value would lock the app out of the existing database.
 # Rotate them with docs/runbooks.md ("Credential leak").
 set -euo pipefail
 
-REPO="WACNS-AI/ipahub"
+REPO="WACNS-AI/sideload"
 WANT_PASSPHRASE=no
 PUBLIC_URL=""
 KEY_FILE=""
@@ -110,7 +110,7 @@ if [[ -n "$KEY_FILE$HOST" ]]; then
 fi
 
 if [[ -n "$PUBLIC_URL" ]]; then
-  [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "--public-url must be like https://ipahub.example.com" >&2; exit 1; }
+  [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || { echo "--public-url must be like https://sideload.wacns.com" >&2; exit 1; }
   gh variable set PUBLIC_BASE_URL --repo "$REPO" --body "$PUBLIC_URL" >/dev/null
   SET+=("PUBLIC_BASE_URL (variable)")
 fi

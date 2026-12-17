@@ -10,13 +10,13 @@ once merged. Nothing here has been penetration-tested.
 - The catalog's integrity (what installers are told to download) and the publication pipeline.
 - Admin accounts, sessions and API keys; the database and its backups (they contain password hashes).
 - Deployment credentials (SSH key to a shared server with sudo, Cloudflare tunnel token, database passwords).
-- The other projects on the same server (`kingshot`, `ipabot`): IPAHub must not become a way to harm them.
+- The other projects on the same server (`kingshot`, `ipabot`): Sideload must not become a way to harm them.
 
 ## Threats and controls
 
 | Threat | Control | Where |
 |---|---|---|
-| **SSRF / cloud metadata access** | DNS resolved by IPAHub; every resolved address checked; the socket connects to the checked address. Loopback, RFC 1918, link-local incl. `169.254.169.254`, CGNAT, multicast, reserved, documentation ranges and IPv6 equivalents (incl. IPv4-mapped) are refused. Only HTTPS unless `Fetcher:AllowHttp`. | `src/IPAHub.Infrastructure/Http/SafeFetcher.cs` (`ConnectAsync`), `src/IPAHub.Infrastructure/Http/NetworkGuard.cs` |
+| **SSRF / cloud metadata access** | DNS resolved by Sideload; every resolved address checked; the socket connects to the checked address. Loopback, RFC 1918, link-local incl. `169.254.169.254`, CGNAT, multicast, reserved, documentation ranges and IPv6 equivalents (incl. IPv4-mapped) are refused. Only HTTPS unless `Fetcher:AllowHttp`. | `src/IPAHub.Infrastructure/Http/SafeFetcher.cs` (`ConnectAsync`), `src/IPAHub.Infrastructure/Http/NetworkGuard.cs` |
 | **DNS rebinding** | Check and connect use the same resolved address (no second lookup between them). | `SafeFetcher.ConnectAsync` |
 | **Redirect abuse** | Redirects followed manually, at most `Fetcher:MaxRedirects` (5); every hop re-canonicalised and re-checked (scheme, userinfo, address). | `SafeFetcher.cs`, `src/IPAHub.Domain/UrlCanonicalizer.cs` (`TryCanonicalize` rejects userinfo and non-HTTPS) |
 | **Credential forwarding** | No cookies, no proxy, no credentials, no Authorization header on outbound requests. | `SafeFetcher` constructor (`UseCookies = false`, `UseProxy = false`, `Credentials = null`) |
@@ -44,16 +44,21 @@ once merged. Nothing here has been penetration-tested.
 | SSH with a pinned host key (`StrictHostKeyChecking yes`; malformed `DEPLOY_SSH_HOST_KEY` fails), key deleted after every run | `.github/workflows/deploy.yml`, `scripts/ci/known-hosts.sh` |
 | Registry login in a throwaway `DOCKER_CONFIG`, short-lived `GITHUB_TOKEN` with `packages: read` | `deploy/setup.sh` (`registry_login`) |
 | Workflows: `permissions: contents: read` by default; `packages: write` only in the build job; deploy only from `main`, in environment `production`; pull requests never see secrets or deploy | `.github/workflows/*.yml` |
-| Scope rules for the shared server enforced in CI: no prune, no other project's folder, every compose call `-p ipahub`, no published port, no public IP address in the repository | `scripts/lint-deploy.sh` |
-| Backups: root-only folder, optional AES-256-CBC + PBKDF2 encryption, SHA-256 per file, restore drill in an internal-network container with a random password | `deploy/backup.sh`, `deploy/restore-drill.sh` |
+| Scope rules for the shared server enforced in CI: no prune, no other project's folder, every compose call `-p sideload`, no published port, no service named `app`/`app-staging` (kingshot's heal cron restarts those in every project), no public IP address in the repository | `scripts/lint-deploy.sh` |
+| Migrations only after a backup: the app never migrates on start (`Database__MigrateOnStart=false`); only the health-check-free `migrate` one-off does, run by `setup.sh` after the pre-deploy backup, and `.env` names a new image only once its migrations succeeded | `deploy/compose.yml`, `deploy/setup.sh` |
+| Supply chain: every GitHub Action pinned to a full commit SHA, both .NET base images pinned by digest; CI refuses a tag in either place | `.github/workflows/*.yml`, `Dockerfile`, `scripts/lint-deploy.sh` |
+| Backups: root-only folder, optional AES-256-CBC + PBKDF2 encryption, SHA-256 per file, the Data Protection key ring saved with every dump (copied off-site only when encrypted), restore drill in an internal-network container with a random password | `deploy/backup.sh`, `deploy/restore-drill.sh` |
 
 ## Known gaps and residual risk
 
-- **DataProtection keys.** The container's root filesystem is read-only, so ASP.NET Core DataProtection keys must be
-  persisted under `/data` (e.g. `/data/keys`) by the Security module; otherwise keys live in memory and every restart
-  signs everyone out and invalidates antiforgery tokens. Verify after the Security module merges.
-- **Actions are pinned to major tags, not commit SHAs** (the SHAs could not be verified offline when the workflows were
-  written). Pin them to full SHAs.
+- **DataProtection keys** are persisted under `/data/keys` (`/opt/sideload/data/keys` on the server) and are not
+  encrypted at rest there (Linux, no key-encryption certificate). `backup.sh` saves them next to every dump; without
+  `BACKUP_PASSPHRASE` that archive sits unencrypted in the root-only backup folder and is not copied off-site, so a
+  lost VM then means re-enrolling every MFA user ([runbooks.md, VM loss](runbooks.md#vm-loss)).
+- **Pins need bumping by hand**: actions and base images are pinned (SHA/digest) but nothing proposes updates yet;
+  security fixes in them arrive only when someone bumps the pin. Dependabot or Renovate would do it through reviewed
+  pull requests. The runtime images in `deploy/compose.yml` (mysql, cloudflared) are pinned to exact versions, not
+  digests.
 - **No image signing or SBOM**: attestations are off because the server's containerd failed on them in another
   project. The image is identified by its commit tag only.
 - **Backups are encrypted only when `BACKUP_PASSPHRASE` is set**, and AES-256-CBC is not authenticated encryption
