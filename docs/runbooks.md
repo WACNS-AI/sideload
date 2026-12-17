@@ -167,6 +167,8 @@ The server is a single failure domain. Recovery on a replacement server:
    ```bash
    printf 'UPDATE Users SET MfaEnabled = 0, TotpSecret = NULL, TotpPendingSecret = NULL, TotpLastStep = NULL, FailedLogins = 0, LockedUntil = NULL WHERE MfaEnabled = 1 OR TotpPendingSecret IS NOT NULL;\n' | dbsql
    ```
+   A user who tried the second factor before that, and whose network got locked, is unlocked with the "Locked out of
+   the admin UI" steps below.
 5. Publications and snapshots regenerate from the database and the sources; no other file restore is needed.
 6. The Cloudflare tunnel follows automatically (the token is the same); no DNS change.
 
@@ -186,6 +188,40 @@ compromise.
    log (`/admin/audit`).
 4. Set its rights/trust state (`Revoked` / blocked) if it should not return; record the reason.
 5. If it was a discovery parent, review the candidates it produced.
+
+## Locked out of the admin UI
+
+Symptoms: sign-in answers "invalid credentials" although the password is right; the app log has
+`Login refused for user <id>: the client network is locked until ...` or `... needs MFA until ...` (user id only, never
+the address or the password).
+
+How the lockout works (`src/IPAHub.Infrastructure/Identity/LockoutPolicy.cs`): it is per account **and client network**
+(IPv4 /24, IPv6 /64). After 5 consecutive failures from one network that network is locked out of that account for
+15 minutes, doubling with each further failure up to 24 hours; other networks are unaffected. 20 failures across all
+networks within 24 hours also restrict the account for 24 hours: a network that has failed recently and has not signed
+in successfully within 90 days then needs the password plus an MFA code (an account without MFA cannot sign in from
+it). Every counter restarts 24 hours after its last failure.
+
+1. Usually nothing is needed: sign in from another network (for example a phone hotspot), or wait for the lock to
+   expire. Another Owner can also reset the password in the admin UI, which clears the counters.
+2. When nobody who could help can sign in (typically the only Owner), unlock the account from the server. It works
+   whether `sideload-app` is running or not; the arguments replace the migrate service's `--migrate`, so nothing is
+   migrated and no web server starts:
+
+   ```bash
+   dc run --rm --no-deps migrate --unlock-user owner    # the account's user name; case-insensitive
+   echo $?                                               # 0 unlocked; 1 no such user (or the database is unreachable: see the log line); 2 name missing
+   ```
+
+   It clears `Users.FailedLogins`, `LockedUntil` and `LastFailedLoginAt` and deletes every `LoginThrottles` row of that
+   user (every network's counters and locks, and with them the "known network" marks), in one transaction with an
+   audit entry: action `user.unlock`, actor `cli`, before/after counts (`/admin/audit?action=user.unlock`). It does not
+   enable a disabled account and does not touch the password, MFA or existing sessions.
+3. Then find out why. If the failures were not yours, someone is guessing the password: change it, turn MFA on, and
+   check `/admin/audit` and the "Credential leak" table below.
+
+A lost password is not a lockout: another Owner resets it in the admin UI. When no Owner account exists at all, the
+next start re-arms the `owner` account with `ADMIN_INITIAL_PASSWORD` (`AdminBootstrapOptions`).
 
 ## Credential leak
 

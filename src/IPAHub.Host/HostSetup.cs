@@ -12,6 +12,9 @@ namespace IPAHub.Host;
 /// <summary>Composition root for the web host. Feature modules hook in through <see cref="HostModules"/>.</summary>
 public static class HostSetup
 {
+    /// <summary>Title of the OpenAPI document (/api/openapi/v1.json); the product name, not the assembly name.</summary>
+    public const string OpenApiTitle = "Sideload public API";
+
     public static IServiceCollection AddIpaHubHost(this IServiceCollection services, IConfiguration config, IWebHostEnvironment env)
     {
         services.AddOptions<WorkerOptions>().Bind(config.GetSection(WorkerOptions.Section));
@@ -19,7 +22,12 @@ public static class HostSetup
         services.AddHttpContextAccessor();
         services.AddAuthorization(Policies.Configure);
         services.AddIpaHubRateLimiting();
-        services.AddOpenApi("v1");
+        services.AddOpenApi("v1", o => o.AddDocumentTransformer((doc, _, _) =>
+        {
+            doc.Info ??= new();
+            doc.Info.Title = OpenApiTitle;
+            return Task.CompletedTask;
+        }));
 
         // Behind cloudflared on a private Docker network: trust X-Forwarded-For/Proto only from the configured networks
         // (ForwardedHeaders:KnownNetworks, set to the compose subnet by deploy/compose.yml). The scheme matters: auth

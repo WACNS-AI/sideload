@@ -1,10 +1,14 @@
-# IPAHub
+# Sideload
 
-IPAHub collects the **metadata** that iOS app repositories publish (AltStore, SideStore, ESign, Scarlet and similar
-source JSON), merges it into one catalog with provenance and version history, and publishes installer-specific static
+**Sideload by WACNS** ([https://sideload.wacns.com](https://sideload.wacns.com), repository `WACNS-AI/sideload`)
+collects the **metadata** that iOS app repositories publish (AltStore, SideStore, ESign, Scarlet and similar source
+JSON), merges it into one catalog with provenance and version history, and publishes installer-specific static
 repository files plus a REST API and a website.
 
-## What IPAHub is not
+The code keeps its internal project names (`IPAHub.slnx`, `src/IPAHub.*`, the MySQL database and user `ipahub`); only
+what people see is called Sideload.
+
+## What Sideload is not
 
 - **It does not host, mirror, cache or proxy IPA files.** Every download link in the catalog and in the exports points
   to the original upstream URL that the source published. The server stores metadata only (0 GB of binaries).
@@ -32,8 +36,8 @@ its own MySQL 8.0. A Cloudflare tunnel carries all web traffic; no port is publi
 ```mermaid
 flowchart LR
   U[Approved upstream sources] -->|HTTPS via SafeFetcher| W
-  subgraph server [Oracle VM, compose project ipahub]
-    subgraph app [app container: IPAHub.Host]
+  subgraph server [Oracle VM, compose project sideload in /opt/sideload]
+    subgraph app [sideload-app container: IPAHub.Host]
       W[Scheduler + job workers<br/>fetch, normalize, publish] --> DB
       A[REST API /api/v1<br/>admin API, website] --> DB
       W --> P[Publication generations<br/>/data/publications]
@@ -55,7 +59,7 @@ Needs the .NET 10 SDK (see `global.json`) and a MySQL 8.0 server.
 
 ```bash
 # 1. A local MySQL 8.0 (Docker shown; any MySQL 8.0 works)
-docker run -d --name ipahub-mysql -p 127.0.0.1:3306:3306 \
+docker run -d --name sideload-mysql -p 127.0.0.1:3306:3306 \
   -e MYSQL_ROOT_PASSWORD=dev-root -e MYSQL_DATABASE=ipahub -e MYSQL_USER=ipahub -e MYSQL_PASSWORD=ipahub-dev \
   mysql:8.0.44 --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
 
@@ -70,8 +74,15 @@ cd ../..
 IPAHUB_TEST_MYSQL='Server=127.0.0.1;Port=3306;User ID=root;Password=dev-root;' bash scripts/check.sh
 ```
 
-CLI modes of the host: `--migrate` applies migrations and exits; `--healthcheck` probes `/health/live` (the Docker
-`HEALTHCHECK`).
+CLI modes of the host (`src/IPAHub.Host/Program.cs`):
+
+- `--migrate` applies migrations and exits (the deploy's backup-gated `migrate` one-off).
+- `--healthcheck` probes `/health/live` (the Docker `HEALTHCHECK`).
+- `--unlock-user <name>` clears the sign-in lockout of one account (every client network and the account-wide
+  counters), writes the audit entry `user.unlock` and exits: 0 unlocked, 1 no such user, 2 name missing. It is the way
+  back in when every administrator is locked out; on the server
+  `docker compose -p sideload ... run --rm --no-deps migrate --unlock-user owner` ([docs/runbooks.md](docs/runbooks.md),
+  "Locked out of the admin UI").
 
 ## Configuration
 
@@ -93,18 +104,21 @@ is silent, the Options class.
 | `Fetcher:MaxRedirects` | 5 | Redirect hops, each re-validated. | `FetcherOptions` |
 | `Fetcher:AllowHttp` | false | Allow plain-HTTP upstreams. | `FetcherOptions` |
 | `Fetcher:AllowPrivateHosts` | `[]` | Test-only: hosts allowed to resolve to non-public addresses. Never set in production. | `FetcherOptions` |
+| `Fetcher:QueueTimeoutSeconds` | 120 | How long a request waits for a free global/per-host slot before giving up locally (never counted against the upstream's health). | `FetcherOptions` |
 | `Ingestion:MaxResponseBytes` | 20971520 (20 MiB) | Compressed response cap. | `IngestionOptions` (`src/IPAHub.Application/Ingestion/IngestionService.cs`) |
 | `Ingestion:MaxDecompressedBytes` | 104857600 (100 MiB) | Decompressed cap. | `IngestionOptions` |
 | `Ingestion:MaxJsonDepth` | 64 | JSON nesting limit. | `IngestionOptions` |
 | `Ingestion:FetchDeadlineSeconds` | 60 | Deadline per fetch. | `IngestionOptions` |
 | `Ingestion:MaxEntriesPerSource` | 20000 | Entries read from one source document. | `IngestionOptions` |
 | `Ingestion:MinRetainedShare` | 0.2 | A parse keeping fewer than this share of the previous entry count is not applied. | `IngestionOptions` |
+| `Ingestion:ShrinkAutoAcceptObservations` | 3 | Such a suspicious shrink is accepted automatically once the same document (by content hash) was seen this many times in a row; 0 disables (an administrator can still accept it). | `IngestionOptions` |
+| `Ingestion:ShrinkAutoAcceptHours` | 24 | The repeated sightings of that document must span at least this many hours before it is accepted. | `IngestionOptions` |
 | `Ingestion:DegradedAfterFailures` | 2 | Consecutive failures before a source is Degraded. | `IngestionOptions` |
 | `Ingestion:OfflineAfterFailures` | 6 | Consecutive failures before a source is Offline. | `IngestionOptions` |
 | `Catalog:AbsentGraceDays` | 7 | Days a listing stays published after its source stopped listing it. | `CatalogOptions` (`src/IPAHub.Infrastructure/Persistence/CatalogReader.cs`) |
 | `Catalog:MaxVersionsPerListing` | 25 | Versions per listing in exports. | `CatalogOptions` |
-| `Publication:RepositoryName` | `IPAHub` | Name in the exported repositories. | `PublicationOptions` (`src/IPAHub.Application/Publication/PublicationService.cs`) |
-| `Publication:RepositoryIdentifier` | `com.ipahub.repo` | Identifier in the exported repositories. | `PublicationOptions` |
+| `Publication:RepositoryName` | `Sideload` | Name in the exported repositories. | `PublicationOptions` (`src/IPAHub.Application/Publication/PublicationService.cs`) |
+| `Publication:RepositoryIdentifier` | `com.wacns.sideload` | Identifier in the exported repositories (installers key a repository by it: do not change it once published). | `PublicationOptions` |
 | `Publication:BaseUrl` | `http://localhost:8080` (production: `PUBLIC_BASE_URL`, required) | Public base URL of the exports. | `PublicationOptions` |
 | `Publication:IconUrl` | null (not in `appsettings.json`) | Repository icon URL. SideStore and Feather use it for apps without an icon; when unset they use `{BaseUrl}/img/app-placeholder.png`. | `PublicationOptions` |
 | `Publication:Description` | built-in sentence | Repository description. | `PublicationOptions` |
@@ -112,6 +126,13 @@ is silent, the Options class.
 | `Publication:KeepGenerations` | 10 | Sealed publication generations kept for rollback. | `PublicationOptions` |
 | `Publication:CoalesceSeconds` | 60 | Wait after the catalog turns dirty before publishing. | `PublicationOptions` |
 | `Publication:MaxDelaySeconds` | 600 | Publish at least this often while dirty. | `PublicationOptions` |
+| `Publication:PreviousGenerationGraceSeconds` | 300 | How long after a switch `/g/{generation}/...` keeps serving the generation that was replaced (unless a takedown came after it was built), so a client that read the previous `manifest.json` can finish; also the `max-age` of `/g/` files. Not positive: 300. | `VersionedGenerationPolicy` (`src/IPAHub.Infrastructure/Storage/VersionedGenerations.cs`), read in `src/IPAHub.Host/Publication/PublicationEndpoints.cs` |
+| `ReadModels:CacheSeconds` | 60 | How long a whole-catalog answer (statistics, category and tag counts, the first `/updates` page) is reused while the catalog revision is unchanged; 0 disables the cache. | `ReadModelOptions` (`src/IPAHub.Infrastructure/ReadModels/ReadModelCache.cs`) |
+| `ReadModels:CacheMaxEntries` | 512 | Entries kept in that cache at most. | `ReadModelOptions` |
+| `ReadModels:ProjectionMaxStaleSeconds` | 3600 | A lagging app-ordering projection is served while it refreshes in the background, as long as its last refresh is at most this old; older, a request waits. 0: always wait. | `ReadModelOptions` |
+| `ReadModels:ProjectionMinRefreshIntervalSeconds` | 60 | Minimum time between background refreshes of the projection. | `ReadModelOptions` |
+| `ReadModels:ProjectionMaxAgeSeconds` | 600 | Refresh the projection at least this often, even without a catalog change. | `ReadModelOptions` |
+| `ReadModels:ProjectionBatchSize` | 5000 | Applications per projection refresh batch. | `ReadModelOptions` |
 | `CustomRepos:CacheSizeLimitBytes` | 67108864 (64 MiB) | Upper bound of the `/custom/*` output cache; a larger output is served but not cached. | `CustomRepoOptions` (`src/IPAHub.Application/Publication/Custom/CustomExportService.cs`) |
 | `CustomRepos:CacheSeconds` | 300 | How long one built custom repository is reused within a generation (also its client `max-age`). | `CustomRepoOptions` |
 | `CustomRepos:MaxConcurrentBuilds` | 2 | Custom repository builds at once on a cache miss. | `CustomRepoOptions` |
@@ -119,6 +140,7 @@ is silent, the Options class.
 | `Worker:Concurrency` | 4 | Jobs run at once. | `WorkerOptions` |
 | `Worker:LeaseSeconds` | 300 | Job lease length. | `WorkerOptions` |
 | `Worker:PollMilliseconds` | 2000 | Queue poll interval. | `WorkerOptions` |
+| `Worker:OutcomeRetryMilliseconds` | 500 | First delay before retrying to record a job's outcome after a database error; doubles per retry. | `WorkerOptions` |
 | `Worker:WorkerId` | `<machine>-<pid>` (not in `appsettings.json`) | Lease owner name. | `WorkerOptions` |
 | `Discovery:AutoApproveHosts` | `[]` | Hosts whose validated candidates become sources without review (still with rights `Unknown`, so nothing is published before a human states the rights). | `DiscoveryOptions` (`src/IPAHub.Infrastructure/Operations/OperationsOptions.cs`) |
 | `Discovery:MaxCandidatesPerRun` | 200 | New candidates recorded per discovery run. | `DiscoveryOptions` |
@@ -140,6 +162,18 @@ is silent, the Options class.
 | `Health:SourceFailureThreshold` | 6 | Consecutive source failures that open an incident. | `HealthOptions` |
 | `Health:PublicationStaleHours` | 2 | Publication age that opens an incident. | `HealthOptions` |
 | `Health:BackupMaxAgeHours` | 36 | Backup age that opens an incident. | `HealthOptions` |
+| `Health:OpenAfterEvaluations` | 2 | Consecutive evaluations that must see a condition before its incident opens. | `HealthOptions` |
+| `Health:ResolveAfterEvaluations` | 3 | Consecutive evaluations that must not see it before the incident resolves. | `HealthOptions` |
+| `Health:DatabaseAlerts:Enabled` | true | Database outage alerts, sent without the database: probed with `SELECT 1`, state in memory, messages straight to the channels. | `DatabaseAlertOptions` (`src/IPAHub.Infrastructure/Operations/OperationsOptions.cs`) |
+| `Health:DatabaseAlerts:ProbeSeconds` | 30 | Seconds between database probes. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:ProbeTimeoutSeconds` | 10 | Deadline of one probe (connect and query). | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:FailuresToAlert` | 3 | Consecutive failed probes before the outage is declared (90 s with the defaults). | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:SuccessesToRecover` | 2 | Consecutive successful probes before the outage is over. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:ReminderMinutes` | 360 | While the outage lasts, at most one reminder per channel this often. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:MinMessageIntervalSeconds` | 300 | At most one message per channel within this window, whatever happens (flapping coalesces); a failed delivery is retried after it. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:UseDatabaseChannels` | true | Also notify the enabled admin-UI channels subscribed to incident events, from a copy cached while the database was up. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:ChannelRefreshMinutes` | 5 | Minutes between refreshes of that cached channel list. | `DatabaseAlertOptions` |
+| `Health:DatabaseAlerts:Channels` | `[]` | Channels from configuration: `{ "Kind": "Telegram" or "Discord", "SecretRef": "Notifications:...", "Target": chat id }`. `SecretRef` names the configuration key holding the bot token or webhook URL (under `Notifications:SecretRefPrefix`), never the secret itself; in the environment e.g. `Health__DatabaseAlerts__Channels__0__Kind`. | `DatabaseAlertOptions` |
 | `Notifications:MaxAttempts` | 8 | Delivery attempts per notification. | `NotificationOptions` |
 | `Notifications:BatchSize` | 50 | Outbox rows per delivery run. | `NotificationOptions` |
 | `Notifications:TimeoutSeconds` | 15 | Timeout per Telegram/Discord request. | `NotificationOptions` |
@@ -154,7 +188,7 @@ is silent, the Options class.
 | `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |
 | `Admin:SystemMetrics:CpuSampleMilliseconds` | 250 | Delay between two CPU samples when no recent sample exists. | `SystemMetricsOptions` |
 | `Reports:Salt` | none (not in `appsettings.json`; random per process) | Secret mixed into the daily salt of pseudonymous reporter hashes. | `ReportOptions` (`src/IPAHub.Infrastructure/ReadModels/PublicSubmissions.cs`) |
-| `ForwardedHeaders:KnownNetworks` | `[]` | CIDRs trusted for `X-Forwarded-For/Proto`. Production: the compose network (`ForwardedHeaders__KnownNetworks__0`, `172.31.250.0/24` by default), so cloudflared's `X-Forwarded-Proto: https` marks requests as HTTPS (Secure cookies, HSTS). | `src/IPAHub.Host/HostSetup.cs` |
+| `ForwardedHeaders:KnownNetworks` | `[]` | CIDRs trusted for `X-Forwarded-For/Proto`. Production: the compose network (`ForwardedHeaders__KnownNetworks__0: ${SIDELOAD_SUBNET:-172.31.250.0/24}` in `deploy/compose.yml`), so cloudflared's `X-Forwarded-Proto: https` marks requests as HTTPS (Secure cookies, HSTS). | `src/IPAHub.Host/HostSetup.cs` |
 | `Serilog:MinimumLevel:*` | Information; ASP.NET Core and HttpClient at Warning | Log levels (compact JSON to stdout). | `src/IPAHub.Host/appsettings.json` |
 | `AllowedHosts` | `*` | ASP.NET Core host filtering. | `src/IPAHub.Host/appsettings.json` |
 | `ASPNETCORE_HTTP_PORTS` (env) | 8080 in the image | Kestrel port; `--healthcheck` probes the first one. | `Dockerfile`, `HostSetup.cs` |
@@ -166,14 +200,15 @@ classes and this table in step.
 
 ## Deployment, operations and policies
 
-- [docs/deploy.md](docs/deploy.md): one-time setup (Cloudflare tunnel, GitHub secrets and variables), first deploy,
+- [docs/deploy.md](docs/deploy.md): Sideload on the shared server (`/opt/sideload`, compose project `sideload`), one-time setup (Cloudflare tunnel, GitHub secrets and variables), first deploy,
   verification, rollback.
 - [docs/runbooks.md](docs/runbooks.md): upstream outage, bad export, bad deploy, database restore, disk pressure,
-  VM loss, compromised source, credential leak, emergency takedown.
+  VM loss, compromised source, locked out of the admin UI, credential leak, emergency takedown.
 - [docs/operations.md](docs/operations.md): memory and disk budget, backups, monitoring, capacity (not benchmarked).
 - [docs/security.md](docs/security.md): threat model and where each control lives.
 - [docs/privacy-and-rights.md](docs/privacy-and-rights.md): privacy notice, rights policy, takedowns.
 - [docs/api-contract.md](docs/api-contract.md): routes and DTOs.
 
 CI: `.github/workflows/ci.yml` (build, tests with MySQL, vulnerable packages, arm64 image build) and
-`.github/workflows/deploy.yml` (test, build and push `ghcr.io/wacns-ai/ipahub:sha-<12>`, deploy to the server).
+`.github/workflows/deploy.yml` (test, build and push `ghcr.io/wacns-ai/sideload:sha-<12>`, deploy to `/opt/sideload` on
+the server as the compose project `sideload`).

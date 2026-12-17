@@ -204,7 +204,9 @@ public sealed class HostWiringTests(MySqlFixture db) : IClassFixture<MySqlFixtur
     public void Compose_trusts_forwarded_headers_from_its_own_subnet()
     {
         var compose = File.ReadAllText(RepoPaths.File("deploy", "compose.yml"));
-        Assert.Contains("ForwardedHeaders__KnownNetworks__0: ${IPAHUB_SUBNET:-172.31.250.0/24}", compose, StringComparison.Ordinal);
-        Assert.Contains("- subnet: ${IPAHUB_SUBNET:-172.31.250.0/24}", compose, StringComparison.Ordinal);
+        // The app trusts exactly the subnet the compose network is created with: one variable, one default.
+        Assert.Contains("ForwardedHeaders__KnownNetworks__0: ${SIDELOAD_SUBNET:-172.31.250.0/24}", compose, StringComparison.Ordinal);
+        Assert.Contains("- subnet: ${SIDELOAD_SUBNET:-172.31.250.0/24}", compose, StringComparison.Ordinal);
+        Assert.DoesNotContain("IPAHUB_SUBNET", compose, StringComparison.Ordinal);
     }
 }

@@ -37,12 +37,14 @@ public sealed class AppSettingsTests
         [DownloadCheckOptions.Section] = typeof(DownloadCheckOptions),
         [RetentionOptions.Section] = typeof(RetentionOptions),
         [HealthOptions.Section] = typeof(HealthOptions),
+        [DatabaseAlertOptions.Section] = typeof(DatabaseAlertOptions),
         [NotificationOptions.Section] = typeof(NotificationOptions),
         [MetricsOptions.Section] = typeof(MetricsOptions),
         [SecurityOptions.Section] = typeof(SecurityOptions),
         [AdminBootstrapOptions.Section] = typeof(AdminBootstrapOptions),
         ["Admin:SystemMetrics"] = typeof(SystemMetricsOptions),
         [ReportOptions.Section] = typeof(ReportOptions),
+        [ReadModelOptions.Section] = typeof(ReadModelOptions),
     };
 
     /// <summary>Options properties deliberately absent from the file: secrets, values computed at run time, and optional
@@ -55,7 +57,7 @@ public sealed class AppSettingsTests
     /// <summary>Keys read directly through IConfiguration rather than an Options class.</summary>
     private static readonly HashSet<string> DirectKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Database:MigrateOnStart", "ForwardedHeaders:KnownNetworks", "AllowedHosts",
+        "Database:MigrateOnStart", "ForwardedHeaders:KnownNetworks", "AllowedHosts", VersionedGenerationPolicy.GraceSecondsSetting,
     };
 
     private static string AppSettingsPath => RepoPaths.File("src", "IPAHub.Host", "appsettings.json");
@@ -96,6 +98,7 @@ public sealed class AppSettingsTests
         }
 
         Assert.True(config.GetValue<bool>("Database:MigrateOnStart"));
+        Assert.Equal(VersionedGenerationPolicy.DefaultGraceSeconds, config.GetValue<int?>(VersionedGenerationPolicy.GraceSecondsSetting));
         Assert.Empty(config.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? []);
     }
 
@@ -120,6 +123,14 @@ public sealed class AppSettingsTests
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var unknown = LeafKeys().Where(k => !known.Contains(k)).ToList();
         Assert.True(unknown.Count == 0, "Keys nothing reads: " + string.Join(", ", unknown));
+    }
+
+    [Fact]
+    public void Shipped_repository_identity_is_sideload()
+    {
+        var config = Load();
+        Assert.Equal("Sideload", config["Publication:RepositoryName"]);
+        Assert.Equal("com.wacns.sideload", config["Publication:RepositoryIdentifier"]);
     }
 
     [Fact]

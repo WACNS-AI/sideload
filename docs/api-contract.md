@@ -8,21 +8,21 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 
 | Method | Route | Returns | Notes |
 |---|---|---|---|
-| GET | /apps | Page&lt;AppSummary&gt; | `q, category, tag, source, modification, minOS, updatedWithin (days), minScore, verified, sort (updated\|name\|score\|created), order (asc\|desc)` |
+| GET | /apps | Page&lt;AppSummary&gt; | `q, category, tag, source, modification, minOS, updatedWithin (days), minScore, verified, sort (updated\|name\|score\|created), order (asc\|desc)`; a non-empty `q` runs a full-text search and counts against the search budget, not the read budget (see Rate limits) |
 | GET | /apps/{id} | AppDetail | 404 if not published |
 | GET | /apps/{id}/variants | VariantDto[] | |
 | GET | /apps/{id}/versions | Page&lt;VersionDto&gt; | `variant` filter |
 | GET | /apps/{id}/sources | AppSourceDto[] | provenance |
-| GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); policy `search` |
+| GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); every request counts against the search budget |
 | GET | /categories | CategoryDto[] | |
 | GET | /tags | TagDto[] | top 200 |
 | GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q` |
 | GET | /sources/{id} | SourceDetail | |
 | GET | /sources/{id}/health | SourceHealthDto | last 50 fetches, 7-day availability |
-| GET | /sources/{id}/apps | Page&lt;AppSummary&gt; | |
+| GET | /sources/{id}/apps | Page&lt;AppSummary&gt; | the `/apps` filters except `source`; a non-empty `q` counts against the search budget |
 | GET | /updates | Page&lt;UpdateDto&gt; | newest first; `category, days` |
 | GET | /statistics | StatisticsDto | |
-| GET | /status | StatusDto | also served as `/status.json` |
+| GET | /status | StatusDto + `commit` | also served as `/status.json`; `Cache-Control: public, max-age=60`. `commit` is the running build's commit (`APP_COMMIT`, null when unset). 503 problem details with `status: "down"`, `database: "down"`, `generatedAt` and `commit` when the database is unreachable (no stale figures) |
 | GET | /publications | PublicationDto[] | last 20 |
 | GET | /repositories | RepositoryLinkDto[] | every file of the current publication with its URL |
 | POST | /sources/submit | SubmitSourceResponse | policy `submit`; creates a DiscoveryCandidate (never a source) |
@@ -30,6 +30,39 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sources, verified`; policy `custom-repo` |
 
 Only published listings are visible (same eligibility as exports: `PublicationPolicy`).
+
+### AppSummary and AppDetail times
+
+`updatedAt` is the newest release time among the application's **published** listings: per version the upstream
+release date, or the time the version was first seen when the source gives none (`Versions.UpdateKey`). It is the key
+of `sort=updated` and of the `updatedWithin` filter, so the three always agree, and it never moves because of a listing
+that is not published (an unapproved source, an excluded or taken-down listing). It is not the time the catalog row was
+last written. In AppSummary, `latestVersion` and `latestReleaseDate` belong to the published version that gives
+`updatedAt` (`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
+application first entered the catalog.
+
+### Rate limits
+
+Fixed one-minute windows unless noted, per client: an API key with the `quota.high` scope gets its own, larger bucket;
+everyone else is counted by client network, the address cloudflared reports (`ForwardedHeaders:KnownNetworks`): an
+IPv4 address on its own, an IPv6 address by its **/64**, so rotating addresses inside one IPv6 assignment does not buy
+fresh buckets (`RateLimits.ClientNetwork`). An exceeded limit is a 429 problem details response with `Retry-After`.
+
+| Budget | Requests per client | `quota.high` key | Used by |
+|---|---|---|---|
+| read (`public-read`) | 300 / min | 3000 / min | every public GET without a full-text search |
+| search (`public-read` with a full-text query) | 60 / min | 600 / min | `/search`, and `/apps` and `/sources/{id}/apps` with a non-empty `q`: one shared budget |
+| `custom-repo` | 30 / min | 300 / min | `/custom/{installer}.json` |
+| `submit` | 5 / hour | 5 / hour | `POST /sources/submit`, `POST /reports` |
+| `login` | 10 / 15 min | 10 / 15 min | `POST /auth/login` |
+
+Sign-in lockout is separate from the `login` rate limit and is counted per account **and client network**, with
+coarser networks than the rate limits: IPv4 /24, IPv6 /64 (`LoginNetwork`, `LockoutPolicy`). After 5 consecutive
+failures from one network, that network is locked out of that account for 15 minutes, doubling per further failure up
+to 24 hours; other networks can still sign in. 20 failures across all networks within 24 hours restrict the account:
+a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code. A locked
+or restricted attempt gets the same `401 invalid_credentials` as a wrong password. A successful sign-in clears the
+account counter and its own network's counter. Out of band: `--unlock-user <name>` (docs/runbooks.md).
 
 ## Auth (`/api/v1/auth`)
 
