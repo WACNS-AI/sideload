@@ -90,6 +90,26 @@ public sealed class DatabaseOutageTrackerTests
     }
 }
 
+public sealed class MySqlDatabaseProbeTests
+{
+    [Fact]
+    public async Task Unreachable_database_is_reported_as_a_short_code_without_secrets()
+    {
+        var db = new IPAHub.Infrastructure.Persistence.Db(Options.Create(new IPAHub.Infrastructure.Persistence.DatabaseOptions
+        {
+            ConnectionString = "Server=127.0.0.1;Port=1;User ID=ipahub;Password=hunter2;Database=ipahub;Connection Timeout=3;Pooling=false",
+        }));
+        var started = DateTime.UtcNow;
+        var error = await new MySqlDatabaseProbe(db).ProbeAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+        Assert.NotNull(error);
+        Assert.InRange(DateTime.UtcNow - started, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        Assert.DoesNotContain("hunter2", error, StringComparison.Ordinal);
+        Assert.DoesNotContain("Server=", error, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("127.0.0.1", error, StringComparison.Ordinal);
+        Assert.True(error.Length <= 64, error);
+    }
+}
+
 public sealed class DatabaseOutageAlerterTests
 {
     private const string Token = "123456789:AAH-abcdefghijklmnopqrstuvwxyz0123456";
