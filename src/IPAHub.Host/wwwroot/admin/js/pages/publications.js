@@ -1,4 +1,8 @@
-/* Admin publications (spec §11, §13): history, files with sizes and hashes, generate, rollback with confirmation. */
+/* Admin publications (spec §11, §13): history, files with sizes and hashes, generate, rollback with confirmation, and
+   resuming automatic publishing after a rollback. A rollback pins the restored generation: the scheduler does not
+   replace it until an operator calls POST /admin/publications/unpin { reason }. The publication list has no pin flag, so
+   the pin is recognised from the history: the Current publication is older than a Superseded one (MarkCurrentAsync
+   supersedes the newer generation when an older one is restored). */
 (function (IH, $) {
   'use strict';
   var h = IH.h;
@@ -14,12 +18,63 @@
       var filesHost = IH.byId('pub-files');
       var filesTitle = IH.byId('h-files');
       var filesSeq = 0;
+      var pinHost = IH.byId('pub-pin');
+      var resumedFor = null;
       IH.byId('btn-generate').hidden = !canPublish;
+
+      /** The current publication when a rollback restored it over a newer generation, otherwise null. */
+      function pinnedPublication(items) {
+        var current = null;
+        items.forEach(function (p) { if (p.state === 'Current') current = p; });
+        if (!current) return null;
+        var newer = items.filter(function (p) { return p.state === 'Superseded' && p.id > current.id; });
+        return newer.length ? { current: current, newest: newer.reduce(function (a, b) { return b.id > a.id ? b : a; }) } : null;
+      }
+
+      function renderPin(items) {
+        var pin = pinnedPublication(items);
+        if (!pin) { resumedFor = null; IH.clear(pinHost); return; }
+        var p = pin.current;
+        if (resumedFor === p.id) {
+          IH.replace(pinHost, h('div', { 'class': 'alert alert-info', role: 'status' },
+            h('p', { 'class': 'mb-0', text: 'Automatic publishing was resumed. Publication #' + p.id + ' stays current until the next scheduled publication replaces it.' })));
+          return;
+        }
+        var box = h('div', { 'class': 'alert alert-warning', role: 'status' },
+          h('p', { 'class': 'fw-semibold mb-1' }, IH.icon('Pin'), ' Publication #' + p.id + ' (generation ' + p.generation + ') is pinned by a rollback.'),
+          h('p', { 'class': 'mb-2', text: 'Automatic publishing is paused, so catalog changes made since then are not published. Newer publication #' + pin.newest.id +
+            ' was replaced. Resume automatic publishing once the problem that made you roll back is fixed.' }));
+        if (canPublish) box.appendChild(IH.button('Resume automatic publishing…', { icon: 'Play', variant: 'btn-outline-primary', onClick: function () { unpin(p); } }));
+        else box.appendChild(h('p', { 'class': 'small mb-0', text: 'An owner or operator can resume automatic publishing.' }));
+        IH.replace(pinHost, box);
+      }
+
+      function unpin(p) {
+        IH.confirmAction({
+          title: 'Resume automatic publishing',
+          what: 'Publication #' + p.id + ' is no longer pinned.',
+          consequence: 'The scheduler publishes the current catalog again as usual; the next publication replaces generation ' + p.generation +
+            ' with the catalog as it is now. Fix whatever made you roll back first.',
+          confirmLabel: 'Resume publishing',
+          danger: false,
+          onConfirm: function (v) { return IH.api('POST', '/admin/publications/unpin', { body: { reason: v.reason } }); }
+        }).then(function (r) {
+          if (!r) return;
+          resumedFor = p.id;
+          IH.flash('Automatic publishing resumed.');
+          list.reload();
+        });
+      }
 
       var list = IH.listView({
         container: IH.byId('pub-list'),
         emptyText: 'No publications yet.',
-        fetch: function () { return IH.api('GET', '/admin/publications'); },
+        fetch: function () {
+          return IH.api('GET', '/admin/publications').then(function (items) {
+            renderPin(Array.isArray(items) ? items : []);
+            return items;
+          });
+        },
         render: function (items) {
           return IH.dataTable({
             caption: 'Publication history',
@@ -77,11 +132,18 @@
       function rollback(p) {
         IH.confirmAction({
           title: 'Roll back to publication #' + p.id,
-          what: 'Publication #' + p.id + ' (generation ' + p.generation + ', catalog revision ' + p.catalogRevision + ') becomes the current publication.',
-          consequence: 'Every repository file switches to that generation. Listings added or changed since then disappear from the exports until the next publication. Emergency takedowns still apply: the server re-checks the rollback against them.',
+          what: 'Publication #' + p.id + ' (generation ' + p.generation + ', catalog revision ' + p.catalogRevision + ') becomes the current publication and is pinned.',
+          consequence: 'Every repository file switches to that generation. While it is pinned, automatic publishing is paused: listings added or changed since then stay out of the exports until someone resumes automatic publishing on this page. Emergency takedowns still apply: the server re-checks the rollback against them.',
           confirmLabel: 'Roll back',
           onConfirm: function (v) { return IH.api('POST', '/admin/publications/' + p.id + '/rollback', { body: { reason: v.reason } }); }
-        }).then(function (r) { if (r) { IH.flash('Rolled back to publication #' + p.id + '.'); list.reload(); } });
+        }).then(function (r) {
+          if (!r) return;
+          resumedFor = null;
+          var text = 'Rolled back to publication #' + p.id + '. It is pinned until automatic publishing is resumed.';
+          if (r && r.republishQueued) text += ' A publication was queued because takedowns were recorded after that generation.';
+          IH.flash(text, 'warning');
+          list.reload();
+        });
       }
 
       $('#btn-generate').on('click', function () {

@@ -41,6 +41,9 @@
                 return h('div', { 'class': 'ih-row-actions' },
                   IH.button('Roles…', { icon: 'Users', ariaLabel: 'Change roles of ' + u.userName, onClick: function () { editRoles(u); } }),
                   IH.button('Reset password…', { icon: 'KeyRound', ariaLabel: 'Reset the password of ' + u.userName, onClick: function () { resetPassword(u); } }),
+                  u.mfaEnabled && !self
+                    ? IH.button('Reset two-factor…', { icon: 'ShieldOff', variant: 'btn-outline-danger', ariaLabel: 'Reset two-factor sign-in of ' + u.userName, onClick: function () { resetMfa(u); } })
+                    : null,
                   u.disabled
                     ? IH.button('Enable…', { icon: 'Power', ariaLabel: 'Enable ' + u.userName, onClick: function () { setDisabled(u, false); } })
                     : IH.button('Disable…', { icon: 'PowerOff', variant: 'btn-outline-danger', disabled: self, ariaLabel: self ? 'You cannot disable yourself' : 'Disable ' + u.userName, onClick: function () { setDisabled(u, true); } }));
@@ -91,6 +94,24 @@
           confirmLabel: 'Reset password',
           onConfirm: function (v) { return patchUser(u, { roles: null, disabled: null, newPassword: v.password, reason: v.reason }); }
         }).then(function (r) { if (r) IH.flash('Password of ' + u.userName + ' reset.'); });
+      }
+
+      /**
+       * POST /admin/users/{id}/mfa/reset with ReasonRequest { reason } (204): turns off another user's two-factor sign-in,
+       * for example after they lost their authenticator. Your own is turned off on the two-factor page with a current code.
+       */
+      function resetMfa(u) {
+        IH.confirmAction({
+          title: 'Reset two-factor sign-in of ' + u.userName,
+          what: u.userName + '\'s authenticator app is removed and their two-factor sign-in is turned off.',
+          consequence: 'Until they set it up again, only their password protects the account. Confirm who is asking through a channel you trust before you do this.',
+          confirmLabel: 'Reset two-factor',
+          onConfirm: function (v) { return IH.api('POST', '/admin/users/' + u.id + '/mfa/reset', { body: { reason: v.reason } }); }
+        }).then(function (r) {
+          if (!r) return;
+          IH.flash('Two-factor sign-in of ' + u.userName + ' was reset. Ask them to set it up again on the two-factor page.', 'warning');
+          users.reload();
+        });
       }
 
       function setDisabled(u, disabled) {

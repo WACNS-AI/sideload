@@ -735,7 +735,7 @@
           h('div', { 'class': 'modal-body' },
             h('div', { 'class': 'alert alert-warning', role: 'alert' }, icon('TriangleAlert'), ' ',
               h('strong', { text: 'This is the only time this key is shown. ' }),
-              'IPAHub stores only a hash of it. Copy it now into a password manager or secret store; if it is lost, revoke it and create a new one.'),
+              'Sideload stores only a hash of it. Copy it now into a password manager or secret store; if it is lost, revoke it and create a new one.'),
             opts.description ? h('p', { text: opts.description }) : null,
             h('label', { 'class': 'form-label', 'for': input.id, text: 'API key' }),
             h('div', { 'class': 'input-group' }, input, copy), status,
@@ -845,7 +845,7 @@
     var submit = h('button', { type: 'submit', 'class': 'btn btn-primary w-100' }, 'Sign in');
     var form = h('form', { 'class': 'ih-login card', novalidate: true },
       h('div', { 'class': 'card-body' },
-        h('h1', { 'class': 'h4 mb-3', text: 'Sign in to IPAHub admin' }),
+        h('h1', { 'class': 'h4 mb-3', text: 'Sign in to Sideload admin' }),
         message ? h('p', { 'class': 'ih-muted', role: 'status', text: message }) : null,
         problem,
         h('div', { 'class': 'mb-3' }, h('label', { 'class': 'form-label', 'for': user.id, text: 'User name' }), user),

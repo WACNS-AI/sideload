@@ -63,7 +63,7 @@
           size: 'lg',
           intro: [
             h('p', null, 'Approving creates a source for ', IH.urlText(c.url), '.'),
-            h('p', { text: 'Choose the rights state explicitly. IPAHub never assumes that availability grants permission: only Permitted sources are published.' })
+            h('p', { text: 'Choose the rights state explicitly. Sideload never assumes that availability grants permission: only Permitted sources are published.' })
           ],
           fields: [
             { name: 'name', label: 'Source name', value: c.detectedName || '', maxLength: 200 },
