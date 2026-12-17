@@ -2,6 +2,7 @@ using System.Net;
 using IPAHub.Host.Health;
 using IPAHub.Host.Modules;
 using IPAHub.Host.Publication;
+using IPAHub.Host.Shared;
 using IPAHub.Host.Workers;
 using Microsoft.AspNetCore.HttpOverrides;
 using Serilog;
@@ -16,6 +17,9 @@ public static class HostSetup
         services.AddOptions<WorkerOptions>().Bind(config.GetSection(WorkerOptions.Section));
         services.AddProblemDetails();
         services.AddHttpContextAccessor();
+        services.AddAuthorization(Policies.Configure);
+        services.AddIpaHubRateLimiting();
+        services.AddOpenApi("v1");
 
         // Behind cloudflared on a private Docker network: trust X-Forwarded-* only from the configured network.
         services.Configure<ForwardedHeadersOptions>(o =>
@@ -43,6 +47,7 @@ public static class HostSetup
     public static WebApplication UseIpaHubPipeline(this WebApplication app)
     {
         app.UseForwardedHeaders();
+        app.UseCorrelationId();
         app.UseSerilogRequestLogging(o =>
         {
             // Never log query strings (may contain tokens).
@@ -50,8 +55,10 @@ public static class HostSetup
         });
         app.UseExceptionHandler();
         app.UseStatusCodePages();
-        HostModules.UseAll(app);
+        HostModules.UseAll(app); // Security module adds authentication/authorization middleware here.
+        app.UseRateLimiter();
         app.MapHealthEndpoints();
+        app.MapOpenApi("/api/openapi/{documentName}.json");
         app.MapPublicationFiles();
         HostModules.MapAll(app);
         return app;
