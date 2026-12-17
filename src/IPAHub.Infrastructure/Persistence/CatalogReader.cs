@@ -3,6 +3,7 @@ using IPAHub.Application.Ports;
 using IPAHub.Application.Publication;
 using IPAHub.Domain;
 using Microsoft.Extensions.Options;
+using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
@@ -16,9 +17,45 @@ public sealed class CatalogOptions
 }
 
 /// <summary>
+/// Application merges (spec §8: reversible manual merge). A merge only records <c>Applications.MergedIntoId</c>; nothing
+/// moves. A merged application is never listed itself, but its variants are listed under the application at the end
+/// of its merge chain. The admin module refuses chained merges, so real chains have one hop; longer chains (up to
+/// <see cref="MaxDepth"/> hops) are still followed, and a cycle or a longer chain resolves to nothing (hidden).
+/// <see cref="ReadModels.PublishedFilter"/> applies the same rule in SQL.
+/// </summary>
+public static class ApplicationMerges
+{
+    /// <summary>Most merge hops followed from an application to the one it is listed under.</summary>
+    public const int MaxDepth = 3;
+
+    /// <summary>The application <paramref name="applicationId"/>'s listings are published under: itself when it is
+    /// not merged, otherwise the end of its merge chain; null when the chain is cyclic or longer than
+    /// <see cref="MaxDepth"/>.</summary>
+    public static long? Resolve(long applicationId, IReadOnlyDictionary<long, long> mergedInto)
+    {
+        var current = applicationId;
+        for (var hops = 0; hops <= MaxDepth; hops++)
+        {
+            if (!mergedInto.TryGetValue(current, out var next)) return current;
+            current = next;
+        }
+
+        return null;
+    }
+
+    /// <summary>Every merged application and the one it is merged into (Id → MergedIntoId). Small: merges are
+    /// manual decisions.</summary>
+    public static async Task<IReadOnlyDictionary<long, long>> LoadAsync(MySqlConnection c, MySqlTransaction? tx, CancellationToken ct) =>
+        (await c.QueryAsync<(long Id, long MergedIntoId)>(new CommandDefinition(
+            "SELECT Id, MergedIntoId FROM Applications WHERE MergedIntoId IS NOT NULL", transaction: tx, cancellationToken: ct)))
+        .ToDictionary(r => r.Id, r => r.MergedIntoId);
+}
+
+/// <summary>
 /// Loads every publishable listing in one REPEATABLE READ transaction so all exports of a publication come from one
 /// consistent catalog revision (spec §11). Eligibility is enforced in SQL and re-checked with
-/// <see cref="PublicationPolicy"/> in code.
+/// <see cref="PublicationPolicy"/> in code. Variants of a merged application are listed under its merge target
+/// (<see cref="ApplicationMerges"/>) with the target's display metadata and their own bundle id.
 /// </summary>
 public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICatalogReader, ICatalogState
 {
@@ -33,6 +70,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
         public string Category { get; set; } = "";
         public DateTime AppUpdatedAt { get; set; }
         public string? Developer { get; set; }
+        public long? MergedIntoId { get; set; }
         public long VariantId { get; set; }
         public string VariantKey { get; set; } = "";
         public string VariantLabel { get; set; } = "";
@@ -69,7 +107,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
 
         var rows = await c.QueryAsync<Row>(new CommandDefinition("""
             SELECT a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle, a.Subtitle, a.Description, a.IconUrl, a.Category,
-                   a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer,
+                   a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId,
                    v.Id AS VariantId, v.VariantKey, v.Label AS VariantLabel, v.ModificationType AS Modification, v.ProvenanceState AS Provenance,
                    ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.MinOS, ver.Changelog, ver.FirstSeenAt,
                    l.Url, l.SizeBytes, COALESCE(l.Sha256Observed, l.Sha256Claimed) AS Sha256, l.State AS LinkState, l.RightsState AS LinkRights,
@@ -82,8 +120,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
             JOIN VersionSources vs ON vs.VersionId = ver.Id
             JOIN Sources s ON s.Id = vs.SourceId
             JOIN DownloadLinks l ON l.VersionId = ver.Id AND l.SourceId = vs.SourceId
-            WHERE a.MergedIntoId IS NULL
-              AND s.Status IN ('Active','Degraded','Offline')
+            WHERE s.Status IN ('Active','Degraded','Offline')
               AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
               AND s.RightsState = 'Permitted'
               AND vs.Eligibility = 'Eligible'
@@ -92,15 +129,43 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
               AND l.RightsState IN ('Permitted','Unknown')
             """, new { grace }, tx, commandTimeout: 600, cancellationToken: ct));
 
+        var publishable = rows
+            .Where(r => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), EnumText.Parse<TrustState>(r.SourceTrust),
+                            EnumText.Parse<RightsState>(r.SourceRights))
+                        && PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
+                            EnumText.Parse<LinkState>(r.LinkState)))
+            .ToList();
+
+        // Merged applications: their variants are listed under the merge target, which supplies the display metadata.
+        var merges = publishable.Any(r => r.MergedIntoId is not null)
+            ? await ApplicationMerges.LoadAsync(c, tx, ct)
+            : new Dictionary<long, long>();
+        var listedUnder = new Dictionary<long, long?>();
+        long? ListedUnder(Row r) => r.MergedIntoId is null ? r.AppId
+            : listedUnder.TryGetValue(r.AppId, out var t) ? t : listedUnder[r.AppId] = ApplicationMerges.Resolve(r.AppId, merges);
+
+        var targets = new Dictionary<long, Row>();
+        foreach (var r in publishable.Where(r => r.MergedIntoId is null)) targets.TryAdd(r.AppId, r);
+        var missing = publishable.Select(ListedUnder).OfType<long>().Where(id => !targets.ContainsKey(id)).Distinct().ToArray();
+        foreach (var chunk in missing.Chunk(5000))
+        {
+            foreach (var t in await c.QueryAsync<Row>(new CommandDefinition("""
+                         SELECT a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle, a.Subtitle, a.Description, a.IconUrl, a.Category,
+                                a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId
+                         FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId
+                         WHERE a.Id IN @ids AND a.MergedIntoId IS NULL
+                         """, new { ids = chunk }, tx, cancellationToken: ct)))
+                targets[t.AppId] = t;
+        }
+
         var apps = new List<ExportApp>();
-        foreach (var listing in rows
-                     .Where(r => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), EnumText.Parse<TrustState>(r.SourceTrust),
-                                     EnumText.Parse<RightsState>(r.SourceRights))
-                                 && PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
-                                     EnumText.Parse<LinkState>(r.LinkState)))
-                     .GroupBy(r => (r.AppId, r.VariantId)))
+        foreach (var listing in publishable
+                     .Select(r => (Row: r, Target: ListedUnder(r)))
+                     .Where(x => x.Target is { } t && targets.ContainsKey(t))
+                     .GroupBy(x => (Target: x.Target!.Value, x.Row.VariantId), x => x.Row))
         {
             var first = listing.First();
+            var target = targets[listing.Key.Target];
             // One link per version: prefer known-available, then a publisher-verified source, then the lowest source id.
             var versions = listing
                 .GroupBy(r => r.VersionId)
@@ -119,17 +184,19 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
 
             var trusts = listing.Select(r => EnumText.Parse<TrustState>(r.SourceTrust)).Distinct().ToList();
             var provenance = EnumText.Parse<ProvenanceState>(first.Provenance);
+            var updatedAt = first.AppUpdatedAt > target.AppUpdatedAt ? first.AppUpdatedAt : target.AppUpdatedAt;
             apps.Add(new ExportApp
             {
-                ApplicationId = first.AppId,
+                ApplicationId = target.AppId,
                 VariantId = first.VariantId,
-                Name = first.AppName,
+                Name = target.AppName,
+                // The variant's own bundle id: it is what the listed builds carry, even under a merge target.
                 BundleId = first.Bundle,
-                Developer = first.Developer,
-                Subtitle = first.Subtitle,
-                Description = first.Description,
-                IconUrl = first.IconUrl,
-                Category = EnumText.Parse<AppCategory>(first.Category),
+                Developer = target.Developer,
+                Subtitle = target.Subtitle,
+                Description = target.Description,
+                IconUrl = target.IconUrl,
+                Category = EnumText.Parse<AppCategory>(target.Category),
                 VariantKey = first.VariantKey,
                 VariantLabel = first.VariantLabel,
                 Modification = EnumText.Parse<ModificationType>(first.Modification),
@@ -138,7 +205,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
                 QualityScore = listing.Max(r => r.SourceScore) is { } q ? (double)q : null,
                 SourceIds = listing.Select(r => r.SourceId).Distinct().Order().ToList(),
                 Versions = versions,
-                UpdatedAt = new DateTimeOffset(DateTime.SpecifyKind(first.AppUpdatedAt, DateTimeKind.Utc)),
+                UpdatedAt = new DateTimeOffset(DateTime.SpecifyKind(updatedAt, DateTimeKind.Utc)),
             });
         }
 

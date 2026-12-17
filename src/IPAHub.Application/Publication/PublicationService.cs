@@ -38,6 +38,17 @@ public interface IEditionCatalog
 public sealed record PublicationOutcome(bool Published, long? PublicationId, string? Generation, long Revision, int Entries, string? Error);
 
 /// <summary>
+/// Optional capability of an <see cref="ICatalogExporter"/> that may leave listings out of its file (unique bundle ids,
+/// required dates or icons): writes like <see cref="ICatalogExporter.Write"/> and returns how many listings the file
+/// holds, so the publication manifest records what was actually written. An exporter without it is taken to write
+/// every listing it is given.
+/// </summary>
+public interface ICountingCatalogExporter : ICatalogExporter
+{
+    int WriteCounted(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot);
+}
+
+/// <summary>
 /// Builds a complete generation from one consistent snapshot, validates it, and atomically switches "current" (spec §11).
 /// Any failure keeps the last-known-good generation live.
 /// </summary>
@@ -80,8 +91,9 @@ public sealed class PublicationService(
                     if (!_exporters.TryGetValue(ed.ExporterKey, out var exporter))
                         throw new InvalidOperationException($"No exporter '{ed.ExporterKey}' for {ed.Path}.");
                     var apps = ed.Filter.Apply(snapshot);
-                    var (size, sha) = staging.WriteFile(ed.Path, s => exporter.Write(s, apps, Identity, snapshot));
-                    files.Add(new PublicationFileRecord(ed.Path, ed.ExporterKey, ed.Filter.Key, size, sha, apps.Count));
+                    var written = 0;
+                    var (size, sha) = staging.WriteFile(ed.Path, s => written = WriteEdition(exporter, s, apps, snapshot));
+                    files.Add(new PublicationFileRecord(ed.Path, ed.ExporterKey, ed.Filter.Key, size, sha, written));
                 }
 
                 WriteSourcesFile(staging, snapshot, files);
@@ -108,6 +120,14 @@ public sealed class PublicationService(
                 ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message, clock.GetUtcNow(), CancellationToken.None);
             return new PublicationOutcome(false, pubId, generation, revision, 0, ex.Message);
         }
+    }
+
+    /// <summary>Writes one edition and returns the number of listings in the file (exporters may drop some).</summary>
+    private int WriteEdition(ICatalogExporter exporter, Stream output, IReadOnlyList<ExportApp> apps, CatalogSnapshot snapshot)
+    {
+        if (exporter is ICountingCatalogExporter counting) return counting.WriteCounted(output, apps, Identity, snapshot);
+        exporter.Write(output, apps, Identity, snapshot);
+        return apps.Count;
     }
 
     /// <summary>Points "current" back at an earlier, still-present generation (spec §11 rollback).</summary>

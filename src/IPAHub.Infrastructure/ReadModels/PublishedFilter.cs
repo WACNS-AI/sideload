@@ -11,7 +11,8 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// <para>A listing (a version as offered by one source through one link) is published when the source is approved
 /// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted; the provenance row is Eligible and not absent
 /// longer than the grace period; and the link is not Blocked/Expired with Permitted/Unknown rights. An application is
-/// published when it is not merged away and has at least one published listing.</para>
+/// published when it is not merged away and has at least one published listing, its own or one of an application
+/// merged into it (<see cref="ApplicationMerges"/>: merged applications are listed under their target).</para>
 /// </summary>
 public static class PublishedFilter
 {
@@ -64,11 +65,42 @@ public static class PublishedFilter
         $"WHERE {p}vs.VersionId = {version}.Id AND {Listing(p)})";
 
     /// <summary>Application alias <paramref name="app"/> is published. <paramref name="extra"/> adds conditions on the
-    /// same published listing (aliases <c>{p}var</c>, <c>{p}ver</c>, <c>{p}vs</c>, <c>{p}s</c>, <c>{p}l</c>).</summary>
-    public static string AppPublished(string app, string p = "pa_", string? extra = null) =>
-        $"{app}.MergedIntoId IS NULL AND EXISTS (SELECT 1 FROM Variants {p}var JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id " +
-        $"{ListingJoins(p + "ver", p)} WHERE {p}var.ApplicationId = {app}.Id AND {Listing(p)}" +
-        (string.IsNullOrEmpty(extra) ? ")" : $" AND {extra})");
+    /// same published listing (aliases <c>{p}var</c>, <c>{p}ver</c>, <c>{p}vs</c>, <c>{p}s</c>, <c>{p}l</c>). The
+    /// listing may belong to a variant of an application merged into <paramref name="app"/> (up to
+    /// <see cref="ApplicationMerges.MaxDepth"/> hops, the same rule as the exports); each merge depth is its own
+    /// EXISTS so the common case (the application's own variants) stays an index lookup on Variants.ApplicationId.</summary>
+    public static string AppPublished(string app, string p = "pa_", string? extra = null)
+    {
+        var condition = Listing(p) + (string.IsNullOrEmpty(extra) ? "" : $" AND {extra}");
+        var listing = $"JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id {ListingJoins(p + "ver", p)}";
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"{app}.MergedIntoId IS NULL AND (EXISTS (SELECT 1 FROM Variants {p}var {listing} WHERE {p}var.ApplicationId = {app}.Id AND {condition})");
+        for (var depth = 1; depth <= ApplicationMerges.MaxDepth; depth++)
+        {
+            // {p}m1 is merged into {app}; {p}m2 into {p}m1; ... the variant belongs to the deepest one.
+            sb.Append($" OR EXISTS (SELECT 1 FROM Applications {p}m1");
+            for (var i = 2; i <= depth; i++) sb.Append($" JOIN Applications {p}m{i} ON {p}m{i}.MergedIntoId = {p}m{i - 1}.Id");
+            sb.Append($" JOIN Variants {p}var ON {p}var.ApplicationId = {p}m{depth}.Id {listing} WHERE {p}m1.MergedIntoId = {app}.Id AND {condition})");
+        }
+
+        return sb.Append(')').ToString();
+    }
+
+    /// <summary>Variant alias <paramref name="variant"/> is listed under application alias <paramref name="app"/>: it
+    /// is the application's own variant or a variant of an application merged into it (same rule as
+    /// <see cref="AppPublished"/>). For queries that list an application's variants or versions.</summary>
+    public static string VariantListedUnder(string variant, string app, string p = "vu_")
+    {
+        var sb = new System.Text.StringBuilder($"({variant}.ApplicationId = {app}");
+        for (var depth = 1; depth <= ApplicationMerges.MaxDepth; depth++)
+        {
+            sb.Append($" OR {variant}.ApplicationId IN (SELECT {p}m{depth}.Id FROM Applications {p}m1");
+            for (var i = 2; i <= depth; i++) sb.Append($" JOIN Applications {p}m{i} ON {p}m{i}.MergedIntoId = {p}m{i - 1}.Id");
+            sb.Append($" WHERE {p}m1.MergedIntoId = {app})");
+        }
+
+        return sb.Append(')').ToString();
+    }
 
     private static string InList<T>(IEnumerable<T> values) where T : struct, Enum
     {

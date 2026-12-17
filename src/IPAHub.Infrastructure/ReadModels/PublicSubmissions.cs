@@ -95,9 +95,12 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
                     throw new QueryValidationException("url", "'url' points to a non-public address.");
                 break;
             case UriHostNameType.IPv6:
-                // Repositories are published under host names; an IPv6 literal is never needed and is the classic way
-                // to smuggle loopback/link-local/mapped addresses past naive checks.
-                throw new QueryValidationException("url", "'url' must use a host name, not an IPv6 address.");
+                // Uri.Host is the bracketed, normalized literal (a zone id was already refused by the canonicalizer).
+                // NetworkGuard judges mapped (::ffff:a.b.c.d) and NAT64 addresses by their embedded IPv4, so loopback,
+                // link-local, unique-local and mapped private addresses are all refused here.
+                if (!IPAddress.TryParse(uri.Host.Trim('[', ']'), out var ip6) || ip6.ScopeId != 0 || !NetworkGuard.IsPublic(ip6))
+                    throw new QueryValidationException("url", "'url' points to a non-public address.");
+                break;
             case UriHostNameType.Dns:
                 if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
                     throw new QueryValidationException("url", "'url' points to a non-public address.");
