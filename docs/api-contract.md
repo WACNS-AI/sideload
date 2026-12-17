@@ -33,13 +33,17 @@ Only published listings are visible (same eligibility as exports: `PublicationPo
 
 ## Auth (`/api/v1/auth`)
 
-| Method | Route | Notes |
-|---|---|---|
-| GET | /auth/csrf | `{ token }`; also sets the antiforgery cookie |
-| POST | /auth/login | LoginRequest → LoginResponse; policy `login`; lockout after repeated failures |
-| POST | /auth/logout | |
-| GET | /auth/me | MeDto, 401 when signed out |
-| POST | /auth/mfa/setup, /auth/mfa/enable, /auth/mfa/disable | TOTP |
+All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). Responses carry `Cache-Control: no-store`.
+
+| Method | Route | Body → returns | Notes |
+|---|---|---|---|
+| GET | /auth/csrf | → CsrfTokenDto `{ token }` | also sets the antiforgery cookie; 400 over plain HTTP when that cookie is configured HTTPS-only |
+| POST | /auth/login | LoginRequest `{ userName, password, totpCode? }` → LoginResponse `{ success, mfaRequired, error }` | **200** with `success: true` and the session cookie; **401** with `success: false` and `error` from LoginErrors on any refused sign-in; 400 problem details for a malformed body; 429 when rate-limited (policy `login`); lockout after repeated failures |
+| POST | /auth/logout | → 204 | |
+| GET | /auth/me | → MeDto `{ id, userName, roles, mfaEnabled, csrfToken }` | 401 when signed out; `csrfToken` is empty for API keys |
+| POST | /auth/mfa/setup | → MfaSetupDto `{ secret, otpAuthUri }` | signed-in users only; 409 when MFA is already on |
+| POST | /auth/mfa/enable | MfaEnableRequest `{ code }` → 204 | 400 wrong code, 409 no setup in progress |
+| POST | /auth/mfa/disable | MfaDisableRequest `{ password, code }` → 204 | 400 when the password or code is wrong, 409 when MFA is off |
 
 ## Admin (`/api/v1/admin`, cookie or API key with admin scope; mutations need `X-CSRF-Token` for cookie auth and a `reason`)
 
@@ -47,37 +51,98 @@ Only published listings are visible (same eligibility as exports: `PublicationPo
 |---|---|---|---|
 | GET | /admin/overview | admin.read | AdminOverviewDto |
 | GET | /admin/sources | admin.read | Page&lt;AdminSourceDto&gt; `q, status, trust, rights` |
-| POST | /admin/sources | admin.operate | CreateSourceRequest → AdminSourceDto |
-| GET | /admin/sources/{id} | admin.read | AdminSourceDto |
-| PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto |
-| POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (`enable, disable, quarantine, retire, refresh`) |
-| POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 |
+| POST | /admin/sources | admin.operate | CreateSourceRequest → 201 AdminSourceDto (always PendingApproval, rights Unknown; optional `settingsJson`) |
+| GET | /admin/sources/{id} | admin.read | AdminSourceDto (includes `settingsJson`) |
+| PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears) |
+| POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (action: SourceBulkActions) |
+| POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
 | GET | /admin/sources/{id}/history | admin.read | FetchSampleDto[] |
 | GET | /admin/candidates | admin.read | Page&lt;CandidateDto&gt; `state` |
 | POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto |
 | POST | /admin/candidates/{id}/reject | admin.operate | RejectCandidateRequest |
-| POST | /admin/catalog/moderate | admin.moderate | ModerationRequest |
-| POST | /admin/catalog/merge | admin.moderate | MergeApplicationsRequest |
-| POST | /admin/catalog/split | admin.moderate | SplitApplicationRequest |
-| PATCH | /admin/catalog/apps/{id} | admin.moderate | CorrectApplicationRequest |
-| PATCH | /admin/catalog/variants/{id} | admin.moderate | UpdateVariantRequest |
-| GET | /admin/reports | admin.read | Page&lt;ReportDto&gt; |
-| POST | /admin/reports/{id}/resolve | admin.moderate | ResolveReportRequest |
+| GET | /admin/catalog/apps/{id} | admin.read | AdminCatalogAppDto: any application, published or not, with every variant, eligibility counts and sources |
+| POST | /admin/catalog/moderate | admin.moderate | ModerationRequest → ModerationResultView (targetType: ModerationTargetTypes, action: ModerationActions) |
+| POST | /admin/catalog/merge | admin.moderate | MergeApplicationsRequest → AdminApplicationView (the merged application) |
+| POST | /admin/catalog/unmerge | admin.moderate | UnmergeApplicationRequest `{ applicationId, reason }` → AdminApplicationView; `applicationId` is the application that was merged away; 409 if it is not merged |
+| POST | /admin/catalog/split | admin.moderate | SplitApplicationRequest → AdminApplicationView (the new application) |
+| PATCH | /admin/catalog/apps/{id} | admin.moderate | CorrectApplicationRequest → AdminApplicationView |
+| PATCH | /admin/catalog/variants/{id} | admin.moderate | UpdateVariantRequest → AdminVariantView |
+| GET | /admin/reports | admin.read | Page&lt;ReportDto&gt; `state` (ReportStates), `kind` (ReportKinds) |
+| POST | /admin/reports/{id}/resolve | admin.moderate | ResolveReportRequest (state: ReportStates.Closed) → ReportDto; 409 if not Open |
 | GET | /admin/downloads | admin.read | Page&lt;DownloadHealthDto&gt; `state` |
 | GET | /admin/publications | admin.read | PublicationDto[] |
 | GET | /admin/publications/{id}/files | admin.read | PublicationFileDto[] |
-| POST | /admin/publications/generate | admin.publish | ReasonRequest → 202 |
-| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest |
+| POST | /admin/publications/generate | admin.publish | ReasonRequest → 202 QueuedView |
+| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest → RollbackView |
 | GET | /admin/jobs | admin.read | Page&lt;JobDto&gt; `state, type` |
 | POST | /admin/jobs/{id}/retry, /admin/jobs/{id}/cancel | admin.operate | ReasonRequest |
-| GET | /admin/audit | admin.read | Page&lt;AuditDto&gt; |
-| GET | /admin/incidents | admin.read | IncidentDto[] |
+| GET | /admin/audit | admin.read | Page&lt;AuditDto&gt; `actor` (exact), `action` (prefix: `catalog.` lists every catalog action), `targetType` (exact), `targetId` (exact), `from`, `to` (UTC ISO 8601) |
+| GET | /admin/incidents | admin.read | IncidentDto[] `state` (IncidentStates), `limit` (1–500, default 200); open first |
 | POST | /admin/incidents/{id}/resolve | admin.operate | ReasonRequest |
 | GET | /admin/settings | admin.read | SettingDto[] |
-| PATCH | /admin/settings | admin.owner | UpdateSettingRequest (409 on version conflict) |
+| PATCH | /admin/settings | admin.owner | UpdateSettingRequest → SettingDto. `expectedVersion` must equal the stored version (409 otherwise); `expectedVersion: 0` **creates** a key that does not exist yet (409 if it does). No keys are seeded |
 | GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto, CreateUserRequest, UpdateUserRequest |
-| GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest → CreatedApiKeyDto |
+| GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once) |
 | GET | /admin/notifications | admin.read | NotificationChannelDto[] |
 | GET | /admin/backups | admin.read | BackupDto[] |
 
 Status codes: 400 invalid input/filter, 401, 403, 404, 409 conflict, 429, 503.
+
+Filters on admin lists are case-insensitive; an unknown filter value is a 400, never an empty list.
+
+## Enum-like values
+
+Every value below is a constant in `AdminContracts.cs`, mirrored in `wwwroot/admin/js/contract.js`. A unit test
+(`AdminContractParityTests`) fails when the two, or the server-side source of a value, drift apart. Domain enums
+(source status, trust, rights, format, modification, provenance, category, link, job, candidate and publication
+states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
+
+| Constant class | Used in | Values |
+|---|---|---|
+| ModerationTargetTypes | ModerationRequest.TargetType | `observation` (a download link id: that version-source pair), `version`, `variant`, `application`, `source` (every listing of the source) |
+| ModerationActions | ModerationRequest.Action | `exclude`, `include` (lifts exclude), `takedown` (queues a publication at once), `restore` (lifts takedown) |
+| SourceBulkActions | BulkSourceRequest.Action | `enable`, `disable`, `quarantine`, `retire`, `refresh` |
+| ReportStates | ReportDto.State, `state` filter | `Open`, `Resolved`, `Dismissed`, `Duplicate`; ResolveReportRequest.State is one of the last three (ReportStates.Closed) |
+| ReportKinds | ReportDto.Kind, `kind` filter | `abuse`, `correction`, `takedown`, `broken_link`, `other` |
+| ReportTargetTypes | ReportDto.TargetType | `application`, `variant`, `version`, `source`, `download`; the moderation target is the same name, except `download` → `observation` |
+| IncidentStates | IncidentDto.State, `state` filter | `Open`, `Resolved` |
+| IncidentSeverities | IncidentDto.Severity | `Warning`, `Major`, `Critical` |
+| BackupStates | BackupDto.State (deploy/backup.sh) | `Succeeded`, `Failed` |
+| RestoreStatuses | BackupDto.RestoreStatus (deploy/restore-drill.sh) | `Passed`, `Failed`; null = never restore-tested |
+| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read` (Auditor role), `admin.operate` (Operator), `admin.moderate` (Moderator), `admin.publish` (Operator); a key never carries Owner |
+| NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
+| LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
+| ListingEligibilities | AdminCatalogVariantDto.Eligibility / AdminCatalogSourceDto.Eligibility keys | `PendingReview`, `Eligible`, `Excluded`, `Absent`, `TakenDown` (every key present, zero included) |
+| SourceSettingsKeys | keys of `settingsJson` | `bundleId`, `name`, `developer`, `iconUrl`, `category`, `modification`, `includePrereleases`, `assetPattern` |
+| SettingValues | SettingDto.Value | `(hidden)` for secret-looking keys (containing secret, token, password, apikey, api_key, webhook, or ending in `key`) |
+
+Incident kinds are produced by the operations checks and are informational: `source_failing`, `publication_stale`,
+`disk_usage`, `dead_jobs`, `backup_stale`.
+
+### Limits (AdminLimits)
+
+Reason 3–1000 characters on every mutation; names at most 200; poll override 5–1440 minutes; setting values at most
+4000 characters; page size default 50, max 200.
+
+### Source settings (`settingsJson`)
+
+The adapter settings of a source (`Sources.SettingsJson`, docs/formats/source-formats.md), sent and returned as a JSON
+string. The admin API accepts only:
+
+- a JSON object of at most 4096 UTF-8 bytes, each key at most once, keys exactly as in SourceSettingsKeys (case-sensitive);
+- `bundleId`: a reverse-DNS bundle identifier; `iconUrl`: an absolute https URL; `category`: an `AppCategory` name;
+  `modification`: a `ModificationType` name; `name`, `developer`, `assetPattern`: non-empty text of at most 200
+  characters without control characters; `includePrereleases`: `true` or `false`. A null value is rejected (omit the key).
+
+The stored form is normalized (keys in the order above, canonical enum spellings, canonical icon URL) and audited with
+the icon URL redacted. `null` leaves the settings unchanged; `""` or `{}` clears them. The server does not require any
+key; the admin UI requires `bundleId` and `name` when the format is `GitHubReleases`, because that adapter needs them.
+
+### AdminCatalogAppDto (GET /admin/catalog/apps/{id})
+
+`mergedIntoId` is set when this application was merged into another (unmerge it with its own id); `mergedFromIds` lists
+the applications merged into this one. Each variant counts its version-source observations by eligibility and reports
+`publishableObservations` (Eligible observations on sources that pass PublicationPolicy's source rule). `publishable` is
+true when the application is not merged away and at least one observation is publishable; download-link state is not
+considered, so it is an indication, not a statement about the current publication files. Source URLs are redacted.
+
