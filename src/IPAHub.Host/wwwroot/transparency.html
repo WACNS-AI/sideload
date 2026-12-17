@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="How IPAHub approves sources, handles rights, reports, takedowns and appeals, and what data it keeps.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Transparency and rights policy · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <article class="prose">
+        <div class="page-head">
+          <h1>Transparency and rights policy</h1>
+          <p>How sources get in, when listings are shown, how to report a problem, and what IPAHub records about visitors.</p>
+        </div>
+
+        <h2 id="approval">Source approval</h2>
+        <p>New sources come from submissions or automatic discovery. Every candidate starts in quarantine: it is not shown publicly and its listings are not published. A person reviews each candidate, including who publishes it and whether listing it is permitted, before it can be approved. Approved sources can later be disabled, quarantined or retired.</p>
+
+        <h2 id="rights">Rights states</h2>
+        <p>Each source has a rights state, separate from its technical status and from its trust level:</p>
+        <dl>
+          <dt>Unknown</dt><dd>Not yet reviewed. Listings stay unpublished.</dd>
+          <dt>Permitted</dt><dd>Reviewed and allowed to be listed. Only these listings are published.</dd>
+          <dt>Restricted</dt><dd>Listing is limited. Affected listings are not published.</dd>
+          <dt>Revoked</dt><dd>Permission withdrawn. Listings are removed from the catalog and from new repository files.</dd>
+        </dl>
+        <p>Trust is tracked separately (unreviewed, publisher verified, community reviewed, quarantined, blocked). <em>Publisher verified</em> means provenance was confirmed. It is not a statement that an app is free of malware.</p>
+
+        <h2 id="reports">Reports, takedowns and appeals</h2>
+        <ol>
+          <li><strong>Report.</strong> Use <em>Report a problem</em> on any app or source page, or the form below. Choose the kind (correction, broken link, rights or takedown, abuse, other) and describe the issue.</li>
+          <li><strong>Review.</strong> Moderators review reports. Every moderation action is recorded with a reason in an audit log.</li>
+          <li><strong>Takedown.</strong> When a rights holder's request is upheld, affected listings are taken down. A takedown overrides grace periods and rollbacks, and the listings are left out of every later publication.</li>
+          <li><strong>Appeal.</strong> If you disagree with a decision, report the same app or source again with the kind <em>Something else</em>, give the original report number and explain why. A moderator reviews the appeal.</li>
+          <li><strong>Repeat abuse.</strong> Sources that repeatedly list content without permission are quarantined or blocked.</li>
+        </ol>
+
+        <h2 id="privacy">Privacy notice</h2>
+        <ul>
+          <li><strong>No tracking cookies.</strong> The public site sets no advertising or analytics cookies and loads no third-party scripts or fonts. Your theme choice is kept in your browser's local storage and never sent to the server.</li>
+          <li><strong>Request logs.</strong> The server logs each request's method, path, status code, duration and a random correlation ID. Query strings are not logged. Your IP address is used for rate limiting.</li>
+          <li><strong>Reports and submissions.</strong> We store what you type (message, URL, note) and, only if you give it, your contact. Reports also store a one-way hash identifying the reporter, used to limit abuse.</li>
+          <li><strong>Third parties.</strong> App icons and screenshots are loaded from the publishers' servers without sending a referrer. Download links take you to the publishers' servers, which have their own policies.</li>
+          <li><strong>Retention.</strong> The retention period for logs has not been set yet. This page will state it once it is configured.</li>
+        </ul>
+
+        <h2 id="contact">Contact</h2>
+        <p>Reports are tied to the app or source they are about, so a moderator can act on them. Open the app or source page and choose <em>Report a problem</em>, or paste the page's address here. For a takedown covering a whole source, report the source. Include a way to reach you if you need a reply.</p>
+        <form id="contact-form" class="panel" novalidate aria-label="Start a report">
+          <label class="form-label fw-semibold" for="contact-target">Address of the app or source page</label>
+          <div class="input-group">
+            <input class="form-control" id="contact-target" name="target" type="text" inputmode="url" placeholder="https://.../app/123 or /source/45" autocomplete="off" aria-describedby="contact-target-error">
+            <button class="btn btn-primary" type="submit">Start report</button>
+          </div>
+          <div id="contact-target-error" class="invalid-feedback">Paste the address of an app page (/app/...) or a source page (/source/...).</div>
+        </form>
+      </article>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/transparency.js"></script>
+</body>
+</html>

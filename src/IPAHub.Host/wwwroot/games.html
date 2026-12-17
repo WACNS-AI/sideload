@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Games in the IPAHub catalog, with versions, sources and download links from publishers.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Games · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body data-preset-category="games">
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <div class="page-head">
+        <h1>Games</h1>
+        <p>Games listed by approved sources. Category comes from the source's metadata and reviewed rules.</p>
+        <p class="small"><a href="/explore">Search the whole catalog</a></p>
+      </div>
+      <div class="row g-4">
+        <div class="col-12 col-lg-3">
+          <button class="btn btn-outline-secondary filter-toggle mb-2" type="button" data-bs-toggle="collapse" data-bs-target="#filters-panel" aria-expanded="false" aria-controls="filters-panel">
+            <i data-lucide="sliders-horizontal" aria-hidden="true"></i> Filters <span id="filter-count" class="d-none"></span>
+          </button>
+          <div id="filters-panel" class="collapse filters-panel">
+            <form id="filters" class="filters panel" role="search" aria-label="Filter apps" novalidate>
+              <div class="row g-3">
+                <div class="col-12">
+                  <label class="form-label" for="f-q">Search</label>
+                  <input class="form-control" id="f-q" name="q" type="search" placeholder="Name or bundle ID" maxlength="200" autocomplete="off">
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-tag">Tag</label>
+                  <input class="form-control" id="f-tag" name="tag" type="text" list="tag-options" maxlength="100" autocomplete="off">
+                  <datalist id="tag-options"></datalist>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-modification">Build type</label>
+                  <select class="form-select" id="f-modification" name="modification">
+                    <option value="">Any</option>
+                    <option value="Original">Original</option>
+                    <option value="OpenSource">Open source</option>
+                    <option value="Modified">Modified</option>
+                    <option value="Unknown">Not stated</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-minos">Works on iOS (minimum)</label>
+                  <input class="form-control" id="f-minos" name="minOS" type="text" inputmode="decimal" placeholder="e.g. 15.0" maxlength="8" aria-describedby="f-minos-help f-minos-error">
+                  <div id="f-minos-help" class="form-text">Shows apps whose stated minimum iOS is this version or lower.</div>
+                  <div id="f-minos-error" class="invalid-feedback">Use a version number such as 15 or 16.4.</div>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-updated">Updated within</label>
+                  <select class="form-select" id="f-updated" name="updatedWithin">
+                    <option value="">Any time</option>
+                    <option value="1">Last day</option>
+                    <option value="7">Last 7 days</option>
+                    <option value="30">Last 30 days</option>
+                    <option value="90">Last 90 days</option>
+                    <option value="365">Last year</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-score">Source quality</label>
+                  <select class="form-select" id="f-score" name="minScore" aria-describedby="f-score-help">
+                    <option value="">Any</option>
+                    <option value="40">Poor or better (40+)</option>
+                    <option value="60">Moderate or better (60+)</option>
+                    <option value="80">Good or better (80+)</option>
+                    <option value="90">Excellent (90+)</option>
+                  </select>
+                  <div id="f-score-help" class="form-text">Operational score of the listing sources: availability, freshness and metadata. Not a rating of the app.</div>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="f-verified" name="verified" value="true" aria-describedby="f-verified-help">
+                    <label class="form-check-label" for="f-verified">Publisher verified only</label>
+                  </div>
+                  <div id="f-verified-help" class="form-text">Provenance confirmed by review. Not a security check.</div>
+                </div>
+                <div class="col-12 col-md-6 col-lg-12">
+                  <label class="form-label" for="f-sort">Sort by</label>
+                  <select class="form-select" id="f-sort" name="sort">
+                    <option value="updated">Recently updated</option>
+                    <option value="created">Newest in catalog</option>
+                    <option value="name">Name (A to Z)</option>
+                    <option value="score">Source quality</option>
+                  </select>
+                </div>
+                <div class="col-12 d-flex gap-2">
+                  <button class="btn btn-primary flex-grow-1" type="submit">Apply</button>
+                  <button class="btn btn-outline-secondary" type="reset">Reset</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div class="col-12 col-lg-9">
+          <h2 class="visually-hidden">Results</h2>
+          <p id="result-summary" class="result-summary"></p>
+          <div id="results" class="card-grid" aria-busy="true"></div>
+          <div class="load-more-wrap"><button id="load-more" class="btn btn-outline-primary d-none" type="button">Load more</button></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/explore.js"></script>
+</body>
+</html>

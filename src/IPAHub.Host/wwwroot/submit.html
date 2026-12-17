@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Suggest an iOS repository source for IPAHub. Submissions are quarantined and reviewed by a person.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Submit a source · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <div class="page-head">
+        <h1>Submit a source</h1>
+        <p>Suggest a repository for the catalog. Nothing you submit is published automatically.</p>
+      </div>
+      <div class="row g-4">
+        <div class="col-12 col-lg-7">
+          <form id="submit-form" class="panel" novalidate aria-describedby="submit-intro">
+            <p id="submit-intro" class="small text-body-secondary">Fields marked required must be filled in.</p>
+            <div id="submit-error" class="alert alert-danger d-none" role="alert" tabindex="-1"></div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="sub-url">Source URL (required)</label>
+              <input class="form-control" id="sub-url" name="url" type="url" inputmode="url" required maxlength="2048" placeholder="https://example.com/repo.json" autocomplete="url" aria-describedby="sub-url-help sub-url-error">
+              <div id="sub-url-help" class="form-text">The address of the repository JSON (AltStore, ESign or Scarlet format), starting with https://.</div>
+              <div id="sub-url-error" class="invalid-feedback">Enter a full URL that starts with https://.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="sub-note">Note (optional)</label>
+              <textarea class="form-control" id="sub-note" name="note" rows="3" maxlength="1000" aria-describedby="sub-note-help"></textarea>
+              <div id="sub-note-help" class="form-text">Who publishes it, and anything a reviewer should know.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="sub-contact">Contact (optional)</label>
+              <input class="form-control" id="sub-contact" name="contact" type="text" maxlength="200" autocomplete="email" aria-describedby="sub-contact-help">
+              <div id="sub-contact-help" class="form-text">Only if you want to hear back. Reviewers see it; it is never published.</div>
+            </div>
+            <div class="mb-3">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="sub-rights" name="rightsConfirmed" value="true" required aria-describedby="sub-rights-error">
+                <label class="form-check-label" for="sub-rights">I confirm that, as far as I know, this source distributes only apps it has the right to distribute (its own apps, open-source builds, or apps it is authorized to share). (required)</label>
+                <div id="sub-rights-error" class="invalid-feedback">Please confirm this to submit.</div>
+              </div>
+            </div>
+            <button id="submit-button" class="btn btn-primary" type="submit">Submit for review</button>
+          </form>
+          <div id="submit-result" class="panel mt-3 d-none" role="status"></div>
+        </div>
+        <div class="col-12 col-lg-5">
+          <section class="panel" aria-labelledby="review-title">
+            <h2 id="review-title" class="section-title">What happens next</h2>
+            <ol class="mb-0">
+              <li><strong>Quarantine.</strong> Your submission is stored as a candidate. It is not fetched into the catalog and nothing from it is shown publicly.</li>
+              <li><strong>Automatic checks.</strong> The URL may be read once to detect its format and size, through the same protections used for every source.</li>
+              <li><strong>Human review.</strong> A reviewer checks who publishes the source and whether listing it is permitted. Only then can it be approved.</li>
+              <li><strong>Publication.</strong> Approved sources are polled regularly. Their apps appear once their rights state is confirmed.</li>
+            </ol>
+            <p class="small text-body-secondary mt-3 mb-0">Submissions are rate limited. See the <a href="/transparency">transparency and rights policy</a>.</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/submit.js"></script>
+</body>
+</html>
