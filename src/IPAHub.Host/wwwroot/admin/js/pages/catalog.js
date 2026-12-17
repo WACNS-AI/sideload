@@ -207,28 +207,48 @@
       }
 
       // ------------------------------------------------ dialogs
+      /**
+       * Metadata correction (PATCH /admin/catalog/apps/{id}, CorrectApplicationRequest). Only changed fields are sent.
+       * The category baseline is the value the select actually shows: AdminCatalogAppDto.Category is an AppCategory name,
+       * but a value the select does not offer must never turn into a silent "Unknown" (which would also lock it).
+       * The server refuses category together with unlockCategory, so ticking unlock disables the category select.
+       */
       function correct(app) {
+        var knownCategory = C.categories.indexOf(app.category) >= 0;
+        // What the select shows when it opens: the stored name, or the "keep" placeholder ('') for a value it does not offer.
+        var categoryBaseline = knownCategory ? app.category : '';
         IH.formDialog({
           title: 'Correct metadata of ' + app.name,
           size: 'lg',
-          intro: 'Only fields you change are sent. A category change locks the category against upstream updates.',
+          intro: [h('p', { text: 'Only fields you change are sent. A category change locks the category against upstream updates.' }),
+            knownCategory ? null : h('p', { 'class': 'alert alert-warning', role: 'status', text: 'The stored category "' + app.category + '" is not one this page knows. Choose a category only if you want to replace it.' })],
           fields: [
             { name: 'name', label: 'Name', value: app.name, maxLength: C.nameMaxLength, required: true },
             { name: 'description', label: 'Description', type: 'textarea', rows: 6, value: app.description || '', maxLength: 20000 },
             { name: 'iconUrl', label: 'Icon URL', type: 'url', value: app.iconUrl || '', spellcheck: false,
               validate: function (v) { return v && !/^https:\/\/\S+$/i.test(v) ? 'Enter an https:// URL or leave it empty.' : null; } },
-            { name: 'category', label: 'Category', type: 'select', options: C.categories, value: app.category },
-            { name: 'unlockCategory', label: 'Unlock the category so upstream sources can set it again', type: 'checkbox' }
+            { name: 'category', label: 'Category', type: 'select', options: C.categories, value: categoryBaseline,
+              placeholderOption: knownCategory ? undefined : 'Keep the stored category',
+              help: app.categoryLocked ? 'The category is locked: upstream sources cannot change it.' : 'Upstream sources may change the category until it is set here.' },
+            { name: 'unlockCategory', label: 'Unlock the category so upstream sources can set it again', type: 'checkbox',
+              help: app.categoryLocked ? 'The category itself is kept; only the lock is removed.' : 'The category is not locked now.' }
           ],
           submitLabel: 'Save corrections',
+          onShown: function (ctx) {
+            var cat = ctx.field('category');
+            var unlock = ctx.field('unlockCategory');
+            $(unlock.control).on('change', function () {
+              if (unlock.get()) { cat.control.value = categoryBaseline; cat.control.disabled = true; } else { cat.control.disabled = false; }
+            });
+          },
           onSubmit: function (v, ctx) {
             var body = { name: null, description: null, iconUrl: null, category: null, unlockCategory: null, reason: v.reason };
             var changed = false;
             if (v.name !== app.name) { body.name = v.name; changed = true; }
             if (v.description !== (app.description || '')) { body.description = v.description; changed = true; }
             if (v.iconUrl !== (app.iconUrl || '')) { body.iconUrl = v.iconUrl; changed = true; }
-            if (v.category !== app.category) { body.category = v.category; changed = true; }
             if (v.unlockCategory) { body.unlockCategory = true; changed = true; }
+            else if (v.category !== '' && v.category !== categoryBaseline) { body.category = v.category; changed = true; }
             if (!changed) { ctx.showNote(h('div', { 'class': 'alert alert-info', role: 'status', text: 'Nothing has changed.' })); return { keepOpen: true }; }
             return IH.api('PATCH', '/admin/catalog/apps/' + app.id, { body: body });
           }
