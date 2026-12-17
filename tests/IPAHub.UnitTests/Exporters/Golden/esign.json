@@ -1,0 +1,55 @@
+{
+  "name": "IPAHub Test",
+  "identifier": "com.ipahub.test",
+  "sourceURL": "https://hub.example.com/repo.esign.json",
+  "sourceicon": "https://hub.example.com/icon.png",
+  "message": "Test repository",
+  "payURL": "",
+  "unlockURL": "",
+  "apps": [
+    {
+      "name": "Delta",
+      "bundleIdentifier": "com.example.Delta",
+      "version": "1.6.2",
+      "versionDate": "2026-11-20",
+      "versionDescription": "Bug fixes.",
+      "subtitle": "Classic games",
+      "localizedDescription": "A multi-system emulator.",
+      "downloadURL": "https://dl.example.com/delta-1.6.2.ipa?token=abc&sig=1",
+      "iconURL": "https://cdn.example.com/delta.png",
+      "size": "52428800"
+    },
+    {
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
+      "version": "0.9",
+      "downloadURL": "https://dl.example.com/noicon.ipa"
+    },
+    {
+      "name": "Pixel Quest",
+      "bundleIdentifier": "com.example.pixelquest",
+      "version": "2.0",
+      "versionDate": "2026-11-05",
+      "downloadURL": "https://dl.example.com/pixel-2.0.ipa",
+      "size": "1234"
+    },
+    {
+      "name": "YouTube",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "version": "19.45.4",
+      "versionDate": "2026-11-10",
+      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
+      "iconURL": "https://cdn.example.com/yt.png"
+    },
+    {
+      "name": "YouTube (uYou+)",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "version": "19.45.4",
+      "versionDate": "2026-11-25",
+      "versionDescription": "Updated to 19.45.4.",
+      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+      "iconURL": "https://cdn.example.com/uyou.png",
+      "size": "98000000"
+    }
+  ]
+}

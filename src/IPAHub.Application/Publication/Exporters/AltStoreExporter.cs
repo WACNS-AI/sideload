@@ -5,19 +5,35 @@ using IPAHub.Domain;
 namespace IPAHub.Application.Publication.Exporters;
 
 /// <summary>
-/// AltStore source format v2 (versions array). Read by AltStore Classic, SideStore, Feather and LiveContainer.
+/// AltStore source format v2 (versions array; https://faq.altstore.io/developers/make-a-source). It is the base of the
+/// SideStore, Feather, KSign and LiveContainer exports, which differ only in the hooks below (see docs/compatibility.md).
 /// AltStore requires bundle identifiers to be unique within a source, so when several variants share a bundle ID only
 /// the most recently updated one is kept here; the others remain in formats that allow duplicates.
 /// Real-device compatibility is not verified by this code (spec §11).
 /// </summary>
-public class AltStoreExporter : ICatalogExporter
+public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
 {
     public virtual string Key => "altstore";
     public virtual string AdapterVersion => "altstore-export/1";
 
     protected virtual bool UniqueBundleIds => true;
 
-    public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot)
+    /// <summary>The client fails the whole source when a version has no <c>date</c>: undated versions are left out, and
+    /// a listing with no dated version is left out of this format. Dates are never invented.</summary>
+    protected virtual bool RequireVersionDates => false;
+
+    /// <summary>The client fails the whole source when an app has no <c>iconURL</c>: the repository icon is used as a
+    /// placeholder when configured, otherwise the listing is left out of this format.</summary>
+    protected virtual bool RequireIcon => false;
+
+    /// <summary>True: an unknown size is written as 0 (the client requires the field; 0 is not a plausible real size).
+    /// False: the field is omitted when the size is unknown.</summary>
+    protected virtual bool UnknownSizeAsZero => true;
+
+    public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot) =>
+        Write(output, apps, identity, snapshot, ExportJson.SourceUrl(identity, Key));
+
+    public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot, string sourceUrl)
     {
         using var w = new Utf8JsonWriter(output, ExportJson.WriterOptions);
         w.WriteStartObject();
@@ -28,17 +44,44 @@ public class AltStoreExporter : ICatalogExporter
         if (identity.IconUrl is not null) w.WriteString("iconURL", identity.IconUrl);
         if (identity.Website is not null) w.WriteString("website", identity.Website);
         w.WriteString("tintColor", identity.TintColor);
-        w.WriteString("sourceURL", identity.BaseUrl.TrimEnd('/') + "/repo." + Key + ".json");
+        w.WriteString("sourceURL", sourceUrl);
 
         w.WritePropertyName("apps");
         w.WriteStartArray();
-        foreach (var app in Select(apps)) WriteApp(w, app);
+        foreach (var app in Select(Prepare(apps, identity))) WriteApp(w, app);
         w.WriteEndArray();
 
         w.WritePropertyName("news");
         w.WriteStartArray();
         w.WriteEndArray();
         w.WriteEndObject();
+    }
+
+    /// <summary>Applies <see cref="RequireVersionDates"/> and <see cref="RequireIcon"/>. Order is preserved.</summary>
+    protected IReadOnlyList<ExportApp> Prepare(IReadOnlyList<ExportApp> apps, RepositoryIdentity identity)
+    {
+        if (!RequireVersionDates && !RequireIcon) return apps;
+        var list = new List<ExportApp>(apps.Count);
+        foreach (var app in apps)
+        {
+            var a = app;
+            if (RequireVersionDates && a.Versions.Any(v => v.ReleaseDate is null))
+            {
+                var dated = a.Versions.Where(v => v.ReleaseDate is not null).ToList();
+                if (dated.Count == 0) continue;
+                a = a with { Versions = dated };
+            }
+
+            if (RequireIcon && string.IsNullOrEmpty(a.IconUrl))
+            {
+                if (string.IsNullOrEmpty(identity.IconUrl)) continue;
+                a = a with { IconUrl = identity.IconUrl };
+            }
+
+            list.Add(a);
+        }
+
+        return list;
     }
 
     protected IEnumerable<ExportApp> Select(IReadOnlyList<ExportApp> apps)
@@ -71,6 +114,8 @@ public class AltStoreExporter : ICatalogExporter
             w.WriteEndArray();
         }
 
+        WriteAppExtras(w, app);
+
         w.WritePropertyName("versions");
         w.WriteStartArray();
         foreach (var v in app.Versions)
@@ -78,11 +123,12 @@ public class AltStoreExporter : ICatalogExporter
             w.WriteStartObject();
             w.WriteString("version", v.Version);
             if (v.Build is not null) w.WriteString("buildVersion", v.Build);
+            WriteVersionExtras(w, v);
             if (v.ReleaseDate is { } d) w.WriteString("date", ExportJson.Date(d));
             if (v.Changelog is not null) w.WriteString("localizedDescription", v.Changelog);
             w.WriteString("downloadURL", v.DownloadUrl);
             // AltStore requires size; 0 means unknown to most clients, and we never invent a value.
-            w.WriteNumber("size", v.SizeBytes ?? 0);
+            WriteSize(w, v.SizeBytes);
             if (v.MinOS is not null) w.WriteString("minOSVersion", v.MinOS);
             if (v.Sha256 is not null) w.WriteString("sha256", v.Sha256);
             w.WriteEndObject();
@@ -94,12 +140,34 @@ public class AltStoreExporter : ICatalogExporter
         var latest = app.Latest;
         w.WriteString("version", latest.Version);
         if (latest.ReleaseDate is { } ld) w.WriteString("versionDate", ExportJson.Date(ld));
+        WriteLatestExtras(w, latest);
         w.WriteString("downloadURL", latest.DownloadUrl);
-        w.WriteNumber("size", latest.SizeBytes ?? 0);
+        WriteSize(w, latest.SizeBytes);
         w.WritePropertyName("appPermissions");
         w.WriteStartObject();
         w.WriteEndObject();
         w.WriteEndObject();
+    }
+
+    private void WriteSize(Utf8JsonWriter w, long? size)
+    {
+        if (size is { } s) w.WriteNumber("size", s);
+        else if (UnknownSizeAsZero) w.WriteNumber("size", 0);
+    }
+
+    /// <summary>Extra app-level fields, written after <c>screenshots</c>.</summary>
+    protected virtual void WriteAppExtras(Utf8JsonWriter w, ExportApp app)
+    {
+    }
+
+    /// <summary>Extra fields inside each <c>versions[]</c> entry, written after <c>buildVersion</c>.</summary>
+    protected virtual void WriteVersionExtras(Utf8JsonWriter w, ExportVersion version)
+    {
+    }
+
+    /// <summary>Extra legacy flat fields from the latest version, written after <c>versionDate</c>.</summary>
+    protected virtual void WriteLatestExtras(Utf8JsonWriter w, ExportVersion latest)
+    {
     }
 
     protected static string AltStoreCategory(AppCategory c) => c switch
@@ -111,6 +179,15 @@ public class AltStoreExporter : ICatalogExporter
         AppCategory.Apps => "other",
         _ => "other",
     };
+}
+
+/// <summary>
+/// An exporter whose document names the URL it is served from (AltStore's <c>sourceURL</c>, ESign's <c>sourceURL</c>).
+/// The custom repository builder uses this to write the custom URL instead of the static file's URL.
+/// </summary>
+public interface ISourceUrlExporter : ICatalogExporter
+{
+    void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot, string sourceUrl);
 }
 
 public static class ExportJson
@@ -129,4 +206,7 @@ public static class ExportJson
     /// <summary>Name shown in installers: the variant label is appended so distinct mods are distinguishable.</summary>
     public static string DisplayName(ExportApp app) =>
         string.IsNullOrEmpty(app.VariantLabel) || app.VariantKey == "default" ? app.Name : $"{app.Name} ({app.VariantLabel})";
+
+    /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
+    public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";
 }

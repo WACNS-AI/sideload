@@ -1,0 +1,136 @@
+{
+  "name": "IPAHub Test",
+  "identifier": "com.ipahub.test",
+  "subtitle": "Test repository",
+  "description": "Test repository",
+  "iconURL": "https://hub.example.com/icon.png",
+  "website": "https://hub.example.com",
+  "tintColor": "6366F1",
+  "sourceURL": "https://hub.example.com/repo.altstore-full.json",
+  "apps": [
+    {
+      "name": "Delta",
+      "bundleIdentifier": "com.example.Delta",
+      "developerName": "Riley",
+      "subtitle": "Classic games",
+      "localizedDescription": "A multi-system emulator.",
+      "iconURL": "https://cdn.example.com/delta.png",
+      "category": "games",
+      "screenshots": [
+        "https://cdn.example.com/delta-1.png",
+        "https://cdn.example.com/delta-2.png"
+      ],
+      "versions": [
+        {
+          "version": "1.6.2",
+          "buildVersion": "120",
+          "date": "2026-11-20T08:30:00Z",
+          "localizedDescription": "Bug fixes.",
+          "downloadURL": "https://dl.example.com/delta-1.6.2.ipa?token=abc&sig=1",
+          "size": 52428800,
+          "minOSVersion": "15.0",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "version": "1.6.1",
+          "buildVersion": "119",
+          "date": "2026-10-02T08:30:00Z",
+          "downloadURL": "https://dl.example.com/delta-1.6.1.ipa",
+          "size": 52000000,
+          "minOSVersion": "15.0"
+        }
+      ],
+      "version": "1.6.2",
+      "versionDate": "2026-11-20T08:30:00Z",
+      "downloadURL": "https://dl.example.com/delta-1.6.2.ipa?token=abc&sig=1",
+      "size": 52428800,
+      "appPermissions": {}
+    },
+    {
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
+      "developerName": "Unknown",
+      "localizedDescription": "No Icon Tool",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.9",
+          "downloadURL": "https://dl.example.com/noicon.ipa",
+          "size": 0
+        }
+      ],
+      "version": "0.9",
+      "downloadURL": "https://dl.example.com/noicon.ipa",
+      "size": 0,
+      "appPermissions": {}
+    },
+    {
+      "name": "Pixel Quest",
+      "bundleIdentifier": "com.example.pixelquest",
+      "developerName": "Pixel Co",
+      "localizedDescription": "Pixel Quest",
+      "category": "games",
+      "versions": [
+        {
+          "version": "2.0",
+          "buildVersion": "45",
+          "date": "2026-11-05T08:30:00Z",
+          "downloadURL": "https://dl.example.com/pixel-2.0.ipa",
+          "size": 1234,
+          "minOSVersion": "14.0"
+        }
+      ],
+      "version": "2.0",
+      "versionDate": "2026-11-05T08:30:00Z",
+      "downloadURL": "https://dl.example.com/pixel-2.0.ipa",
+      "size": 1234,
+      "appPermissions": {}
+    },
+    {
+      "name": "YouTube",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "developerName": "Unknown",
+      "localizedDescription": "YouTube",
+      "iconURL": "https://cdn.example.com/yt.png",
+      "category": "other",
+      "versions": [
+        {
+          "version": "19.45.4",
+          "date": "2026-11-10T08:30:00Z",
+          "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
+          "size": 0,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "version": "19.45.4",
+      "versionDate": "2026-11-10T08:30:00Z",
+      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
+      "size": 0,
+      "appPermissions": {}
+    },
+    {
+      "name": "YouTube (uYou+)",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "developerName": "qnblackcat",
+      "localizedDescription": "YouTube",
+      "iconURL": "https://cdn.example.com/uyou.png",
+      "category": "other",
+      "versions": [
+        {
+          "version": "19.45.4",
+          "buildVersion": "3.0.1",
+          "date": "2026-11-25T08:30:00Z",
+          "localizedDescription": "Updated to 19.45.4.",
+          "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+          "size": 98000000
+        }
+      ],
+      "version": "19.45.4",
+      "versionDate": "2026-11-25T08:30:00Z",
+      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+      "size": 98000000,
+      "appPermissions": {}
+    }
+  ],
+  "news": []
+}
