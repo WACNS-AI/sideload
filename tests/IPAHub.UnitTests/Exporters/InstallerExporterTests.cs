@@ -295,7 +295,8 @@ public class InstallerExporterTests
         var adapter = new AltStoreAdapter();
         Assert.True(adapter.Detect(doc.RootElement) >= 50);
         var parsed = adapter.Parse(doc.RootElement, ParseLimits.Default);
-        Assert.Empty(parsed.Issues);
+        // Formats that keep every variant list a bundle ID more than once; the adapter reports that as information only.
+        Assert.Empty(parsed.Issues.Where(i => i.Code != "duplicate_bundle_id"));
         Assert.Equal("IPAHub Test", parsed.Meta.Name);
         Assert.Equal("v2", parsed.Meta.SchemaVersion);
 
