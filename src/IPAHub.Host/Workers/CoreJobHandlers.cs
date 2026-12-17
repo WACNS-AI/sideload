@@ -17,7 +17,8 @@ public sealed class FetchSourceJobHandler(IngestionService ingestion, IJobQueue 
 
         // Discovery: links to other sources found in this document become review candidates (never auto-approved).
         if (result.LinkedSources.Count > 0)
-            await queue.EnqueueAsync(JobType.Discovery, sourceId, $"discover-from:{sourceId}", clock.GetUtcNow(), 200, null, ct);
+            await queue.EnqueueAsync(JobType.Discovery, sourceId, $"discover-from:{sourceId}", clock.GetUtcNow(), 200, null, ct,
+                mode: EnqueueMode.Recurring);
 
         // A failed fetch is not a failed job: the failure is recorded and the source rescheduled with backoff.
         return JobHandlerResult.Ok;
