@@ -103,6 +103,31 @@ What exists in this commit:
   `docker compose -p sideload ... logs sideload-app`.
 - Deploy, backup and drill logs under `/var/log/sideload-*.log`; backup state in `BackupHistory`.
 
-Metrics, incidents and notifications (spec §15: queue depth, publication age, fetch errors, disk, backup age) belong to
-the Operations module, which is not in this commit. Until it is merged, the checks are manual: `/health/ready`, the
-admin overview, `df -h`, and the newest `BackupHistory` row.
+Incidents, notifications and metrics (spec §15), in the Operations module (`src/IPAHub.Host/Operations`,
+`src/IPAHub.Infrastructure/Operations`):
+
+- Health evaluation every `Health:IntervalSeconds` (60 s) opens incidents (`source_failing`, `publication_stale`,
+  `disk_usage`, `dead_jobs`, `backup_stale`) and resolves them, with hysteresis: a condition must be seen
+  `Health:OpenAfterEvaluations` (2) times in a row to open and be absent `Health:ResolveAfterEvaluations` (3) times in
+  a row to resolve, so one slow sample does not page anyone. Thresholds: `Health:SourceFailureThreshold`,
+  `Health:PublicationStaleHours`, `Health:BackupMaxAgeHours`. Open incidents are on the admin overview and
+  `/api/v1/admin/incidents`.
+- Notifications go to the Telegram/Discord channels configured in the admin UI, through the database outbox
+  (`Notifications:*`). A channel names its bot token or webhook URL by a configuration key under `Notifications:`
+  (an environment variable of the app container such as `Notifications__Telegram__Ops`); the secret itself is never
+  stored in the database. `deploy/compose.yml` passes only the variables it lists to the container, so such a key
+  has to be added to its `environment` (value from `.env`) before a channel can deliver.
+- **Database outage alerts** (`Health:DatabaseAlerts:*`) do not depend on the database: the app probes it with
+  `SELECT 1` every 30 s, declares an outage after 3 failed probes (about 90 s) and recovery after 2 good ones, and
+  sends the messages directly, bypassing the outbox. Recipients are the channels listed in
+  `Health:DatabaseAlerts:Channels` (configuration, e.g. `Health__DatabaseAlerts__Channels__0__Kind=Telegram`,
+  `Health__DatabaseAlerts__Channels__0__SecretRef=Notifications:Telegram:Ops`, `Health__DatabaseAlerts__Channels__0__Target=<chat id>`,
+  passed to the container like the secret above) plus, by default, the admin-UI channels subscribed to incident
+  events, from a copy cached while the database was up. At most one message per channel per
+  5 minutes (flapping coalesces), and a reminder every 6 hours while the outage lasts. With no channel at all, an
+  outage is only visible as `/health/ready` 503 and the logs.
+- `GET /metrics` (Prometheus text) is off by default (`Metrics:Enabled`); when on, only loopback and
+  `Metrics:AllowedNetworks` may scrape it.
+
+Manual checks remain useful after any change: `/health/ready`, `/api/v1/status` (its `commit` names the running
+build), the admin overview, `df -h`, and the newest `BackupHistory` row.

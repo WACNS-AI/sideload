@@ -1,8 +1,12 @@
-# IPAHub — working rules
+# Sideload (code name IPAHub) — working rules
 
-IPAHub aggregates iOS app *repository metadata* (AltStore/ESign/Scarlet-style source JSON) into one canonical catalog
-and publishes installer-specific static exports. It never stores or proxies IPA binaries. The design spec is
-`docs/spec.md`; architecture decisions are in `docs/adr/`.
+Sideload by WACNS (https://sideload.wacns.com, repository WACNS-AI/sideload; deployed to `/opt/sideload` as the
+compose project `sideload`, image `ghcr.io/wacns-ai/sideload`) aggregates iOS app *repository metadata*
+(AltStore/ESign/Scarlet-style source JSON) into one canonical catalog and publishes installer-specific static exports.
+It never stores or proxies IPA binaries. The design spec is `docs/spec.md`; architecture decisions are in `docs/adr/`.
+
+User-visible text says "Sideload"; the code keeps its internal names (`IPAHub.*` projects and namespaces,
+`IPAHUB_TEST_*` variables, the MySQL database and user `ipahub`). Do not rename those.
 
 ## Layout and dependency direction
 
