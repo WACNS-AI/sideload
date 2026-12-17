@@ -465,7 +465,21 @@
       });
     });
 
-    return { show: function () { bsModal.show(); } };
+    // Bootstrap returns focus to the trigger only for data-bs-toggle buttons; this dialog is opened from script, so it
+    // remembers the element that had focus and returns focus there when the dialog closes (WCAG 2.4.3).
+    var opener = null;
+    modal.addEventListener('hidden.bs.modal', function () {
+      var target = opener;
+      opener = null;
+      if (target && target !== document.body && document.contains(target) && typeof target.focus === 'function') target.focus();
+    });
+
+    return {
+      show: function () {
+        opener = document.activeElement;
+        bsModal.show();
+      }
+    };
   }
 
   /* ---------- theme toggle and navigation ---------- */

@@ -6,7 +6,14 @@
   <meta name="color-scheme" content="light dark">
   <meta name="description" content="Build a custom repository URL for your installer with the categories, sources and filters you want.">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>Repository builder · IPAHub</title>
+  <title>Repository builder · Sideload</title>
+  <meta name="application-name" content="Sideload">
+  <meta name="apple-mobile-web-app-title" content="Sideload">
+  <meta property="og:site_name" content="Sideload by WACNS">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Repository builder · Sideload">
+  <meta property="og:description" content="Build a custom repository URL for your installer with the categories, sources and filters you want.">
+  <meta property="og:url" content="https://sideload.wacns.com/builder">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
   <script src="/js/theme-init.js"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
@@ -17,7 +24,7 @@
   <a class="skip-link" href="#main">Skip to main content</a>
   <header class="site-header">
     <div class="container-xxl header-inner">
-      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <a class="brand" href="/" aria-label="Sideload by WACNS, home"><img src="/img/logo.svg" alt="" width="30" height="30"><span>Sideload</span></a>
       <nav class="d-none d-lg-block ms-auto" aria-label="Main">
         <ul class="nav-links d-flex">
         <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
@@ -60,20 +67,22 @@
               <p class="form-text mt-0">None selected means all categories.</p>
               <div id="category-options" class="option-box" aria-busy="true"></div>
             </fieldset>
-            <fieldset class="mb-3">
+            <fieldset class="mb-3" aria-describedby="b-sources-help b-sources-error">
               <legend class="form-label fw-semibold fs-6">Sources <span id="source-count" class="fw-normal text-body-secondary small"></span></legend>
+              <p id="b-sources-help" class="form-text mt-0">Up to 50 sources. None selected means all approved sources.</p>
               <div class="d-flex gap-2 mb-2">
                 <label class="visually-hidden" for="source-filter">Filter the source list</label>
                 <input id="source-filter" class="form-control form-control-sm" type="search" placeholder="Filter sources" autocomplete="off">
                 <button id="clear-sources" class="btn btn-outline-secondary btn-sm text-nowrap" type="button">Clear</button>
               </div>
               <div id="source-options" class="option-box" aria-busy="true"></div>
+              <div id="b-sources-error" class="invalid-feedback">Select at most 50 sources, or clear the selection to include all approved sources.</div>
             </fieldset>
             <div class="row g-3">
               <div class="col-12 col-md-4">
                 <label class="form-label fw-semibold" for="b-limit">Maximum apps</label>
                 <input class="form-control" id="b-limit" name="limit" type="number" min="1" max="1000" step="1" inputmode="numeric" placeholder="Default" aria-describedby="b-limit-help b-limit-error">
-                <div id="b-limit-help" class="form-text">1 to 1000.</div>
+                <div id="b-limit-help" class="form-text">1 to 1000. Leave empty for the maximum, 1000.</div>
                 <div id="b-limit-error" class="invalid-feedback">Enter a whole number from 1 to 1000.</div>
               </div>
               <div class="col-12 col-md-4">
@@ -109,6 +118,7 @@
           <section class="panel output-panel" aria-labelledby="output-title">
             <h2 id="output-title" class="section-title">Your repository URL</h2>
             <div id="custom-url-slot"></div>
+            <p id="custom-url-error" class="invalid-feedback">Fix the highlighted options to get a repository URL.</p>
             <p class="form-text">Add this URL as a source in your installer. It updates as the catalog changes.</p>
             <a id="custom-open" class="btn btn-outline-secondary btn-sm" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Preview JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
           </section>
@@ -137,7 +147,7 @@
         <li><a href="/transparency">Transparency and rights</a></li>
         </ul>
       </nav>
-      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+      <p class="mb-0">Sideload by WACNS lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
     </div>
   </footer>
   <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">

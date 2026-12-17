@@ -15,7 +15,7 @@
   };
 
   function renderHeader(a) {
-    document.title = a.name + ' · IPAHub';
+    document.title = a.name + ' · Sideload';
     var $h = $('#app-header').empty();
     ui.busy('#app-header', false);
     var verified = a.variants.some(function (v) { return v.verified; });
@@ -118,7 +118,7 @@
   function hashLine(d) {
     if (!d.sha256) return el('p', { cls: 'dl-hash text-body-secondary', text: 'SHA-256: not provided' });
     return el('p', { cls: 'dl-hash' }, [
-      el('span', { cls: 'dl-hash-label', text: d.sha256Observed ? 'SHA-256 (observed by IPAHub): ' : 'SHA-256 (claimed by source, not checked): ' }),
+      el('span', { cls: 'dl-hash-label', text: d.sha256Observed ? 'SHA-256 (observed by Sideload): ' : 'SHA-256 (claimed by source, not checked): ' }),
       el('code', { text: d.sha256 })
     ]);
   }
@@ -256,7 +256,7 @@
   }
 
   function notFound() {
-    document.title = 'App not found · IPAHub';
+    document.title = 'App not found · Sideload';
     $('#app-content').addClass('d-none');
     ui.emptyState('#app-header', 'App not found',
       'It is not in the published catalog. It may have been removed, taken down, or not published yet.',

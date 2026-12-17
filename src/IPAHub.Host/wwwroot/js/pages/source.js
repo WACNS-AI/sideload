@@ -27,7 +27,7 @@
 
   function renderDetail(d) {
     var s = d.source;
-    document.title = s.name + ' · Sources · IPAHub';
+    document.title = s.name + ' · Sources · Sideload';
     var $h = $('#source-header').empty();
     ui.busy('#source-header', false);
     var dialog = null;
@@ -57,7 +57,7 @@
       fact('Check frequency tier', document.createTextNode(fmt.words(d.activityTier))),
       fact('Consecutive failures', document.createTextNode(fmt.number(d.consecutiveFailures))),
       fact('Entries', document.createTextNode(fmt.number(s.entryCount))),
-      fact('Listed in IPAHub since', document.createTextNode(fmt.date(d.createdAt)))
+      fact('Listed on Sideload since', document.createTextNode(fmt.date(d.createdAt)))
     ]));
     ui.busy('#freshness', false);
 
@@ -166,7 +166,7 @@
   }
 
   function notFound() {
-    document.title = 'Source not found · IPAHub';
+    document.title = 'Source not found · Sideload';
     $('#source-content').addClass('d-none');
     ui.emptyState('#source-header', 'Source not found', 'It is not an approved source, or it has been retired.',
       el('a', { cls: 'btn btn-primary btn-sm', attrs: { href: '/sources' }, text: 'All sources' }));

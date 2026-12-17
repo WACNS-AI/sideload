@@ -4,9 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="How IPAHub approves sources, handles rights, reports, takedowns and appeals, and what data it keeps.">
+  <meta name="description" content="How Sideload approves sources, handles rights, reports, takedowns and appeals, and what data it keeps.">
   <meta name="referrer" content="strict-origin-when-cross-origin">
-  <title>Transparency and rights policy · IPAHub</title>
+  <title>Transparency and rights policy · Sideload</title>
+  <meta name="application-name" content="Sideload">
+  <meta name="apple-mobile-web-app-title" content="Sideload">
+  <meta property="og:site_name" content="Sideload by WACNS">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Transparency and rights policy · Sideload">
+  <meta property="og:description" content="How Sideload approves sources, handles rights, reports, takedowns and appeals, and what data it keeps.">
+  <meta property="og:url" content="https://sideload.wacns.com/transparency">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
   <script src="/js/theme-init.js"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
@@ -17,7 +24,7 @@
   <a class="skip-link" href="#main">Skip to main content</a>
   <header class="site-header">
     <div class="container-xxl header-inner">
-      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <a class="brand" href="/" aria-label="Sideload by WACNS, home"><img src="/img/logo.svg" alt="" width="30" height="30"><span>Sideload</span></a>
       <nav class="d-none d-lg-block ms-auto" aria-label="Main">
         <ul class="nav-links d-flex">
         <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
@@ -36,7 +43,7 @@
       <article class="prose">
         <div class="page-head">
           <h1>Transparency and rights policy</h1>
-          <p>How sources get in, when listings are shown, how to report a problem, and what IPAHub records about visitors.</p>
+          <p>How sources get in, when listings are shown, how to report a problem, and what Sideload by WACNS records about visitors.</p>
         </div>
 
         <h2 id="approval">Source approval</h2>
@@ -74,11 +81,11 @@
         <p>Reports are tied to the app or source they are about, so a moderator can act on them. Open the app or source page and choose <em>Report a problem</em>, or paste the page's address here. For a takedown covering a whole source, report the source. Include a way to reach you if you need a reply.</p>
         <form id="contact-form" class="panel" novalidate aria-label="Start a report">
           <label class="form-label fw-semibold" for="contact-target">Address of the app or source page</label>
-          <div class="input-group">
+          <div class="input-group has-validation">
             <input class="form-control" id="contact-target" name="target" type="text" inputmode="url" placeholder="https://.../app/123 or /source/45" autocomplete="off" aria-describedby="contact-target-error">
             <button class="btn btn-primary" type="submit">Start report</button>
+            <div id="contact-target-error" class="invalid-feedback">Paste the address of an app page (/app/...) or a source page (/source/...).</div>
           </div>
-          <div id="contact-target-error" class="invalid-feedback">Paste the address of an app page (/app/...) or a source page (/source/...).</div>
         </form>
       </article>
     </div>
@@ -99,7 +106,7 @@
         <li><a href="/transparency">Transparency and rights</a></li>
         </ul>
       </nav>
-      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+      <p class="mb-0">Sideload by WACNS lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
     </div>
   </footer>
   <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
