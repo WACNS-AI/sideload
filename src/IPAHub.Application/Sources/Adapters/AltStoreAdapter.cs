@@ -6,48 +6,57 @@ namespace IPAHub.Application.Sources.Adapters;
 /// <summary>
 /// AltStore source format (https://faq.altstore.io/developers/make-a-source), also read by SideStore, Feather and
 /// LiveContainer. Handles both the current shape (<c>versions[]</c>) and the legacy flat shape (<c>version</c>,
-/// <c>versionDate</c>, <c>downloadURL</c> on the app object).
+/// <c>versionDate</c>, <c>downloadURL</c> on the app object). Field mapping: docs/formats/source-formats.md.
 /// </summary>
 public sealed class AltStoreAdapter : ISourceAdapter
 {
     public SourceFormat Format => SourceFormat.AltStore;
-    public string Version => "altstore/1";
+    public string Version => "altstore/2";
 
     private static readonly string[] RawKeep = ["tintColor", "category", "beta", "patreon", "appPermissions", "headerURL", "marketplaceID"];
 
+    /// <summary>
+    /// Any app with a <c>versions</c> array makes this AltStore (70–100). A document whose apps are all flat is the
+    /// legacy AltStore shape (55) unless it carries ESign markers (<c>down</c> links, ESign root keys), where the ESign
+    /// adapter scores higher. An empty <c>apps</c> array with a name or identifier is an empty AltStore source (55).
+    /// The <c>apps</c> key must be lower-case, and a root <c>META</c> object (Scarlet) caps the score at 20.
+    /// </summary>
     public int Detect(JsonElement root)
     {
-        if (root.ValueKind != JsonValueKind.Object) return 0;
-        var apps = JsonRead.Prop(root, "apps");
-        if (apps is not { ValueKind: JsonValueKind.Array } arr) return 0;
-        var score = 30;
-        foreach (var app in arr.EnumerateArray().Take(5))
+        var shape = AppsShape.Of(root);
+        if (!shape.HasAppsArray) return 0;
+        if (shape.RootHasScarletMeta) return 20; // a Scarlet repo with a section literally named "apps"
+        if (shape.Objects == 0) return shape.RootHasIdentity ? 55 : 35;
+
+        if (shape.WithVersionsArray > 0)
         {
-            if (JsonRead.Prop(app, "bundleIdentifier") is not null) score += 10;
-            if (JsonRead.Prop(app, "versions") is { ValueKind: JsonValueKind.Array }) score += 10;
-            if (JsonRead.Prop(app, "localizedDescription") is not null) score += 4;
-            if (JsonRead.Prop(app, "down") is not null) score -= 10; // ESign marker
+            var score = 70 + Math.Min(20, shape.WithBundleId * 4) + (JsonRead.Has(root, "identifier") ? 10 : 0);
+            if (shape.WithDown > 0) score -= 10;
+            return Math.Clamp(score, 0, 100);
         }
 
-        if (JsonRead.Prop(root, "identifier") is not null) score += 10;
-        return Math.Clamp(score, 0, 100);
+        if (shape.WithBundleId == 0) return 30;
+        if (shape.WithDown > 0 || shape.RootHasESignMarkers || shape.WithESignAppMarkers > 0) return 25;
+        return 55;
     }
 
-    public ParsedSource Parse(JsonElement root, ParseLimits limits)
+    public ParsedSource Parse(JsonElement root, ParseLimits limits, AdapterContext? context = null)
     {
         if (root.ValueKind != JsonValueKind.Object) throw new SourceFormatException("Root is not a JSON object.");
         if (JsonRead.Prop(root, "apps") is not { ValueKind: JsonValueKind.Array } apps)
             throw new SourceFormatException("Missing 'apps' array.");
 
+        var hasVersions = apps.EnumerateArray().Take(AppsShape.SampleSize * 5)
+            .Any(a => JsonRead.Prop(a, "versions") is { ValueKind: JsonValueKind.Array });
         var meta = new ParsedSourceMeta(
-            JsonRead.Str(root, 200, "name"),
-            JsonRead.Str(root, 255, "identifier"),
-            JsonRead.Str(root, 4000, "description", "subtitle"),
+            JsonRead.Str(root, AdapterSupport.Cap(limits, 200), "name"),
+            JsonRead.Str(root, AdapterSupport.Cap(limits, 255), "identifier"),
+            JsonRead.Str(root, AdapterSupport.Cap(limits, 4000), "description", "subtitle"),
             JsonRead.Url(root, "iconURL"),
             JsonRead.Url(root, "website"),
-            JsonRead.Prop(root, "apps") is not null && apps.EnumerateArray().Any(a => JsonRead.Prop(a, "versions") is not null) ? "v2" : "v1");
+            hasVersions ? "v2" : "v1");
 
-        var issues = new List<ParseIssue>();
+        var issues = new ParseIssueCollector(limits.MaxIssues);
         var entries = new List<ParsedEntry>();
         var index = -1;
         foreach (var app in apps.EnumerateArray())
@@ -55,14 +64,14 @@ public sealed class AltStoreAdapter : ISourceAdapter
             index++;
             if (entries.Count >= limits.MaxEntries)
             {
-                issues.Add(new ParseIssue("apps", "entry_limit", $"Stopped after {limits.MaxEntries} entries."));
+                issues.Add("apps", "entry_limit", $"Stopped after {limits.MaxEntries} entries.");
                 break;
             }
 
             var path = $"apps[{index}]";
             if (app.ValueKind != JsonValueKind.Object)
             {
-                issues.Add(new ParseIssue(path, "not_object", "Entry is not an object."));
+                issues.Add(path, "not_object", "Entry is not an object.");
                 continue;
             }
 
@@ -70,22 +79,24 @@ public sealed class AltStoreAdapter : ISourceAdapter
             if (entry is not null) entries.Add(entry);
         }
 
-        return new ParsedSource(Format, Version, meta, entries, issues, LinkedSources(root));
+        AdapterSupport.ReportDuplicateBundleIds(entries, issues);
+        return new ParsedSource(Format, Version, meta, entries, issues.ToList(),
+            AdapterSupport.LinkedSources(root, limits.MaxLinkedSources, "sources", "repos"));
     }
 
-    private static ParsedEntry? ParseApp(JsonElement app, string path, ParseLimits limits, List<ParseIssue> issues)
+    private static ParsedEntry? ParseApp(JsonElement app, string path, ParseLimits limits, ParseIssueCollector issues)
     {
-        var name = JsonRead.Str(app, 200, "name");
+        var name = JsonRead.Str(app, AdapterSupport.Cap(limits, 200), "name");
         var bundle = JsonRead.Str(app, BundleIdentifier.MaxLength, "bundleIdentifier", "bundleID");
         if (name is null)
         {
-            issues.Add(new ParseIssue(path, "missing_name", "App has no name."));
+            issues.Add(path, "missing_name", "App has no name.");
             return null;
         }
 
         if (!BundleIdentifier.IsValid(bundle))
         {
-            issues.Add(new ParseIssue(path, "bad_bundle_id", "App has no valid bundleIdentifier."));
+            issues.Add(path, "bad_bundle_id", "App has no valid bundleIdentifier.");
             return null;
         }
 
@@ -94,97 +105,74 @@ public sealed class AltStoreAdapter : ISourceAdapter
         foreach (var v in JsonRead.Array(app, "versions"))
         {
             vIndex++;
-            if (versions.Count >= limits.MaxVersionsPerEntry) break;
-            var pv = ParseVersion(v, $"{path}.versions[{vIndex}]", issues);
+            if (versions.Count >= limits.MaxVersionsPerEntry)
+            {
+                issues.Add($"{path}.versions", "version_limit", $"Kept the first {limits.MaxVersionsPerEntry} versions.");
+                break;
+            }
+
+            var pv = ParseVersion(v, $"{path}.versions[{vIndex}]", limits, issues);
             if (pv is not null) versions.Add(pv);
         }
 
-        if (versions.Count == 0)
+        if (versions.Count == 0 && limits.MaxVersionsPerEntry > 0)
         {
             // Legacy flat shape.
-            var flat = ParseVersion(app, path, issues, legacy: true);
+            var flat = ParseVersion(app, path, limits, issues, legacy: true);
             if (flat is not null) versions.Add(flat);
         }
 
         if (versions.Count == 0)
         {
-            issues.Add(new ParseIssue(path, "no_versions", "App has no usable version."));
+            issues.Add(path, "no_versions", "App has no usable version.");
             return null;
         }
 
-        var bool_beta = JsonRead.Bool(app, "beta");
+        var beta = JsonRead.Bool(app, "beta");
+        var category = JsonRead.Str(app, AdapterSupport.Cap(limits, 64), "category");
         return new ParsedEntry
         {
             Name = name,
             BundleId = bundle!,
             ExternalEntryId = bundle,
-            Developer = JsonRead.Str(app, 200, "developerName"),
-            Subtitle = JsonRead.Str(app, 300, "subtitle"),
+            Developer = JsonRead.Str(app, AdapterSupport.Cap(limits, 200), "developerName"),
+            Subtitle = JsonRead.Str(app, AdapterSupport.Cap(limits, 300), "subtitle"),
             Description = JsonRead.Str(app, limits.MaxStringLength, "localizedDescription", "description"),
             IconUrl = JsonRead.Url(app, "iconURL"),
-            CategoryHint = JsonRead.Str(app, 64, "category"),
-            VariantHint = bool_beta == true ? "beta" : null,
-            Screenshots = Screenshots(app, limits.MaxScreenshotsPerEntry),
+            CategoryHint = category,
+            // Only an explicit upstream label ("Tweaked") marks a modified build; AltStore's own category enum has none.
+            ModificationHint = AdapterSupport.IsModifiedLabel(category) ? ModificationType.Modified : ModificationType.Unknown,
+            VariantHint = beta == true ? "beta" : null,
+            Screenshots = AdapterSupport.Screenshots(app, limits.MaxScreenshotsPerEntry, "screenshotURLs"),
             Versions = versions,
             RawJson = JsonRead.Subset(app, RawKeep),
         };
     }
 
-    private static ParsedVersion? ParseVersion(JsonElement v, string path, List<ParseIssue> issues, bool legacy = false)
+    private static ParsedVersion? ParseVersion(JsonElement v, string path, ParseLimits limits, ParseIssueCollector issues, bool legacy = false)
     {
-        if (v.ValueKind != JsonValueKind.Object) return null;
-        var version = JsonRead.Str(v, 100, "version");
-        var url = JsonRead.Url(v, "downloadURL");
-        if (version is null || url is null)
+        if (v.ValueKind != JsonValueKind.Object)
         {
-            if (!legacy) issues.Add(new ParseIssue(path, "bad_version", "Version needs 'version' and an https 'downloadURL'."));
+            if (!legacy) issues.Add(path, "bad_version", "Version is not an object.");
             return null;
         }
 
-        var size = JsonRead.Long(v, "size");
-        return new ParsedVersion(
-            version,
-            JsonRead.Str(v, 100, "buildVersion"),
-            JsonRead.Date(v, legacy ? "versionDate" : "date", "versionDate"),
-            url,
-            size is > 0 ? size : null,
-            JsonRead.Str(v, 32, "minOSVersion"),
-            JsonRead.Sha256(v, "sha256"),
-            JsonRead.Str(v, 8000, legacy ? "versionDescription" : "localizedDescription"));
-    }
-
-    private static IReadOnlyList<string> Screenshots(JsonElement app, int max)
-    {
-        var list = new List<string>();
-        void Add(JsonElement e)
+        var version = JsonRead.Str(v, AdapterSupport.Cap(limits, 100), "version");
+        var url = JsonRead.Url(v, "downloadURL");
+        if (version is null || url is null)
         {
-            if (list.Count >= max) return;
-            var url = e.ValueKind == JsonValueKind.String ? JsonRead.UrlValue(e.GetString()) : JsonRead.Url(e, "imageURL");
-            if (url is not null && !list.Contains(url)) list.Add(url);
+            if (!legacy) issues.Add(path, "bad_version", "Version needs 'version' and an https 'downloadURL'.");
+            return null;
         }
 
-        var shots = JsonRead.Prop(app, "screenshots");
-        if (shots is { ValueKind: JsonValueKind.Array } a)
-            foreach (var e in a.EnumerateArray()) Add(e);
-        else if (shots is { ValueKind: JsonValueKind.Object } o)
-            foreach (var device in new[] { "iphone", "ipad" })
-                foreach (var e in JsonRead.Array(o, device)) Add(e);
-
-        foreach (var e in JsonRead.Array(app, "screenshotURLs")) Add(e);
-        return list;
-    }
-
-    private static IReadOnlyList<string> LinkedSources(JsonElement root)
-    {
-        // Some aggregators list other sources; AltStore itself has no standard field, so only a couple of common ones.
-        var list = new List<string>();
-        foreach (var key in new[] { "sources", "repos" })
-            foreach (var e in JsonRead.Array(root, key))
-            {
-                var url = e.ValueKind == JsonValueKind.String ? JsonRead.UrlValue(e.GetString()) : JsonRead.Url(e, "url", "sourceURL");
-                if (url is not null && list.Count < 1000) list.Add(url);
-            }
-
-        return list;
+        return new ParsedVersion(
+            version,
+            JsonRead.Str(v, AdapterSupport.Cap(limits, 100), "buildVersion"),
+            legacy ? JsonRead.Date(v, "versionDate") : JsonRead.Date(v, "date", "versionDate"),
+            url,
+            JsonRead.Size(v, "size"),
+            JsonRead.Str(v, AdapterSupport.Cap(limits, 32), "minOSVersion"),
+            JsonRead.Sha256(v, "sha256"),
+            JsonRead.Str(v, AdapterSupport.Cap(limits, 8000), legacy ? "versionDescription" : "localizedDescription"));
     }
 }
