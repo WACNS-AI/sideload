@@ -26,16 +26,17 @@
         a.subtitle ? el('p', { cls: 'lead mb-1', text: a.subtitle }) : null,
         el('p', { cls: 'text-body-secondary mb-2', text: a.developer ? 'By ' + a.developer : 'Developer unknown' }),
         el('ul', { cls: 'app-meta' }, [
-          el('li', {}, [el('a', { attrs: { href: '/explore?category=' + encodeURIComponent(categorySlug(a.category)) }, text: fmt.category(a.category) })]),
+          el('li', {}, [el('a', { attrs: { href: '/explore?category=' + encodeURIComponent(ui.categorySlug(a.category)) }, text: fmt.category(a.category) })]),
           el('li', {}, [el('span', { cls: 'visually-hidden', text: 'Bundle ID: ' }), el('code', { cls: 'bundle-id', text: a.bundleId })]),
           el('li', {}, [ui.time(a.updatedAt, 'Updated')])
         ]),
         verified ? ui.verifiedBadge() : null,
         a.tags && a.tags.length ? el('ul', { cls: 'tag-list', attrs: { 'aria-label': 'Tags' } }, a.tags.map(function (t) {
-          return el('li', {}, [el('a', { cls: 'tag', attrs: { href: '/explore?tag=' + encodeURIComponent(t) }, text: t })]);
+          return el('li', {}, [el('span', { cls: 'tag', attrs: { 'data-tag-name': t }, text: t })]);
         })) : null
       ])
     );
+    linkTags();
     var reportBtn = el('button', { cls: 'btn btn-outline-secondary btn-sm', attrs: { type: 'button' } }, [ui.icon('flag', 'icon-inline'), ' Report a problem']);
     var dialog = null;
     reportBtn.addEventListener('click', function () {
@@ -45,8 +46,18 @@
     $('#app-actions').empty().append(reportBtn);
   }
 
-  function categorySlug(category) {
-    return category === 'DeveloperTools' ? 'developer-tools' : String(category || 'unknown').toLowerCase();
+  /** AppDetail carries tag names; the Explore filter takes slugs, so names are matched against /tags and linked when known. */
+  function linkTags() {
+    if (!$('#app-header [data-tag-name]').length) return;
+    IH.api.get('/tags').then(function (tags) {
+      var slugs = {};
+      tags.forEach(function (t) { slugs[t.name] = t.slug; });
+      $('#app-header [data-tag-name]').each(function () {
+        var name = this.getAttribute('data-tag-name');
+        if (!slugs[name]) return;
+        $(this).replaceWith(el('a', { cls: 'tag', attrs: { href: '/explore?tag=' + encodeURIComponent(slugs[name]) }, text: name }));
+      });
+    }, function () { /* tags stay as plain labels */ });
   }
 
   function renderAbout(a) {

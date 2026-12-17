@@ -110,6 +110,12 @@
     return isNaN(d.getTime()) ? null : d;
   }
 
+  /** Category slug as the API filters accept it: "developer-tools" from either the slug or the enum name "DeveloperTools". */
+  function categorySlug(value) {
+    if (!value) return 'unknown';
+    return String(value).replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+  }
+
   var fmt = {
     number: function (n) {
       return typeof n === 'number' && isFinite(n) ? nf.format(n) : 'Unknown';
@@ -154,8 +160,9 @@
         : 'Unknown';
     },
     category: function (value) {
-      var map = { Games: 'Games', Apps: 'Apps', Emulators: 'Emulators', Utilities: 'Utilities', DeveloperTools: 'Developer tools', Unknown: 'Uncategorized' };
-      return map[value] || value || 'Uncategorized';
+      // The API sends category slugs ("developer-tools"); enum names are accepted too.
+      var map = { games: 'Games', apps: 'Apps', emulators: 'Emulators', utilities: 'Utilities', 'developer-tools': 'Developer tools', unknown: 'Uncategorized' };
+      return map[categorySlug(value)] || value || 'Uncategorized';
     },
     /** Source/export format names keep their product spelling. */
     format: function (value) {
@@ -529,6 +536,7 @@
     trustBadge: trustBadge,
     qualityText: qualityText,
     appCard: appCard,
+    categorySlug: categorySlug,
     params: params,
     setParams: setParams,
     idFromPath: idFromPath,

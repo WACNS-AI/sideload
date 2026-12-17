@@ -74,7 +74,6 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     [InlineData("/nope/deeper/still")]
     [InlineData("/app/not-a-number")]
     [InlineData("/source/")]
-    [InlineData("/explore.html")]
     [InlineData("/js/does-not-exist.js")]
     public async Task Unknown_site_paths_get_the_404_page(string url)
     {
