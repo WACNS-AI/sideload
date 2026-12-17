@@ -172,3 +172,32 @@ public class RepositoryNamesTests
         Assert.False(string.IsNullOrWhiteSpace(RepositoryNames.Description(format, filter)));
     }
 }
+
+public class StatusAndSubmissionContractTests
+{
+    private static readonly System.Text.Json.JsonSerializerOptions Web = new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    private static StatusDto Status() =>
+        new("ok", "ok", null, 7, null, 0, null, 1, 0, 0, new DateTimeOffset(2026, 12, 17, 0, 0, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void Status_commit_is_an_optional_trailing_field_reported_as_null_when_unknown()
+    {
+        Assert.Null(Status().Commit);
+        using var unset = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(Status(), Web));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, unset.RootElement.GetProperty("commit").ValueKind);
+        using var set = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(Status() with { Commit = "0123456789ab" }, Web));
+        Assert.Equal("0123456789ab", set.RootElement.GetProperty("commit").GetString());
+    }
+
+    [Fact]
+    public void Every_accepted_submission_gets_one_neutral_state_and_message()
+    {
+        // One answer for new and repeated submissions, true whatever an earlier review decided; never an internal state.
+        Assert.DoesNotContain(PublicSubmissions.ReceivedState, Enum.GetNames<CandidateState>());
+        foreach (var word in new[] { "awaiting", "rejected", "duplicate", "registered", "approved" })
+            Assert.DoesNotContain(word, PublicSubmissions.ReceivedMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([nameof(SubmitOutcome.Created), nameof(SubmitOutcome.ExistingCandidate), nameof(SubmitOutcome.ListedSource)],
+            Enum.GetNames<SubmitOutcome>());
+    }
+}

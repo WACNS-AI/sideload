@@ -15,7 +15,7 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// default <c>sort=updated</c> walk an index and stop after one page instead of aggregating every application per request
 /// (spec §17: 500k listings).
 /// <para>The keys come from published listings only (<see cref="PublishedFilter"/>), so activity from unapproved sources
-/// never moves an application. The projection is maintained from the read side: a refresh recomputes it in batches of
+/// never moves an application; the listings of applications merged into one count for it. The projection is maintained from the read side: a refresh recomputes it in batches of
 /// application ids and writes only the rows that changed. It runs when the catalog revision moved or the projection is
 /// older than <see cref="ReadModelOptions.ProjectionMaxAgeSeconds"/> (grace-period expiry changes publication without a
 /// revision bump). One refresh runs at a time per process (in-process single flight) and per database (GET_LOCK).</para>
@@ -173,22 +173,48 @@ public sealed class PublicAppProjection(Db db, IOptions<CatalogOptions> catalogO
 
     /// <summary>The projection rows of the applications with <paramref name="lo"/> &lt; Id ≤ <paramref name="hi"/>, computed
     /// from published listings: every application not merged away, with -1 / <see cref="NotPublished"/> when it has no
-    /// published listing. The join order is fixed (variants of the id range first): left to itself MySQL starts from the
-    /// few Sources rows and reads every VersionSources row of each source for every batch.</summary>
-    internal static string ComputeSql =>
-        $"""
-         SELECT a.Id AS ApplicationId, COALESCE(p.Score, -1) AS Score, COALESCE(p.UpdatedAt, {CatalogQueries.NotPublishedSql}) AS PublishedUpdatedAt
-         FROM Applications a
-         LEFT JOIN (
-           SELECT /*+ JOIN_FIXED_ORDER() */ v.ApplicationId, MAX(s.QualityScore) AS Score, MAX(ver.UpdateKey) AS UpdatedAt
-           FROM Variants v
-           JOIN Versions ver ON ver.VariantId = v.Id
-           {PublishedFilter.ListingJoins("ver", "")}
-           WHERE v.ApplicationId > @lo AND v.ApplicationId <= @hi AND {PublishedFilter.Listing("")}
-           GROUP BY v.ApplicationId
-         ) p ON p.ApplicationId = a.Id
-         WHERE a.Id > @lo AND a.Id <= @hi AND a.MergedIntoId IS NULL
-         """;
+    /// published listing. The listings of applications merged into one (<see cref="ApplicationMerges"/>, up to
+    /// <see cref="ApplicationMerges.MaxDepth"/> hops) count for it, as in the exports and the live published predicate, so
+    /// the row is final before it is compared with the stored one even when the merged application lies in another id
+    /// range. The join order is fixed (variants of the id range first, merge chains from the merge index): left to
+    /// itself MySQL starts from the few Sources rows and reads every VersionSources row of each source for every batch.</summary>
+    internal static string ComputeSql
+    {
+        get
+        {
+            var parts = new List<string>
+            {
+                $"""
+                 SELECT /*+ JOIN_FIXED_ORDER() */ v.ApplicationId, MAX(s.QualityScore) AS Score, MAX(ver.UpdateKey) AS UpdatedAt
+                 FROM Variants v
+                 JOIN Versions ver ON ver.VariantId = v.Id
+                 {PublishedFilter.ListingJoins("ver", "")}
+                 WHERE v.ApplicationId > @lo AND v.ApplicationId <= @hi AND {PublishedFilter.Listing("")}
+                 GROUP BY v.ApplicationId
+                 """,
+            };
+            for (var depth = 1; depth <= ApplicationMerges.MaxDepth; depth++)
+            {
+                parts.Add($"""
+                           SELECT mg_m1.MergedIntoId AS ApplicationId, MAX(mg_s.QualityScore) AS Score, MAX(mg_ver.UpdateKey) AS UpdatedAt
+                           {PublishedFilter.MergedListingJoins("mg_", depth)}
+                           WHERE mg_m1.MergedIntoId > @lo AND mg_m1.MergedIntoId <= @hi AND {PublishedFilter.Listing("mg_")}
+                           GROUP BY mg_m1.MergedIntoId
+                           """);
+            }
+
+            return $"""
+                    SELECT a.Id AS ApplicationId, COALESCE(p.Score, -1) AS Score, COALESCE(p.UpdatedAt, {CatalogQueries.NotPublishedSql}) AS PublishedUpdatedAt
+                    FROM Applications a
+                    LEFT JOIN (
+                      SELECT u.ApplicationId, MAX(u.Score) AS Score, MAX(u.UpdatedAt) AS UpdatedAt
+                      FROM ({string.Join("\nUNION ALL\n", parts)}) u
+                      GROUP BY u.ApplicationId
+                    ) p ON p.ApplicationId = a.Id
+                    WHERE a.Id > @lo AND a.Id <= @hi AND a.MergedIntoId IS NULL
+                    """;
+        }
+    }
 
     private static async Task<(int Written, int Removed)> RefreshRangeAsync(MySqlConnection c, long lo, long hi, DateTime grace, CancellationToken ct)
     {

@@ -36,4 +36,14 @@ public class PublicAppProjectionTests
         Assert.Contains("a.MergedIntoId IS NULL", sql);
         Assert.DoesNotContain("a.UpdatedAt", sql);
     }
+
+    [Fact]
+    public void The_projection_counts_the_listings_of_merged_applications_for_their_target()
+    {
+        var sql = PublicAppProjection.ComputeSql;
+        for (var depth = 1; depth <= IPAHub.Infrastructure.Persistence.ApplicationMerges.MaxDepth; depth++)
+            Assert.Contains(PublishedFilter.MergedListingJoins("mg_", depth), sql);
+        Assert.Contains("WHERE mg_m1.MergedIntoId > @lo AND mg_m1.MergedIntoId <= @hi", sql);
+        Assert.Contains("GROUP BY u.ApplicationId", sql);
+    }
 }

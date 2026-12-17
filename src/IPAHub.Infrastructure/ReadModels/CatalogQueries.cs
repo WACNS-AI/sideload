@@ -18,6 +18,9 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// for the score and update-time sorts. Whole-catalog aggregates are cached per catalog revision
 /// (<see cref="ReadModelCache"/>). All SQL text is fixed or assembled from fixed fragments chosen by validated enums;
 /// values are always parameters.
+/// <para>Merged applications follow the exports (<see cref="ApplicationMerges"/>): a merged application is never listed or
+/// found itself, and its variants, versions, sources and keys count for the application at the end of its merge chain
+/// in every read here (lists, details, variants, versions, provenance, updates, categories, tags).</para>
 /// </summary>
 public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, TimeProvider clock, PublicAppProjection projection, ReadModelCache cache)
 {
@@ -72,19 +75,22 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public decimal? SourceScore { get; set; }
     }
 
+    /// <summary>Published listings of one variant through one source, aggregated (<see cref="SummarySql"/>).</summary>
     private sealed class SummaryRow
     {
-        public long AppId { get; set; }
-        public long VariantCount { get; set; }
-        public long SourceCount { get; set; }
+        public long OwnerId { get; set; }
+        public long VariantId { get; set; }
+        public long SourceId { get; set; }
         public decimal? Score { get; set; }
         public long Verified { get; set; }
         public DateTime UpdatedAt { get; set; }
     }
 
+    private sealed record Summary(int VariantCount, int SourceCount, decimal? Score, bool Verified, DateTime UpdatedAt);
+
     private sealed class LatestRow
     {
-        public long AppId { get; set; }
+        public long OwnerId { get; set; }
         public long VersionId { get; set; }
         public string VersionRaw { get; set; } = "";
         public DateTime? ReleaseDate { get; set; }
@@ -241,17 +247,14 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         _ => throw new InvalidOperationException($"Unexpected sort key type {k.SortKey?.GetType().Name}."),
     };
 
-    /// <summary>Score of an app, live: the best quality score among the sources that publish it (as in the exports); -1
-    /// when unknown. The same definition as <c>PublicAppStats.Score</c>.</summary>
-    private static string ScoreExpr(string app) =>
-        $"COALESCE((SELECT MAX(sc_s.QualityScore) FROM Variants sc_var JOIN Versions sc_ver ON sc_ver.VariantId = sc_var.Id " +
-        $"{PublishedFilter.ListingJoins("sc_ver", "sc_")} WHERE sc_var.ApplicationId = {app}.Id AND {PublishedFilter.Listing("sc_")}), -1)";
+    /// <summary>Score of an app, live: the best quality score among the sources that publish it, its own listings or those
+    /// of applications merged into it (as in the exports); -1 when unknown. The same definition as
+    /// <c>PublicAppStats.Score</c>.</summary>
+    private static string ScoreExpr(string app) => PublishedFilter.ListingMax(app, "sc_", "MAX(sc_s.QualityScore)", "-1");
 
-    /// <summary>Update time of an app, live: the newest release time among its published listings. The same definition
-    /// as <c>PublicAppStats.PublishedUpdatedAt</c>.</summary>
-    private static string PublishedUpdatedExpr(string app) =>
-        $"COALESCE((SELECT MAX(pu_ver.UpdateKey) FROM Variants pu_var JOIN Versions pu_ver ON pu_ver.VariantId = pu_var.Id " +
-        $"{PublishedFilter.ListingJoins("pu_ver", "pu_")} WHERE pu_var.ApplicationId = {app}.Id AND {PublishedFilter.Listing("pu_")}), {NotPublishedSql})";
+    /// <summary>Update time of an app, live: the newest release time among its published listings (merged applications
+    /// included). The same definition as <c>PublicAppStats.PublishedUpdatedAt</c>.</summary>
+    private static string PublishedUpdatedExpr(string app) => PublishedFilter.ListingMax(app, "pu_", "MAX(pu_ver.UpdateKey)", NotPublishedSql);
 
     private static string OsKey(string col)
     {
@@ -264,11 +267,17 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// <summary>
     /// The keyset query of an application list. <paramref name="statsMaxId"/> is <c>PublicAppStatsState.MaxApplicationId</c>
     /// read in the same snapshot.
-    /// <para>The score and update-time sorts are a UNION of two branches that never overlap: applications covered by the
+    /// <para>Applications published through their own variants (<see cref="PublishedFilter.OwnPublished"/>) and those
+    /// published only through applications merged into them (<see cref="PublishedFilter.MergeOnlyPublished"/>) are two
+    /// disjoint arms of a UNION ALL: an OR of the two could never be a semi-join, so a selective filter (one source, a
+    /// rare tag) would test every application. The merge arm is driven from <see cref="PublishedFilter.MergeTargets"/>
+    /// (the few applications something is merged into) and costs nothing when there is no merge.</para>
+    /// <para>The score and update-time sorts are a UNION of branches that never overlap: applications covered by the
     /// projection walk its index (<c>IX_PublicAppStats_Score</c> / <c>_Updated</c>) and stop after one page; applications
-    /// created after the last refresh (<c>Id &gt; statsMaxId</c>, a short primary-key range) get live keys. A search that
-    /// is both a bundle ID and words reads its matches as a UNION of the FULLTEXT index and the bundle-ID index, because
-    /// MySQL cannot use a FULLTEXT index for a MATCH inside an OR.</para>
+    /// created after the last refresh (<c>Id &gt; statsMaxId</c>, a short primary-key range) and merge targets get live
+    /// keys. The other sorts walk their index (or let the optimizer choose) inside the own arm, which carries the cursor,
+    /// ORDER BY and LIMIT itself. A search that is both a bundle ID and words reads its matches as a UNION of the
+    /// FULLTEXT index and the bundle-ID index, because MySQL cannot use a FULLTEXT index for a MATCH inside an OR.</para>
     /// </summary>
     internal static string BuildAppListSql(AppListQuery q, DynamicParameters p, DateTimeOffset now, long statsMaxId)
     {
@@ -307,34 +316,47 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             p.Add("since", now.UtcDateTime.AddDays(-days));
         }
 
+        var extra = listing.Count == 0 ? null : string.Join(" AND ", listing);
+
         // Cheap conditions first: MySQL evaluates the AND-list in order, so the published EXISTS only runs for rows that
         // pass them.
-        var where = new StringBuilder();
+        var category = "";
         if (q.Category is { } cat)
         {
-            where.Append("a.Category = @category AND ");
+            category = "a.Category = @category AND ";
             p.Add("category", cat.ToString());
         }
 
-        where.Append(PublishedFilter.AppPublished("a", "pa_", listing.Count == 0 ? null : string.Join(" AND ", listing)));
-
-        if (q.Tag is { } tag)
+        var tag = "";
+        if (q.Tag is { } tagSlug)
         {
-            where.Append(" AND EXISTS (SELECT 1 FROM ApplicationTags tg JOIN Tags t ON t.Id = tg.TagId WHERE tg.ApplicationId = a.Id AND t.Slug = @tag)");
-            p.Add("tag", tag);
+            tag = " AND EXISTS (SELECT 1 FROM ApplicationTags tg JOIN Tags t ON t.Id = tg.TagId WHERE tg.ApplicationId = a.Id AND t.Slug = @tag)";
+            p.Add("tag", tagSlug);
         }
 
         var from = "Applications a";
+        var mergeFrom = PublishedFilter.MergeTargets + " STRAIGHT_JOIN Applications a ON a.Id = mt.Id";
+        string ownSearch = "", mergeSearch = "";
         if (q.Search is { } s)
         {
             if (s.BooleanQuery is not null) p.Add("terms", s.BooleanQuery);
             if (s.ExactBundleId is not null) p.Add("bundle", s.ExactBundleId);
             if (s.BooleanQuery is not null && s.ExactBundleId is not null)
+            {
                 from = "(SELECT m1.Id FROM Applications m1 WHERE MATCH(m1.Name, m1.CanonicalBundleId, m1.Description) AGAINST (@terms IN BOOLEAN MODE) " +
                        "UNION SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle) m JOIN Applications a ON a.Id = m.Id";
+                // The merge arm is a handful of rows read by primary key: a per-row test is cheaper than the union.
+                mergeSearch = $" AND (a.CanonicalBundleId = @bundle OR {MatchExpr})";
+            }
             else
-                where.Append(" AND ").Append(s.BooleanQuery is not null ? MatchExpr : "a.CanonicalBundleId = @bundle");
+            {
+                ownSearch = " AND " + (s.BooleanQuery is not null ? MatchExpr : "a.CanonicalBundleId = @bundle");
+                mergeSearch = ownSearch;
+            }
         }
+
+        var whereOwn = category + PublishedFilter.OwnPublished("a", "pa_", extra) + tag + ownSearch;
+        var whereMerge = category + PublishedFilter.MergeOnlyPublished("a", "pa_", extra) + tag + mergeSearch;
 
         if (q.MinScore is { } min) p.Add("minScore", (decimal)min);
         var cmp = q.Descending ? "<" : ">";
@@ -360,6 +382,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             p.Add("statsMaxId", statsMaxId);
             var col = q.Sort == AppSort.Score ? "st.Score" : "st.PublishedUpdatedAt";
             var live = q.Sort == AppSort.Score ? ScoreExpr("a") : PublishedUpdatedExpr("a");
+            var liveMinScore = q.MinScore is null ? "" : " AND " + ScoreExpr("a") + " >= @minScore";
             sql.Append("x.Id, x.SortKey FROM ((SELECT a.Id, ").Append(col).Append(" AS SortKey FROM ")
                 .Append(q.Search is not null
                     ? from + " JOIN PublicAppStats st ON st.ApplicationId = a.Id"
@@ -373,26 +396,33 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             if (q.UpdatedWithinDays is not null) sql.Append(" AND st.PublishedUpdatedAt >= @since");
             if (q.Cursor is not null)
                 sql.Append($" AND ({col} {cmp} @ck OR ({col} = @ck AND st.ApplicationId {cmp} @cid))");
-            sql.Append(" AND ").Append(where);
+            sql.Append(" AND ").Append(whereOwn);
             sql.Append(" ORDER BY ").Append(col).Append(' ').Append(dir).Append(", st.ApplicationId ").Append(dir).Append(" LIMIT @take)");
             sql.Append(" UNION ALL (SELECT a.Id, ").Append(live).Append(" AS SortKey FROM ").Append(from)
-                .Append(" WHERE a.Id > @statsMaxId AND ").Append(where);
-            if (q.MinScore is not null) sql.Append(" AND ").Append(ScoreExpr("a")).Append(" >= @minScore");
-            sql.Append(")) x").Append(cursorOnX);
+                .Append(" WHERE a.Id > @statsMaxId AND ").Append(whereOwn).Append(liveMinScore).Append(')');
+            sql.Append(" UNION ALL (SELECT a.Id, ").Append(live).Append(" AS SortKey FROM ").Append(mergeFrom)
+                .Append(" WHERE ").Append(whereMerge).Append(liveMinScore).Append(')');
+            sql.Append(") x").Append(cursorOnX);
         }
         else
         {
-            if (q.MinScore is not null)
-                where.Append(" AND COALESCE((SELECT st.Score FROM PublicAppStats st WHERE st.ApplicationId = a.Id), ").Append(ScoreExpr("a"))
-                    .Append(") >= @minScore");
+            var minScore = q.MinScore is null
+                ? ""
+                : " AND COALESCE((SELECT st.Score FROM PublicAppStats st WHERE st.ApplicationId = a.Id), " + ScoreExpr("a") + ") >= @minScore";
             var sortExpr = q.Sort switch
             {
                 AppSort.Name => "a.Name",
                 AppSort.Created => "a.CreatedAt",
                 _ => RelevanceExpr(q.Search!),
             };
-            sql.Append("x.Id, x.SortKey FROM (SELECT a.Id, ").Append(sortExpr).Append(" AS SortKey FROM ").Append(from).Append(" WHERE ")
-                .Append(where).Append(") x").Append(cursorOnX);
+            var cursorOn = q.Cursor is null ? "" : $" AND ({sortExpr} {cmp} @ck OR ({sortExpr} = @ck AND a.Id {cmp} @cid))";
+            var orderBy = q.Sort is AppSort.Name or AppSort.Created ? sortExpr : "SortKey";
+            sql.Append("x.Id, x.SortKey FROM ((SELECT a.Id, ").Append(sortExpr).Append(" AS SortKey FROM ").Append(from).Append(" WHERE ")
+                .Append(whereOwn).Append(minScore).Append(cursorOn)
+                .Append(" ORDER BY ").Append(orderBy).Append(' ').Append(dir).Append(", a.Id ").Append(dir).Append(" LIMIT @take)");
+            sql.Append(" UNION ALL (SELECT a.Id, ").Append(sortExpr).Append(" AS SortKey FROM ").Append(mergeFrom).Append(" WHERE ")
+                .Append(whereMerge).Append(minScore).Append(')');
+            sql.Append(") x").Append(cursorOnX);
         }
 
         sql.Append(" ORDER BY x.SortKey ").Append(dir).Append(", x.Id ").Append(dir).Append(" LIMIT @take");
@@ -426,28 +456,49 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         return pairs.Count == 0 ? "FALSE" : $"(s.TrustState, v.ProvenanceState) IN ({string.Join(",", pairs)})";
     }
 
-    /// <summary>Summary aggregates per application, computed in SQL so a page costs one row per application however
-    /// long its history is. Join order fixed from the page's variants (never from the few Sources rows outward).</summary>
+    /// <summary>Summary aggregates per variant and source, computed in SQL so a page costs a few rows per application
+    /// however long its history is; <see cref="SummariesAsync"/> folds them per listed application (merged applications
+    /// included). Join order fixed from the page's variants (never from the few Sources rows outward).</summary>
     internal static string SummarySql =>
         $"""
-         SELECT /*+ JOIN_FIXED_ORDER() */ v.ApplicationId AS AppId, COUNT(DISTINCT v.Id) AS VariantCount, COUNT(DISTINCT s.Id) AS SourceCount,
-                MAX(s.QualityScore) AS Score, MAX(CASE WHEN {VerifiedSql} THEN 1 ELSE 0 END) AS Verified, MAX(ver.UpdateKey) AS UpdatedAt
+         SELECT /*+ JOIN_FIXED_ORDER() */ v.ApplicationId AS OwnerId, v.Id AS VariantId, s.Id AS SourceId, MAX(s.QualityScore) AS Score,
+                MAX(CASE WHEN {VerifiedSql} THEN 1 ELSE 0 END) AS Verified, MAX(ver.UpdateKey) AS UpdatedAt
          FROM Variants v
          JOIN Versions ver ON ver.VariantId = v.Id
          {PublishedFilter.ListingJoins("ver", "")}
-         WHERE v.ApplicationId IN @ids AND {PublishedFilter.Listing("")}
-         GROUP BY v.ApplicationId
+         WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
+         GROUP BY v.ApplicationId, v.Id, s.Id
          """;
 
     /// <summary>The published versions released at one of the given times: the candidates for each application's latest
     /// version (ties at the newest time are broken in code by version ordering, as in the exports).</summary>
     internal static string LatestCandidatesSql =>
         $"""
-         SELECT v.ApplicationId AS AppId, ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt, ver.UpdateKey
+         SELECT v.ApplicationId AS OwnerId, ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt, ver.UpdateKey
          FROM Variants v
          JOIN Versions ver ON ver.VariantId = v.Id
-         WHERE v.ApplicationId IN @ids AND ver.UpdateKey IN @keys AND {PublishedFilter.VersionPublished("ver")}
+         WHERE v.ApplicationId IN @owners AND ver.UpdateKey IN @keys AND {PublishedFilter.VersionPublished("ver")}
          """;
+
+    /// <summary>
+    /// The applications whose variants are listed under <paramref name="targets"/> (unmerged applications), each mapped to
+    /// the target it is listed under: every target itself, and every application whose merge chain ends at one of them
+    /// (<see cref="ApplicationMerges.Resolve"/>, the rule of the exports). Merges are manual decisions, so the merge
+    /// table read here is small; queries then select variants by the indexed owner column and fold rows per target.
+    /// </summary>
+    internal static async Task<IReadOnlyDictionary<long, long>> ListedOwnersAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyCollection<long> targets,
+        CancellationToken ct)
+    {
+        var wanted = targets.ToHashSet();
+        var owners = wanted.ToDictionary(t => t, t => t);
+        var merges = await ApplicationMerges.LoadAsync(c, tx, ct);
+        foreach (var id in merges.Keys)
+        {
+            if (ApplicationMerges.Resolve(id, merges) is { } target && wanted.Contains(target)) owners[id] = target;
+        }
+
+        return owners;
+    }
 
     internal async Task<IReadOnlyList<AppSummary>> SummariesAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> ids, CancellationToken ct)
     {
@@ -457,15 +508,20 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 $"SELECT {AppColumns} FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId WHERE a.Id IN @ids",
                 new { ids }, tx, cancellationToken: ct)))
             .ToDictionary(a => a.Id);
-        var aggregates = (await c.QueryAsync<SummaryRow>(new CommandDefinition(SummarySql, new { ids, grace }, tx, cancellationToken: ct)))
-            .ToDictionary(r => r.AppId);
-        var newest = aggregates.Values.ToDictionary(r => r.AppId, r => r.UpdatedAt.Ticks);
+        var owners = await ListedOwnersAsync(c, tx, ids, ct);
+        var ownerIds = owners.Keys.ToArray();
+        var aggregates = (await c.QueryAsync<SummaryRow>(new CommandDefinition(SummarySql, new { owners = ownerIds, grace }, tx, cancellationToken: ct)))
+            .GroupBy(r => owners[r.OwnerId])
+            .ToDictionary(g => g.Key, g => new Summary(g.Select(r => r.VariantId).Distinct().Count(), g.Select(r => r.SourceId).Distinct().Count(),
+                g.Max(r => r.Score), g.Any(r => r.Verified == 1), g.Max(r => r.UpdatedAt)));
+        var newest = aggregates.ToDictionary(kv => kv.Key, kv => kv.Value.UpdatedAt.Ticks);
         var keys = aggregates.Values.Select(r => DateTime.SpecifyKind(r.UpdatedAt, DateTimeKind.Utc)).Distinct().ToArray();
         var latest = keys.Length == 0
             ? []
-            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { ids, keys, grace }, tx, cancellationToken: ct)))
-            .Where(r => newest.TryGetValue(r.AppId, out var t) && t == r.UpdateKey.Ticks)
-            .GroupBy(r => r.AppId)
+            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { owners = ownerIds, keys, grace }, tx, cancellationToken: ct)))
+            .Select(r => (Target: owners[r.OwnerId], Row: r))
+            .Where(x => newest.TryGetValue(x.Target, out var t) && t == x.Row.UpdateKey.Ticks)
+            .GroupBy(x => x.Target, x => x.Row)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.VersionRaw, VersionOrdering.Instance).ThenByDescending(r => r.VersionId).First());
 
         var result = new List<AppSummary>(ids.Count);
@@ -474,23 +530,29 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             // Unpublished between the statements: never show it.
             if (!apps.TryGetValue(id, out var a) || !aggregates.TryGetValue(id, out var agg) || !latest.TryGetValue(id, out var top)) continue;
             result.Add(new AppSummary(a.Id, a.Name, a.Bundle, a.Developer, a.Subtitle, a.IconUrl, CategorySlug(a.Category), top.VersionRaw,
-                Utc(top.ReleaseDate), (int)agg.VariantCount, (int)agg.SourceCount, agg.Verified == 1, agg.Score is { } m ? (double)m : null,
-                Utc(agg.UpdatedAt)));
+                Utc(top.ReleaseDate), agg.VariantCount, agg.SourceCount, agg.Verified, agg.Score is { } m ? (double)m : null, Utc(agg.UpdatedAt)));
         }
 
         return result;
     }
 
-    private async Task<IReadOnlyList<ListingRow>> ListingsAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> appIds, CancellationToken ct) =>
-        (await c.QueryAsync<ListingRow>(new CommandDefinition($"""
+    /// <summary>The published listings of the given (unmerged) applications, merged applications' listings included and
+    /// reported under the application they are listed under.</summary>
+    private async Task<IReadOnlyList<ListingRow>> ListingsAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> appIds, CancellationToken ct)
+    {
+        var owners = await ListedOwnersAsync(c, tx, appIds, ct);
+        var rows = (await c.QueryAsync<ListingRow>(new CommandDefinition($"""
             SELECT DISTINCT v.ApplicationId AS AppId, v.Id AS VariantId, v.VariantKey, v.Label, v.ModificationType AS Modification,
                    v.ProvenanceState AS Provenance, ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt,
                    s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore
             FROM Variants v
             JOIN Versions ver ON ver.VariantId = v.Id
             {PublishedFilter.ListingJoins("ver", "")}
-            WHERE v.ApplicationId IN @ids AND {PublishedFilter.Listing("")}
-            """, new { ids = appIds, grace = Grace() }, tx, cancellationToken: ct))).ToList();
+            WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
+            """, new { owners = owners.Keys.ToArray(), grace = Grace() }, tx, cancellationToken: ct))).ToList();
+        foreach (var r in rows) r.AppId = owners[r.AppId];
+        return rows;
+    }
 
     /// <summary>Newest first, the same order as the exports: release date (or first seen), version ordering, id.</summary>
     private static ListingRow Latest(IEnumerable<ListingRow> rows) =>
@@ -567,21 +629,23 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 new { id = q.ApplicationId, grace }, tx, cancellationToken: ct));
             if (published == 0) return null;
 
+            // The application's own variants and those of applications merged into it.
+            var owners = (await ListedOwnersAsync(c, tx, [q.ApplicationId], ct)).Keys.ToArray();
             if (q.VariantId is { } vid)
             {
                 var ok = await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
-                    SELECT COUNT(*) FROM Variants v WHERE v.Id = @vid AND v.ApplicationId = @id
+                    SELECT COUNT(*) FROM Variants v WHERE v.Id = @vid AND v.ApplicationId IN @owners
                       AND EXISTS (SELECT 1 FROM Versions ver WHERE ver.VariantId = v.Id AND {PublishedFilter.VersionPublished("ver")})
-                    """, new { vid, id = q.ApplicationId, grace }, tx, cancellationToken: ct));
+                    """, new { vid, owners, grace }, tx, cancellationToken: ct));
                 if (ok == 0) throw new QueryValidationException("variant", "'variant' is not a published variant of this application.");
             }
 
-            var p = new DynamicParameters(new { id = q.ApplicationId, grace, take = q.Limit + 1 });
+            var p = new DynamicParameters(new { owners, grace, take = q.Limit + 1 });
             var sql = new StringBuilder($"""
                 SELECT ver.Id, ver.VariantId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.MinOS, ver.Changelog, ver.FirstSeenAt,
                        {UpdateKey} AS SortKey
                 FROM Versions ver JOIN Variants v ON v.Id = ver.VariantId
-                WHERE v.ApplicationId = @id AND {PublishedFilter.VersionPublished("ver")}
+                WHERE v.ApplicationId IN @owners AND {PublishedFilter.VersionPublished("ver")}
                 """);
             if (q.VariantId is { } variantId)
             {
@@ -632,16 +696,17 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             var merged = await c.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT COUNT(*) FROM Applications WHERE Id = @id AND MergedIntoId IS NULL", new { id }, tx, cancellationToken: ct));
             if (merged == 0) return null;
+            var owners = (await ListedOwnersAsync(c, tx, [id], ct)).Keys.ToArray();
             var rows = (await c.QueryAsync<AppSourceRow>(new CommandDefinition($"""
                 SELECT s.Id AS SourceId, s.Name, s.CanonicalUrl, s.TrustState, COUNT(DISTINCT ver.Id) AS VersionCount,
                        MIN(vs.FirstSeenAt) AS FirstSeenAt, MAX(vs.LastSeenAt) AS LastSeenAt, MIN(vs.AbsentSince IS NOT NULL) AS AllAbsent
                 FROM Variants v
                 JOIN Versions ver ON ver.VariantId = v.Id
                 {PublishedFilter.ListingJoins("ver", "")}
-                WHERE v.ApplicationId = @id AND {PublishedFilter.Listing("")}
+                WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
                 GROUP BY s.Id, s.Name, s.CanonicalUrl, s.TrustState
                 ORDER BY s.Id
-                """, new { id, grace = Grace() }, tx, cancellationToken: ct))).ToList();
+                """, new { owners, grace = Grace() }, tx, cancellationToken: ct))).ToList();
             if (rows.Count == 0) return null;
             return (IReadOnlyList<AppSourceDto>?)rows.Select(r => new AppSourceDto(r.SourceId, r.Name, r.CanonicalUrl,
                 EnumText.Parse<TrustState>(r.TrustState).ToString(), (int)r.VersionCount, Utc(r.FirstSeenAt), Utc(r.LastSeenAt), r.AllAbsent == 1)).ToList();
@@ -711,17 +776,20 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// The /updates keyset query. It walks <c>IX_Versions_UpdateKey</c> backwards (STRAIGHT_JOIN keeps Versions first so
     /// the optimizer cannot start from Applications and sort everything) and stops after one page of published rows;
     /// the cursor is written as a range on the index. A rare category can make the walk longer, never unbounded beyond
-    /// the versions newer than the cursor.
+    /// the versions newer than the cursor. A version of a merged application is listed under the application it is
+    /// merged into (<see cref="PublishedFilter.ListedUnder"/>, primary-key lookups along the chain), with that
+    /// application's name, icon and category and the build's own bundle ID, as in the exports.
     /// </summary>
     internal static string BuildUpdatesSql(UpdatesQuery q, DynamicParameters p, DateTimeOffset now)
     {
         var sql = new StringBuilder($"""
             SELECT {IndexWalkHint} ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt, ver.UpdateKey AS SortKey,
-                   v.Id AS VariantId, v.Label AS VariantLabel, a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle,
+                   v.Id AS VariantId, v.Label AS VariantLabel, a.Id AS AppId, a.Name AS AppName, lu_o.CanonicalBundleId AS Bundle,
                    a.IconUrl, a.Category
             FROM Versions ver
             STRAIGHT_JOIN Variants v ON v.Id = ver.VariantId
-            STRAIGHT_JOIN Applications a ON a.Id = v.ApplicationId
+            {PublishedFilter.ListedUnderJoins("v.ApplicationId", "lu_", "STRAIGHT_JOIN")}
+            STRAIGHT_JOIN Applications a ON a.Id = {PublishedFilter.ListedUnder("lu_")}
             WHERE a.MergedIntoId IS NULL
             """);
         // The category test is cheap and comes before the published EXISTS (MySQL evaluates the AND-list in order).

@@ -17,6 +17,39 @@ public sealed class PublicCatalogApiTests(MySqlFixture db) : IClassFixture<MySql
     private readonly ApiSeed _seed = new(db);
 
     [MySqlFact]
+    public async Task A_merge_target_answers_on_every_app_endpoint()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var good = await _seed.SourceAsync($"Merge good {t}", RightsState.Permitted);
+        var bad = await _seed.SourceAsync($"Merge bad {t}", RightsState.Unknown);
+        var target = $"com.{t}.target";
+        var merged = $"com.{t}.merged";
+        // The target's own listing is unpublished: it is public only through the application merged into it.
+        await _seed.ObserveAsync(bad, Listing(target, $"{t} Target", versions: Version(target, "1.0", host: "bad.example.com")));
+        await _seed.ObserveAsync(good, Listing(merged, $"{t} Merged", versions: Version(merged, "4.2", DateTimeOffset.UtcNow.AddDays(-1))));
+        var targetId = await _seed.AppIdAsync(target);
+        var mergedId = await _seed.AppIdAsync(merged);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = @targetId WHERE Id = @mergedId", new { targetId, mergedId });
+            await c.ExecuteAsync("UPDATE CatalogState SET Revision = Revision + 1 WHERE Id = 1");
+        }
+
+        var detail = await GetAsync<AppDetail>(client, $"/api/v1/apps/{targetId}");
+        Assert.Equal("4.2", Assert.Single(detail.Variants).LatestVersion);
+        Assert.Equal("4.2", Assert.Single(await GetAsync<List<VariantDto>>(client, $"/api/v1/apps/{targetId}/variants")).LatestVersion);
+        var versions = await GetAsync<Page<VersionDto>>(client, $"/api/v1/apps/{targetId}/versions");
+        Assert.Equal(good, Assert.Single(Assert.Single(versions.Items).Downloads).SourceId);
+        Assert.Equal([good], (await GetAsync<List<AppSourceDto>>(client, $"/api/v1/apps/{targetId}/sources")).Select(p => p.SourceId));
+        Assert.Equal([targetId], (await GetAsync<Page<AppSummary>>(client, $"/api/v1/search?q={t}")).Items.Select(a => a.Id));
+        Assert.Equal([targetId], (await GetAsync<Page<AppSummary>>(client, $"/api/v1/sources/{good}/apps")).Items.Select(a => a.Id));
+        foreach (var path in new[] { "", "/variants", "/versions", "/sources" })
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/apps/{mergedId}{path}")).StatusCode);
+    }
+
+    [MySqlFact]
     public async Task Unpermitted_source_is_hidden_everywhere()
     {
         using var factory = new HostFactory(db);
