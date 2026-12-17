@@ -1,0 +1,179 @@
+using System.Globalization;
+using System.Text.Json;
+using Dapper;
+using IPAHub.Infrastructure.Persistence;
+using Microsoft.Extensions.Logging;
+using MySqlConnector;
+
+namespace IPAHub.Infrastructure.Operations;
+
+public sealed record IncidentApplyResult(IReadOnlyList<long> Opened, IReadOnlyList<long> Escalated, IReadOnlyList<long> Resolved, int Notifications);
+
+/// <summary>
+/// Persists incident reconciliation and queues notifications in the same transaction (spec §15). One open incident
+/// per dedup key is guaranteed by the unique OpenDedupKey column (migration 0030), so concurrent evaluators converge.
+/// Notifications go to the outbox for every enabled channel with an enabled subscription to the event; the outbox
+/// dedup key includes the incident id, so a re-opened incident notifies again but a retry never duplicates.
+/// </summary>
+public sealed class IncidentStore(Db db, ILogger<IncidentStore> log)
+{
+    public async Task<IReadOnlyList<OpenIncident>> ListOpenAsync(CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var rows = await c.QueryAsync<(long Id, string Kind, string DedupKey, string Severity)>(new CommandDefinition(
+            "SELECT Id, Kind, DedupKey, Severity FROM Incidents WHERE State = 'Open' ORDER BY Id", cancellationToken: ct));
+        return rows.Select(r => new OpenIncident(r.Id, r.Kind, r.DedupKey, EnumText.Parse<IncidentSeverity>(r.Severity))).ToList();
+    }
+
+    public async Task<IncidentApplyResult> ApplyAsync(IncidentPlan plan, DateTimeOffset now, CancellationToken ct)
+    {
+        var opened = new List<long>();
+        var escalated = new List<long>();
+        var resolved = new List<long>();
+        var notifications = 0;
+        var at = now.UtcDateTime;
+
+        foreach (var u in plan.Update)
+        {
+            await db.InTransactionAsync(async (c, tx) =>
+            {
+                var severityBefore = await c.ExecuteScalarAsync<string?>(new CommandDefinition(
+                    "SELECT Severity FROM Incidents WHERE Id = @Id AND State = 'Open' FOR UPDATE", new { u.Id }, tx, cancellationToken: ct));
+                if (severityBefore is null) return 0;
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE Incidents SET LastSeenAt = GREATEST(LastSeenAt, @at), Severity = @severity, Title = @title, Evidence = @evidence
+                    WHERE Id = @Id AND State = 'Open'
+                    """, new { u.Id, at, severity = u.Condition.Severity.ToString(), title = Cap(u.Condition.Title, 300), evidence = Cap(u.Condition.Evidence, 4000) },
+                    tx, cancellationToken: ct));
+                if (u.Condition.Severity > EnumText.Parse<IncidentSeverity>(severityBefore))
+                {
+                    escalated.Add(u.Id);
+                    notifications += await QueueAsync(c, tx, u.Id, NotificationEvents.IncidentOpened, u.Condition.Kind, u.Condition.Severity, u.Condition.Title,
+                        now, ct);
+                }
+
+                return 0;
+            }, ct);
+        }
+
+        foreach (var cond in plan.Open)
+        {
+            await db.InTransactionAsync(async (c, tx) =>
+            {
+                var param = new
+                {
+                    kind = Cap(cond.Kind, 64),
+                    key = Cap(cond.DedupKey, 191),
+                    severity = cond.Severity.ToString(),
+                    title = Cap(cond.Title, 300),
+                    evidence = Cap(cond.Evidence, 4000),
+                    at,
+                };
+                long? id = null;
+                try
+                {
+                    var inserted = await c.ExecuteAsync(new CommandDefinition("""
+                        INSERT INTO Incidents (Kind, DedupKey, Severity, State, Title, Evidence, OpenedAt, LastSeenAt)
+                        VALUES (@kind, @key, @severity, 'Open', @title, @evidence, @at, @at)
+                        """, param, tx, cancellationToken: ct));
+                    if (inserted == 1)
+                        id = await c.ExecuteScalarAsync<long>(new CommandDefinition("SELECT LAST_INSERT_ID()", transaction: tx, cancellationToken: ct));
+                }
+                catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
+                {
+                    // Another evaluator opened it first: just refresh it.
+                    await c.ExecuteAsync(new CommandDefinition(
+                        "UPDATE Incidents SET LastSeenAt = GREATEST(LastSeenAt, @at) WHERE OpenDedupKey = @key", param, tx, cancellationToken: ct));
+                }
+
+                if (id is { } newId)
+                {
+                    opened.Add(newId);
+                    notifications += await QueueAsync(c, tx, newId, NotificationEvents.IncidentOpened, cond.Kind, cond.Severity, cond.Title, now, ct);
+                }
+
+                return 0;
+            }, ct);
+        }
+
+        foreach (var r in plan.Resolve)
+        {
+            await db.InTransactionAsync(async (c, tx) =>
+            {
+                var row = await c.QuerySingleOrDefaultAsync<(string Kind, string Severity, string Title)?>(new CommandDefinition(
+                    "SELECT Kind, Severity, Title FROM Incidents WHERE Id = @Id AND State = 'Open' FOR UPDATE", new { r.Id }, tx, cancellationToken: ct));
+                if (row is not { } inc) return 0;
+                await c.ExecuteAsync(new CommandDefinition(
+                    "UPDATE Incidents SET State = 'Resolved', ResolvedAt = @at WHERE Id = @Id AND State = 'Open'", new { r.Id, at }, tx,
+                    cancellationToken: ct));
+                resolved.Add(r.Id);
+                notifications += await QueueAsync(c, tx, r.Id, NotificationEvents.IncidentResolved, inc.Kind, EnumText.Parse<IncidentSeverity>(inc.Severity),
+                    inc.Title, now, ct);
+                return 0;
+            }, ct);
+        }
+
+        if (opened.Count + escalated.Count + resolved.Count > 0)
+            log.LogInformation("Incidents: {Opened} opened, {Escalated} escalated, {Resolved} resolved, {Notifications} notifications queued",
+                opened.Count, escalated.Count, resolved.Count, notifications);
+        return new IncidentApplyResult(opened, escalated, resolved, notifications);
+    }
+
+    private sealed class SubscriptionRow
+    {
+        public long ChannelId { get; set; }
+        public string? FilterJson { get; set; }
+    }
+
+    private static async Task<int> QueueAsync(MySqlConnection c, MySqlTransaction tx, long incidentId, string eventType, string kind,
+        IncidentSeverity severity, string title, DateTimeOffset now, CancellationToken ct)
+    {
+        var subs = await c.QueryAsync<SubscriptionRow>(new CommandDefinition("""
+            SELECT s.ChannelId, s.FilterJson FROM Subscriptions s
+            JOIN NotificationChannels ch ON ch.Id = s.ChannelId
+            WHERE s.IsEnabled = 1 AND ch.IsEnabled = 1 AND s.EventType IN @types
+            ORDER BY s.ChannelId
+            """, new { types = NotificationEvents.MatchingSubscriptions(eventType) }, tx, cancellationToken: ct));
+        var channels = subs.Where(s => Matches(s.FilterJson, kind, severity)).Select(s => s.ChannelId).Distinct().ToList();
+        if (channels.Count == 0) return 0;
+
+        var (msgTitle, body) = NotificationText.ForIncident(eventType, kind, severity, title, now);
+        var dedup = string.Create(CultureInfo.InvariantCulture,
+            $"incident:{incidentId}:{(eventType == NotificationEvents.IncidentResolved ? "resolved" : "open:" + severity.ToString().ToLowerInvariant())}");
+        var queued = 0;
+        foreach (var channelId in channels)
+            queued += await c.ExecuteAsync(new CommandDefinition("""
+                INSERT IGNORE INTO NotificationOutbox (ChannelId, DedupKey, EventType, Title, Body, State, Attempts, NextAttemptAt, CreatedAt)
+                VALUES (@channelId, @dedup, @eventType, @msgTitle, @body, 'Pending', 0, @at, @at)
+                """, new { channelId, dedup, eventType, msgTitle, body, at = now.UtcDateTime }, tx, cancellationToken: ct));
+        return queued;
+    }
+
+    /// <summary>Optional subscription filter: <c>{"minSeverity":"Major","kinds":["disk_usage"]}</c>. A malformed filter
+    /// matches nothing rather than everything.</summary>
+    internal static bool Matches(string? filterJson, string kind, IncidentSeverity severity)
+    {
+        if (string.IsNullOrWhiteSpace(filterJson)) return true;
+        try
+        {
+            using var doc = JsonDocument.Parse(filterJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("minSeverity", out var min) && min.ValueKind == JsonValueKind.String)
+            {
+                if (!Enum.TryParse<IncidentSeverity>(min.GetString(), ignoreCase: true, out var minSeverity)) return false;
+                if (severity < minSeverity) return false;
+            }
+
+            if (root.TryGetProperty("kinds", out var kinds) && kinds.ValueKind == JsonValueKind.Array)
+                return kinds.EnumerateArray().Any(k => k.ValueKind == JsonValueKind.String && string.Equals(k.GetString(), kind, StringComparison.Ordinal));
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string? Cap(string? s, int max) => s is null || s.Length <= max ? s : s[..max];
+}
