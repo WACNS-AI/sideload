@@ -125,6 +125,8 @@ public sealed record StatisticsDto(
     DateTimeOffset? LastPublicationAt,
     long CatalogRevision);
 
+/// <summary>Operational status (GET /api/v1/status, /status.json). <c>Commit</c> is the running build's commit
+/// (APP_COMMIT), null when the deployment does not set it.</summary>
 public sealed record StatusDto(
     string Status,
     string Database,
@@ -136,7 +138,8 @@ public sealed record StatusDto(
     int SourcesActive,
     int SourcesDegraded,
     int SourcesOffline,
-    DateTimeOffset GeneratedAt);
+    DateTimeOffset GeneratedAt,
+    string? Commit = null);
 
 public sealed record PublicationStatusDto(long Id, string Generation, long CatalogRevision, DateTimeOffset CreatedAt, double AgeSeconds, int Listings);
 

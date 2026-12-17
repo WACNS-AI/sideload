@@ -90,7 +90,9 @@ public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<Catalo
         }, ct);
     }
 
-    /// <summary>Published applications, variants, versions and links (whole-catalog aggregates).</summary>
+    /// <summary>Published applications, variants, versions and links (whole-catalog aggregates). A merged application's
+    /// listings count under the application it is merged into (<see cref="PublishedFilter.ListedUnder"/>), as in the
+    /// exports; a cyclic or too long merge chain hides them.</summary>
     private Task<CatalogCounts> CountsAsync(CancellationToken ct) =>
         catalog.ReadAsync(async (c, tx) =>
         {
@@ -99,11 +101,11 @@ public sealed class StatusQueries(Db db, CatalogQueries catalog, IOptions<Catalo
                 $"SELECT COUNT(*) FROM Applications a WHERE {PublishedFilter.AppPublished("a")}", new { grace }, tx, cancellationToken: ct));
             var listing = await c.QuerySingleAsync<ListingCounts>(new CommandDefinition($"""
                 SELECT COUNT(DISTINCT v.Id) AS Variants, COUNT(DISTINCT ver.Id) AS Versions, COUNT(DISTINCT l.Id) AS Links
-                FROM Applications a
-                JOIN Variants v ON v.ApplicationId = a.Id
+                FROM Variants v
+                {PublishedFilter.ListedUnderJoins("v.ApplicationId")}
                 JOIN Versions ver ON ver.VariantId = v.Id
                 {PublishedFilter.ListingJoins("ver", "")}
-                WHERE a.MergedIntoId IS NULL AND {PublishedFilter.Listing("")}
+                WHERE {PublishedFilter.ListedUnder()} IS NOT NULL AND {PublishedFilter.Listing("")}
                 """, new { grace }, tx, cancellationToken: ct));
             return new CatalogCounts(apps, listing);
         }, ct);

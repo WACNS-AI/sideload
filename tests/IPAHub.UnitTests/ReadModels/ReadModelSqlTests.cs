@@ -30,7 +30,7 @@ public class ReadModelSqlTests
     {
         var (words, _) = AppList(AppListQuery.Parse(q: "spotify", searchRequired: true));
         Assert.Contains("AND MATCH(a.Name, a.CanonicalBundleId, a.Description) AGAINST (@terms IN BOOLEAN MODE)", words);
-        Assert.DoesNotContain("UNION", words);
+        Assert.DoesNotContain("UNION SELECT", words);
     }
 
     [Theory]
@@ -63,8 +63,41 @@ public class ReadModelSqlTests
         {
             var (sql, _) = AppList(q);
             Assert.DoesNotContain("semijoin", sql);
-            Assert.DoesNotContain("STRAIGHT_JOIN", sql);
+            // The own arm's join order is left to the optimizer (only merge chains, read from the merge index, are fixed).
+            var own = sql[..sql.IndexOf(PublishedFilter.MergeTargets, StringComparison.Ordinal)];
+            Assert.DoesNotContain("st STRAIGHT_JOIN", own);
+            Assert.DoesNotContain("Applications a STRAIGHT_JOIN", own);
+            Assert.DoesNotContain(PublishedFilter.MergedListing("a"), own);
         }
+    }
+
+    [Theory]
+    [InlineData("score")]
+    [InlineData("updated")]
+    [InlineData("name")]
+    [InlineData("created")]
+    public void Merge_targets_are_a_separate_arm_so_the_own_arm_stays_a_semi_join_or_an_index_walk(string sort)
+    {
+        var (sql, _) = AppList(AppListQuery.Parse(sort: sort, source: "7"));
+        // Own arm: the pre-merge predicate, one EXISTS that MySQL can turn into a semi-join from the source.
+        Assert.Contains(PublishedFilter.OwnPublished("a", "pa_", "pa_s.Id = @sourceId"), sql);
+        Assert.DoesNotContain(PublishedFilter.AppPublished("a", "pa_", "pa_s.Id = @sourceId"), sql);
+        // Merge arm: driven from the merge targets, never overlapping the own arm.
+        Assert.Contains($"FROM {PublishedFilter.MergeTargets} STRAIGHT_JOIN Applications a ON a.Id = mt.Id WHERE " +
+                        PublishedFilter.MergeOnlyPublished("a", "pa_", "pa_s.Id = @sourceId"), sql);
+        Assert.Contains(" UNION ALL (SELECT a.Id, ", sql);
+        Assert.EndsWith("LIMIT @take", sql);
+    }
+
+    [Fact]
+    public void The_own_arm_of_a_name_list_carries_its_cursor_order_and_limit()
+    {
+        var first = AppListQuery.Parse(sort: "name");
+        var cursor = PageCursor.Of(first.CursorSort, "Mango", 42).Encode();
+        var (sql, p) = AppList(AppListQuery.Parse(sort: "name", cursor: cursor));
+        Assert.Contains("AND (a.Name > @ck OR (a.Name = @ck AND a.Id > @cid)) ORDER BY a.Name ASC, a.Id ASC LIMIT @take) UNION ALL", sql);
+        Assert.Contains(") x WHERE (x.SortKey > @ck OR (x.SortKey = @ck AND x.Id > @cid)) ORDER BY x.SortKey ASC, x.Id ASC LIMIT @take", sql);
+        Assert.Equal("Mango", p.Get<string>("ck"));
     }
 
     [Fact]
@@ -92,7 +125,9 @@ public class ReadModelSqlTests
         var (byUpdate, _) = AppList(AppListQuery.Parse(minScore: "80"));
         Assert.Contains("AND st.Score >= @minScore", byUpdate);
         var (byName, p) = AppList(AppListQuery.Parse(minScore: "80", sort: "name"));
-        Assert.Contains("COALESCE((SELECT st.Score FROM PublicAppStats st WHERE st.ApplicationId = a.Id), COALESCE((SELECT MAX(sc_s.QualityScore)", byName);
+        Assert.Contains("COALESCE((SELECT st.Score FROM PublicAppStats st WHERE st.ApplicationId = a.Id), GREATEST(COALESCE((SELECT MAX(sc_s.QualityScore)", byName);
+        // The live score counts the listings of merged applications too (same definition as the projection).
+        Assert.Contains("FROM Applications sc_m1 STRAIGHT_JOIN Variants sc_var", byName);
         Assert.Equal(80m, p.Get<decimal>("minScore"));
         Assert.True(CatalogQueries.UsesProjection(AppListQuery.Parse(minScore: "80", sort: "name")));
         Assert.False(CatalogQueries.UsesProjection(AppListQuery.Parse(sort: "name")));
@@ -109,12 +144,40 @@ public class ReadModelSqlTests
         Assert.Contains("AND ver.UpdateKey <= @ck AND (ver.UpdateKey < @ck OR ver.Id < @cid)", sql);
         Assert.EndsWith("ORDER BY ver.UpdateKey DESC, ver.Id DESC LIMIT @take", sql);
         Assert.DoesNotContain("COALESCE(ver.ReleaseDate", sql);
+        // A merged application's versions are listed under the application it is merged into.
+        Assert.Contains($"STRAIGHT_JOIN Applications a ON a.Id = {PublishedFilter.ListedUnder("lu_")}", sql);
+        Assert.Contains("STRAIGHT_JOIN Applications lu_o ON lu_o.Id = v.ApplicationId", sql);
+    }
+
+    [Fact]
+    public void Listed_under_resolves_a_merge_chain_like_the_reader()
+    {
+        var joins = PublishedFilter.ListedUnderJoins("v.ApplicationId");
+        Assert.StartsWith("JOIN Applications lu_o ON lu_o.Id = v.ApplicationId LEFT JOIN Applications lu_t1 ON lu_t1.Id = lu_o.MergedIntoId", joins);
+        Assert.Contains($"lu_t{IPAHub.Infrastructure.Persistence.ApplicationMerges.MaxDepth} ON", joins);
+        Assert.DoesNotContain($"lu_t{IPAHub.Infrastructure.Persistence.ApplicationMerges.MaxDepth + 1}", joins);
+        Assert.Equal("(CASE WHEN lu_o.MergedIntoId IS NULL THEN lu_o.Id WHEN lu_t1.MergedIntoId IS NULL THEN lu_t1.Id " +
+                     "WHEN lu_t2.MergedIntoId IS NULL THEN lu_t2.Id WHEN lu_t3.MergedIntoId IS NULL THEN lu_t3.Id END)", PublishedFilter.ListedUnder());
+    }
+
+    [Fact]
+    public void Merge_arms_are_driven_from_the_merge_index()
+    {
+        var merged = PublishedFilter.MergedListing("a");
+        Assert.StartsWith("(EXISTS (SELECT 1 FROM Applications pa_m1 STRAIGHT_JOIN Variants pa_var ON pa_var.ApplicationId = pa_m1.Id", merged);
+        Assert.Contains("STRAIGHT_JOIN DownloadLinks pa_l ON pa_l.VersionId = pa_ver.Id AND pa_l.SourceId = pa_vs.SourceId WHERE pa_m1.MergedIntoId = a.Id", merged);
+        Assert.DoesNotContain(" JOIN Sources pa_s ON pa_s.Id = pa_vs.SourceId JOIN", merged.Replace("STRAIGHT_JOIN", "SJ", StringComparison.Ordinal));
+        // Own OR merged is the full predicate; own AND NOT own-only is the disjoint merge arm.
+        Assert.Equal($"a.MergedIntoId IS NULL AND ({PublishedFilter.OwnListing("a")} OR {merged[1..^1]})", PublishedFilter.AppPublished("a"));
+        Assert.Equal($"a.MergedIntoId IS NULL AND NOT {PublishedFilter.OwnListing("a")} AND {merged}", PublishedFilter.MergeOnlyPublished("a"));
     }
 
     [Fact]
     public void Summary_aggregates_in_sql_with_the_verified_rule_from_the_policy()
     {
-        Assert.Contains("GROUP BY v.ApplicationId", CatalogQueries.SummarySql);
+        Assert.Contains("GROUP BY v.ApplicationId, v.Id, s.Id", CatalogQueries.SummarySql);
+        Assert.Contains("WHERE v.ApplicationId IN @owners", CatalogQueries.SummarySql);
+        Assert.Contains("WHERE v.ApplicationId IN @owners", CatalogQueries.LatestCandidatesSql);
         Assert.Contains("(s.TrustState, v.ProvenanceState) IN (('PublisherVerified','Verified'))", CatalogQueries.SummarySql);
     }
 }

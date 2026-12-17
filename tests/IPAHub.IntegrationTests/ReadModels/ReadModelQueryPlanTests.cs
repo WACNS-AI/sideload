@@ -24,6 +24,11 @@ public sealed class QueryPlanFixture : IAsyncLifetime
     public const string RareTag = "rareplantag";
     public double RefreshMs { get; private set; }
     public double SeedMs { get; private set; }
+    /// <summary>An application published only through an application merged into it (its own listings come from the
+    /// unpublished source).</summary>
+    public long MergeOnlyTarget { get; private set; }
+    /// <summary>Applications merged away (one hop, and a two-hop chain): never listed themselves.</summary>
+    public IReadOnlyList<long> MergedAway { get; private set; } = [];
 
     public async Task InitializeAsync()
     {
@@ -72,6 +77,18 @@ public sealed class QueryPlanFixture : IAsyncLifetime
                    SHA2(CONCAT('https://dl.example.com/plan/', vs.VersionId, '.ipa'), 256), 'Available', 'Permitted', vs.FirstSeenAt, vs.LastSeenAt
             FROM VersionSources vs JOIN Versions ver ON ver.Id = vs.VersionId
             """, commandTimeout: 600);
+        // A few merges, as an operator makes them: one hop into a published app, a two-hop chain, and a merge into an
+        // app whose own listings are all unpublished (published only through the merge). Plans must stay cheap with
+        // merges present, not only in a catalog without any.
+        var first = await c.ExecuteScalarAsync<long>("SELECT MIN(Id) FROM Applications WHERE CanonicalBundleId LIKE 'com.plan.%'");
+        long Pick(int offset, int mod10) => Enumerable.Range(0, 10).Select(k => first + offset + k).First(id => id % 10 == mod10);
+        var (a, b) = (Pick(100, 1), Pick(100, 4));
+        var (chainStart, chainMiddle, chainEnd) = (Pick(200, 2), Pick(200, 3), Pick(200, 4));
+        var (mergeOnly, merged) = (Pick(300, 0), Pick(300, 9));
+        foreach (var (from, into) in new[] { (a, b), (chainStart, chainMiddle), (chainMiddle, chainEnd), (merged, mergeOnly) })
+            await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = @into WHERE Id = @from", new { from, into });
+        MergeOnlyTarget = mergeOnly;
+        MergedAway = [a, chainStart, chainMiddle, merged];
         await c.ExecuteAsync("UPDATE CatalogState SET Revision = Revision + 1 WHERE Id = 1");
         foreach (var table in new[] { "Applications", "Variants", "Versions", "VersionSources", "DownloadLinks", "Sources" })
             await c.ExecuteAsync($"ANALYZE TABLE {table}");
@@ -216,6 +233,44 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
         Assert.Equal(QueryPlanFixture.SmallSourceApps, small.Items.Count);
         var tagged = await h.Catalog.ListAppsAsync(AppListQuery.Parse(sort: sort, tag: QueryPlanFixture.RareTag), CancellationToken.None);
         Assert.Equal(QueryPlanFixture.SmallSourceApps, tagged.Items.Count);
+    }
+
+    [MySqlTheory]
+    [InlineData("name")]
+    [InlineData("score")]
+    [InlineData("updated")]
+    public async Task Merge_targets_are_listed_through_a_cheap_arm(string sort)
+    {
+        // A page that starts right at the merge-only target: it comes from the merge arm, merged-away apps never appear.
+        using var h = new ReadModelHarness(fixture.Db);
+        var detail = await h.Catalog.GetAppAsync(fixture.MergeOnlyTarget, CancellationToken.None);
+        Assert.NotNull(detail);
+        var first = AppListQuery.Parse(sort: sort, order: "asc");
+        object key = sort switch
+        {
+            "name" => detail.Name,
+            "score" => 90m,
+            _ => detail.UpdatedAt.UtcDateTime,
+        };
+        var cursor = key switch
+        {
+            string n => PageCursor.Of(first.CursorSort, n, fixture.MergeOnlyTarget - 1),
+            decimal m => PageCursor.Of(first.CursorSort, m, fixture.MergeOnlyTarget - 1),
+            _ => PageCursor.Of(first.CursorSort, (DateTime)key, fixture.MergeOnlyTarget - 1),
+        };
+        var query = AppListQuery.Parse(sort: sort, order: "asc", cursor: cursor.Encode(), limit: "5");
+        var page = await h.Catalog.ListAppsAsync(query, CancellationToken.None);
+        Assert.Equal(fixture.MergeOnlyTarget, page.Items[0].Id);
+        Assert.Equal(90, page.Items[0].QualityScore);
+
+        var p = Params(query.Limit);
+        var read = await RowsReadAsync(CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, QueryPlanFixture.Apps + 100L), p);
+        output.WriteLine($"sort={sort} page at the merge-only target: {read} rows read");
+        Assert.True(read < 3000, $"sort={sort}: {read} rows read");
+
+        foreach (var id in fixture.MergedAway) Assert.Null(await h.Catalog.GetAppAsync(id, CancellationToken.None));
+        var browse = await h.Catalog.ListAppsAsync(AppListQuery.Parse(sort: sort, limit: "100"), CancellationToken.None);
+        Assert.DoesNotContain(browse.Items, a => fixture.MergedAway.Contains(a.Id));
     }
 
     [MySqlFact]

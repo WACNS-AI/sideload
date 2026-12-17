@@ -140,18 +140,16 @@ public static class PublicApiEndpoints
         api.MapPost("/sources/submit", async (SubmitSourceRequest? body, PublicSubmissions submissions, CancellationToken ct) =>
             {
                 var result = await submissions.SubmitAsync(PublicSubmissions.Validate(body), ct);
-                return result.Outcome switch
-                {
-                    SubmitOutcome.Created => Results.Json(result.Response, statusCode: StatusCodes.Status202Accepted),
-                    SubmitOutcome.ExistingCandidate => Results.Ok(result.Response),
-                    _ => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already known",
-                        detail: "This repository is already registered with IPAHub."),
-                };
+                // New and repeated submissions get the same answer: whether a URL was submitted before, or belongs to a
+                // source that is not public, is not revealed. Only a source the public directory lists is a 409.
+                return result.Outcome == SubmitOutcome.ListedSource
+                    ? Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",
+                        detail: "This repository is already listed in the public sources directory.")
+                    : Results.Json(result.Response, statusCode: StatusCodes.Status202Accepted);
             })
             .Write("PublicSubmitSource", "Submissions",
                 "Submit a repository URL for review. Creates a discovery candidate only; nothing is listed before review.")
             .Produces<SubmitSourceResponse>(StatusCodes.Status202Accepted)
-            .Produces<SubmitSourceResponse>()
             .ProducesProblem(StatusCodes.Status409Conflict);
 
         api.MapPost("/reports", async (ReportRequest? body, PublicSubmissions submissions, HttpContext http, CancellationToken ct) =>
@@ -166,9 +164,9 @@ public static class PublicApiEndpoints
         return app;
     }
 
-    /// <summary><see cref="StatusDto"/> plus <c>commit</c>: the running build's commit from APP_COMMIT (null when unset).</summary>
-    private static async Task<IResult> Status(StatusQueries q, TimeProvider clock, IConfiguration config,
-        Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, CancellationToken ct)
+    /// <summary><see cref="StatusDto"/> with <see cref="StatusDto.Commit"/>: the running build's commit from APP_COMMIT
+    /// (null when unset).</summary>
+    private static async Task<IResult> Status(StatusQueries q, TimeProvider clock, IConfiguration config, CancellationToken ct)
     {
         var commit = HealthEndpoints.RunningCommit(config);
         if (await q.StatusAsync(ct) is not { } s)
@@ -179,9 +177,7 @@ public static class PublicApiEndpoints
                     ["status"] = "down", ["database"] = "down", ["generatedAt"] = clock.GetUtcNow(), ["commit"] = commit,
                 });
 
-        var body = System.Text.Json.JsonSerializer.SerializeToNode(s, json.Value.SerializerOptions)!.AsObject();
-        body["commit"] = commit;
-        return Results.Json(body, json.Value.SerializerOptions);
+        return Results.Ok(s with { Commit = commit });
     }
 
     private static async Task<IResult> Ok<T>(Task<T> work) => Results.Ok(await work);

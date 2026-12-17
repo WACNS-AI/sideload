@@ -50,10 +50,11 @@ public enum SubmitOutcome
 {
     /// <summary>A new discovery candidate was created and queued for validation.</summary>
     Created,
-    /// <summary>The URL was already submitted or discovered; the existing candidate is returned.</summary>
+    /// <summary>The URL was already submitted or discovered; the existing candidate is returned (with the same neutral
+    /// state and message as <see cref="Created"/>).</summary>
     ExistingCandidate,
-    /// <summary>The URL (or an alias of it) is already a registered source.</summary>
-    KnownSource,
+    /// <summary>The URL (or an alias of it) is a source the public directory already lists.</summary>
+    ListedSource,
 }
 
 public sealed record SubmitResult(SubmitOutcome Outcome, SubmitSourceResponse? Response);
@@ -62,6 +63,12 @@ public sealed record SubmitResult(SubmitOutcome Outcome, SubmitSourceResponse? R
 /// Public write paths: source submissions and reports (spec §12). A submission only ever creates a
 /// <c>DiscoveryCandidates</c> row (state Discovered, SubmittedBy "public") and a Discovery job; it never creates a
 /// source. No IP address is stored.
+/// <para>The answer never reveals what the public API does not already show. Only a source the public directory lists
+/// (<see cref="PublishedFilter.Source"/>) is answered as already listed. The URL of a pending, quarantined, blocked or
+/// retired source (or an alias of one) is handled like any new URL: it becomes a candidate that discovery marks as a
+/// duplicate of the existing source, so a probe cannot tell it from an unknown repository. A URL that was already
+/// submitted gets the same neutral state and message as a new one, never the candidate's internal review state
+/// (Rejected, Duplicate, Approved would each tell something about the operator's sources).</para>
 /// </summary>
 public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hasher, TimeProvider clock)
 {
@@ -70,6 +77,13 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
     public const int MinMessageLength = 10;
     public const int MaxMessageLength = 4000;
     public const string SubmittedBy = "public";
+
+    /// <summary>The public state of every accepted submission, new or repeated.</summary>
+    public const string ReceivedState = "Received";
+
+    /// <summary>The message of every accepted submission: true whatever happened to an earlier submission of the URL.</summary>
+    public const string ReceivedMessage =
+        "Thank you. Every submitted repository is validated and reviewed before anything is listed; submitting it again does not change or repeat the review.";
 
     public static readonly IReadOnlyList<string> ReportKinds = ["abuse", "correction", "takedown", "broken_link", "other"];
     public static readonly IReadOnlyList<string> ReportTargets = ["application", "variant", "version", "source", "download"];
@@ -121,10 +135,11 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
     {
         var now = clock.GetUtcNow();
         await using var c = await db.OpenAsync(ct);
-        var known = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
-            SELECT (SELECT COUNT(*) FROM Sources WHERE UrlHash = @h) + (SELECT COUNT(*) FROM SourceAliases WHERE UrlHash = @h)
+        var listed = await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
+            SELECT (SELECT COUNT(*) FROM Sources s WHERE s.UrlHash = @h AND {PublishedFilter.Source("s")})
+                 + (SELECT COUNT(*) FROM SourceAliases sa JOIN Sources s ON s.Id = sa.SourceId WHERE sa.UrlHash = @h AND {PublishedFilter.Source("s")})
             """, new { h = s.UrlHash }, cancellationToken: ct));
-        if (known > 0) return new SubmitResult(SubmitOutcome.KnownSource, null);
+        if (listed > 0) return new SubmitResult(SubmitOutcome.ListedSource, null);
 
         // Race-safe against the unique UrlHash: INSERT IGNORE, then read back whichever row won.
         var inserted = await c.ExecuteAsync(new CommandDefinition("""
@@ -139,20 +154,19 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
             s.Evidence,
             now = now.UtcDateTime,
         }, cancellationToken: ct));
-        var (id, state) = await c.QuerySingleAsync<(long, string)>(new CommandDefinition(
-            "SELECT Id, State FROM DiscoveryCandidates WHERE UrlHash = @h", new { h = s.UrlHash }, cancellationToken: ct));
+        var id = await c.QuerySingleAsync<long>(new CommandDefinition(
+            "SELECT Id FROM DiscoveryCandidates WHERE UrlHash = @h", new { h = s.UrlHash }, cancellationToken: ct));
+        var response = new SubmitSourceResponse(id, ReceivedState, ReceivedMessage);
 
         if (inserted == 0)
         {
             await c.ExecuteAsync(new CommandDefinition("UPDATE DiscoveryCandidates SET LastSeenAt = @now WHERE Id = @id",
                 new { now = now.UtcDateTime, id }, cancellationToken: ct));
-            return new SubmitResult(SubmitOutcome.ExistingCandidate,
-                new SubmitSourceResponse(id, state, "This repository has already been submitted and is awaiting review."));
+            return new SubmitResult(SubmitOutcome.ExistingCandidate, response);
         }
 
         await jobs.EnqueueAsync(JobType.Discovery, id, $"candidate:{id}", now, priority: 200, payloadJson: null, ct);
-        return new SubmitResult(SubmitOutcome.Created,
-            new SubmitSourceResponse(id, state, "Thank you. The repository will be validated and reviewed before anything is listed."));
+        return new SubmitResult(SubmitOutcome.Created, response);
     }
 
     /// <summary>Validated report fields.</summary>

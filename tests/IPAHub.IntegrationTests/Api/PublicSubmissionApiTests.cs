@@ -33,7 +33,7 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
             new SubmitSourceRequest($"https://Repo.Example.com/{t}/apps.json?sig=secret", "Great repo", "me@example.com", true));
         Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
         var body = JsonSerializer.Deserialize<SubmitSourceResponse>(await created.Content.ReadAsStringAsync(), Json)!;
-        Assert.Equal("Discovered", body.State);
+        Assert.Equal("Received", body.State);
         Assert.Equal("no-store", created.Headers.CacheControl?.ToString());
 
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
@@ -49,13 +49,13 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
             Assert.Equal(("Discovery", body.CandidateId, "Pending"), job);
         }
 
-        // Same URL in another spelling: the existing candidate, no second row or job.
+        // Same URL in another spelling: the existing candidate, no second row or job, and the same answer as a new one.
         var again = await PostAsync(client, "/api/v1/sources/submit", new SubmitSourceRequest($"https://repo.example.com:443/{t}/apps.json?sig=secret#x", null, null, true));
-        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
-        Assert.Equal(body.CandidateId, JsonSerializer.Deserialize<SubmitSourceResponse>(await again.Content.ReadAsStringAsync(), Json)!.CandidateId);
+        Assert.Equal(HttpStatusCode.Accepted, again.StatusCode);
+        Assert.Equal(body, JsonSerializer.Deserialize<SubmitSourceResponse>(await again.Content.ReadAsStringAsync(), Json)!);
         Assert.Equal(1, await Count("SELECT COUNT(*) FROM DiscoveryCandidates WHERE Url LIKE CONCAT('%', @t, '%')", new { t }));
 
-        // A URL that is already a source: 409.
+        // A URL that is a source of the public directory: 409.
         var existing = await _seed.SourceAsync($"Known {t}", RightsState.Permitted);
         string url;
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
@@ -76,6 +76,52 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
         // Sixth submission within the hour is rate-limited.
         Assert.Equal(HttpStatusCode.TooManyRequests,
             (await PostAsync(client, "/api/v1/sources/submit", new SubmitSourceRequest($"https://repo.example.com/{t}/x.json", null, null, true))).StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task Submit_does_not_reveal_unpublished_sources_or_review_outcomes()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var blocked = await _seed.SourceAsync($"Blocked {t}", RightsState.Permitted, SourceStatus.Active, TrustState.Blocked);
+        var pending = await _seed.SourceAsync($"Pending {t}", RightsState.Permitted, SourceStatus.PendingApproval);
+        string blockedUrl, pendingUrl;
+        var aliasUrl = $"https://alias.example.com/{t}/repo.json";
+        var rejectedUrl = $"https://repo.example.com/{t}/rejected.json";
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            blockedUrl = await c.ExecuteScalarAsync<string>("SELECT CanonicalUrl FROM Sources WHERE Id = @blocked", new { blocked }) ?? "";
+            pendingUrl = await c.ExecuteScalarAsync<string>("SELECT CanonicalUrl FROM Sources WHERE Id = @pending", new { pending }) ?? "";
+            await c.ExecuteAsync("INSERT INTO SourceAliases (SourceId, Url, UrlHash, CreatedAt) VALUES (@blocked, @aliasUrl, @hash, UTC_TIMESTAMP(6))",
+                new { blocked, aliasUrl, hash = UrlCanonicalizer.Hash(aliasUrl) });
+            await c.ExecuteAsync("""
+                INSERT INTO DiscoveryCandidates (Url, UrlHash, SubmittedBy, State, FirstSeenAt, LastSeenAt)
+                VALUES (@rejectedUrl, @hash, 'public', 'Rejected', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
+                """, new { rejectedUrl, hash = UrlCanonicalizer.Hash(rejectedUrl) });
+        }
+
+        var unknown = await PostAsync(client, "/api/v1/sources/submit", new SubmitSourceRequest($"https://repo.example.com/{t}/new.json", null, null, true));
+        Assert.Equal(HttpStatusCode.Accepted, unknown.StatusCode);
+        var expected = JsonSerializer.Deserialize<SubmitSourceResponse>(await unknown.Content.ReadAsStringAsync(), Json)!;
+
+        // A blocked or pending source, an alias of one, and an already rejected candidate: answered exactly like an
+        // unknown URL (status, state, message); only the candidate id differs.
+        foreach (var url in new[] { blockedUrl, pendingUrl, aliasUrl, rejectedUrl })
+        {
+            var resp = await PostAsync(client, "/api/v1/sources/submit", new SubmitSourceRequest(url, null, null, true));
+            var text = await resp.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.Accepted, resp.StatusCode);
+            var body = JsonSerializer.Deserialize<SubmitSourceResponse>(text, Json)!;
+            Assert.Equal((expected.State, expected.Message), (body.State, body.Message));
+            Assert.DoesNotContain("Rejected", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("registered", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("awaiting", text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The unpublished source's URL became a candidate for discovery to mark as a duplicate; no source was created.
+        Assert.Equal(1, await Count("SELECT COUNT(*) FROM DiscoveryCandidates WHERE UrlHash = @h", new { h = UrlCanonicalizer.Hash(blockedUrl) }));
+        Assert.Equal("Rejected", await Scalar<string>("SELECT State FROM DiscoveryCandidates WHERE UrlHash = @h", new { h = UrlCanonicalizer.Hash(rejectedUrl) }));
     }
 
     [MySqlFact]
@@ -221,5 +267,11 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
     {
         await using var c = await db.Db.OpenAsync(CancellationToken.None);
         return await c.ExecuteScalarAsync<long>(sql, args);
+    }
+
+    private async Task<T?> Scalar<T>(string sql, object? args = null)
+    {
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        return await c.ExecuteScalarAsync<T>(sql, args);
     }
 }
