@@ -206,6 +206,7 @@
     this.errors = p.errors && typeof p.errors === 'object' ? p.errors : null;
     this.correlationId = correlationId || null;
     this.retryAfter = retryAfter || null;
+    this.body = problem === undefined ? null : problem;
     this.message = this.title + (this.detail ? ': ' + this.detail : '');
   }
   ApiError.prototype = Object.create(Error.prototype);
@@ -662,7 +663,8 @@
           if (submit.querySelector('.spinner-border')) submit.textContent = label;
           if (!submit.dataset.locked) submit.disabled = false;
           if (res && res.keepOpen) return;
-          result = res === undefined ? true : res;
+          // 202/204 responses have no body (api() resolves null): that is still a success.
+          result = res === undefined || res === null ? true : res;
           bsModal.hide();
         }, function (err) {
           busy = false;
@@ -873,7 +875,12 @@
       clear(problem);
       api('GET', '/auth/csrf', { allow401: true }).then(function (r) {
         state.csrf = r && r.token ? r.token : null;
-        return api('POST', '/auth/login', { body: { userName: userName, password: password, totpCode: code }, allow401: true });
+        return api('POST', '/auth/login', { body: { userName: userName, password: password, totpCode: code }, allow401: true }).then(null, function (err) {
+          // The contract does not fix the status code of a refused sign-in: accept a LoginResponse body on 4xx too.
+          var b = err.body;
+          if (b && typeof b === 'object' && (typeof b.mfaRequired === 'boolean' || typeof b.success === 'boolean')) return b;
+          throw err;
+        });
       }).then(function (res) {
         if (res && res.success) {
           pass.value = '';

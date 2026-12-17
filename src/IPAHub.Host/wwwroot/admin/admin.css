@@ -12,6 +12,7 @@
   --bs-link-color: var(--ih-link);
   --bs-link-hover-color: var(--ih-link);
   --bs-link-color-rgb: 67, 56, 202;
+  --bs-code-color: var(--ih-text); /* Bootstrap's pink code text is 4.5:1 at best on light surfaces */
   --bs-border-radius: var(--ih-radius-sm);
   --bs-border-radius-lg: var(--ih-radius-lg);
   --ih-sidebar-width: 15.5rem;
@@ -29,6 +30,7 @@
   --bs-link-color: var(--ih-link);
   --bs-link-hover-color: var(--ih-link);
   --bs-link-color-rgb: 165, 180, 252;
+  --bs-code-color: var(--ih-text);
 }
 
 body {
@@ -79,6 +81,50 @@ a { color: var(--ih-link); }
   --bs-btn-hover-color: #fff;
   --bs-btn-active-bg: var(--ih-btn-primary-hover);
   --bs-btn-active-color: #fff;
+}
+/* Outline buttons: Bootstrap's defaults fall below 4.5:1 on the dark surfaces, so take colors from the tokens. */
+.btn-outline-secondary {
+  --bs-btn-color: var(--ih-text);
+  --bs-btn-border-color: var(--ih-text-muted);
+  --bs-btn-hover-color: var(--ih-text);
+  --bs-btn-hover-bg: var(--ih-surface-2);
+  --bs-btn-hover-border-color: var(--ih-text);
+  --bs-btn-active-color: var(--ih-text);
+  --bs-btn-active-bg: var(--ih-surface-2);
+  --bs-btn-active-border-color: var(--ih-text);
+  --bs-btn-disabled-color: var(--ih-text-muted);
+  --bs-btn-disabled-border-color: var(--ih-border);
+}
+.btn-outline-danger {
+  --bs-btn-color: #B91C1C;
+  --bs-btn-border-color: #B91C1C;
+  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-bg: #B91C1C;
+  --bs-btn-hover-border-color: #B91C1C;
+  --bs-btn-active-color: #fff;
+  --bs-btn-active-bg: #991B1B;
+  --bs-btn-active-border-color: #991B1B;
+  --bs-btn-disabled-color: #B91C1C;
+  --bs-btn-disabled-border-color: #B91C1C;
+}
+[data-bs-theme="dark"] .btn-outline-danger {
+  --bs-btn-color: #FCA5A5;
+  --bs-btn-border-color: #F87171;
+  --bs-btn-hover-color: #fff;
+  --bs-btn-hover-bg: #B91C1C;
+  --bs-btn-hover-border-color: #B91C1C;
+  --bs-btn-disabled-color: #FCA5A5;
+  --bs-btn-disabled-border-color: #F87171;
+}
+.btn-danger {
+  --bs-btn-bg: #B91C1C;
+  --bs-btn-border-color: #B91C1C;
+  --bs-btn-hover-bg: #991B1B;
+  --bs-btn-hover-border-color: #991B1B;
+  --bs-btn-active-bg: #991B1B;
+  --bs-btn-active-border-color: #991B1B;
+  --bs-btn-disabled-bg: #B91C1C;
+  --bs-btn-disabled-border-color: #B91C1C;
 }
 .btn:focus-visible, .form-control:focus, .form-select:focus, .form-check-input:focus, .nav-link:focus-visible, .dropdown-item:focus-visible, summary:focus-visible {
   outline: none;
@@ -138,8 +184,7 @@ a { color: var(--ih-link); }
   min-height: 2.5rem;
 }
 .ih-nav .nav-link:hover { background: var(--ih-surface-2); }
-.ih-nav .nav-link.active { background: var(--ih-primary); color: #fff; font-weight: 600; }
-[data-bs-theme="dark"] .ih-nav .nav-link.active { background: var(--ih-btn-primary); }
+.ih-nav .nav-link.active { background: var(--ih-btn-primary); color: #fff; font-weight: 600; }
 
 /* ---------- page head, sections, cards */
 .ih-page-head { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; }

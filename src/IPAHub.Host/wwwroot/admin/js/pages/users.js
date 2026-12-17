@@ -68,7 +68,7 @@
           onSubmit: function (v) {
             return IH.api('POST', '/admin/users', { body: { userName: v.userName, password: v.password, roles: v.roles, reason: v.reason } });
           }
-        }).then(function (u) { if (u) { IH.flash('User ' + (u.userName || '') + ' created.'); users.reload(); } });
+        }).then(function (u) { if (u) { IH.flash(u.userName ? 'User ' + u.userName + ' created.' : 'User created.'); users.reload(); } });
       });
 
       function editRoles(u) {
@@ -150,6 +150,10 @@
         }).then(function (created) {
           if (!created) return;
           keys.reload();
+          if (typeof created !== 'object' || !created.key) {
+            IH.flash('The key was created, but the server did not return it. Revoke it and create a new one.', 'danger');
+            return;
+          }
           var secret = created.secret;
           created.secret = null;
           if (secret) {

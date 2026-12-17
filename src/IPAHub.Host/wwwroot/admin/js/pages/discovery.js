@@ -82,7 +82,7 @@
           }
         }).then(function (src) {
           if (!src) return;
-          IH.flash('Approved. Source "' + (src.name || IH.redactUrl(src.url)) + '" was created with rights ' + src.rights + '.');
+          IH.flash(src.id ? 'Approved. Source "' + (src.name || IH.redactUrl(src.url)) + '" was created with rights ' + src.rights + '.' : 'Candidate #' + c.id + ' approved.');
           list.refresh();
         });
       }

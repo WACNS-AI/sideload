@@ -124,6 +124,7 @@
           onSubmit: function (vals, ctx) {
             if (previewed === null) {
               return IH.api('POST', '/admin/sources/bulk', { body: { ids: ids, action: action.value, reason: vals.reason, preview: true } }).then(function (r) {
+                if (!r || typeof r.affected !== 'number') throw new IH.ApiError(-1, { title: 'Unexpected response', detail: 'The preview did not return an affected count, so nothing was applied.' });
                 previewed = r.affected;
                 ctx.showNote(h('div', { 'class': 'alert ' + (r.affected > 0 ? 'alert-warning' : 'alert-info') + ' ih-preview', role: 'status' },
                   h('strong', { text: r.affected + ' of ' + ids.length + ' selected sources will change. ' }),
@@ -137,7 +138,8 @@
           }
         }).then(function (r) {
           if (!r) return;
-          IH.flash(action.label + ': ' + r.affected + ' source' + (r.affected === 1 ? '' : 's') + ' changed.');
+          var n = typeof r === 'object' && typeof r.affected === 'number' ? r.affected : null;
+          IH.flash(n === null ? action.label + ' applied.' : action.label + ': ' + n + ' source' + (n === 1 ? '' : 's') + ' changed.');
           resetSelection();
           list.refresh();
         });
@@ -160,7 +162,7 @@
           }
         }).then(function (s) {
           if (!s) return;
-          IH.flash('Source "' + (s.name || s.url) + '" added.');
+          IH.flash(s.id ? 'Source "' + (s.name || IH.redactUrl(s.url)) + '" added.' : 'Source added.');
           list.reload();
           if (s.id) openPanel(s.id);
         });
@@ -335,8 +337,8 @@
             return IH.api('PATCH', '/admin/sources/' + s.id, { body: body });
           }
           function done(updated) {
-            IH.flash('Saved ' + (updated.name || 'source #' + updated.id) + ': ' + changes.join(', ') + '.');
-            renderPanel(updated);
+            IH.flash('Saved ' + (s.name || 'source #' + s.id) + ': ' + changes.join(', ') + '.');
+            if (updated && typeof updated === 'object' && updated.id) renderPanel(updated); else openPanel(s.id);
             list.refresh();
           }
           if (destructive) {
