@@ -15,22 +15,10 @@ public enum FetchStatus
     Failed,
 }
 
-/// <summary>Error codes with a meaning callers act on (the rest are descriptive: timeout, dns, tls, http_4xx, …).</summary>
-public static class FetchErrorCodes
-{
-    /// <summary>No free local fetch slot in time; the upstream was never contacted, so it says nothing about the source.</summary>
-    public const string LocalQueueTimeout = "local_queue_timeout";
-    /// <summary>The upstream asked us to slow down (403 with Retry-After or an exhausted rate-limit quota). Transient.</summary>
-    public const string RateLimited = "rate_limited";
-    /// <summary>The response body broke off mid-stream (length mismatch, truncated chunked body, reset). Transient.</summary>
-    public const string BodyRead = "body_read";
-}
-
 public sealed record FetchResponse
 {
     public required FetchStatus Status { get; init; }
     public int? HttpStatus { get; init; }
-    /// <summary>The decoded body, without a leading UTF-8 byte-order mark. <see cref="ContentHash"/> is over these bytes.</summary>
     public byte[]? Body { get; init; }
     public string? ContentHash { get; init; }
     public string? ETag { get; init; }
@@ -39,8 +27,7 @@ public sealed record FetchResponse
     /// <summary>Stable machine code: timeout, dns, blocked_destination, too_large, tls, http_4xx, http_5xx, …</summary>
     public string? ErrorCode { get; init; }
     public string? ErrorMessage { get; init; }
-    /// <summary>True for failures that retrying soon will not fix (401/403/404/410, blocked destination, bad scheme). A
-    /// rate-limited 403 is not permanent.</summary>
+    /// <summary>True for failures that retrying soon will not fix (401/403/404/410, blocked destination, bad scheme).</summary>
     public bool Permanent { get; init; }
     public long BytesRead { get; init; }
     public TimeSpan Duration { get; init; }

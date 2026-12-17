@@ -144,7 +144,7 @@ public class SafeFetcherTests
             if (path == "/slow")
             {
                 slowStarted.TrySetResult();
-                await Task.Delay(TimeSpan.FromSeconds(2.5));
+                await Task.Delay(TimeSpan.FromSeconds(5));
             }
 
             await LoopbackHttpServer.WriteAsync(s, 200, "OK", "{}"u8.ToArray());
@@ -153,8 +153,8 @@ public class SafeFetcherTests
 
         var slow = fetcher.GetAsync(Request(server.Url("/slow"), TimeSpan.FromSeconds(30)), CancellationToken.None);
         await slowStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        // Queued behind /slow for ~2.5 s, then answered at once: its own 1 s deadline must not have been spent queueing.
-        var fast = await fetcher.GetAsync(Request(server.Url("/fast"), TimeSpan.FromSeconds(1)), CancellationToken.None);
+        // Queued behind /slow for ~5 s, then answered at once: its own 3 s deadline must not have been spent queueing.
+        var fast = await fetcher.GetAsync(Request(server.Url("/fast"), TimeSpan.FromSeconds(3)), CancellationToken.None);
 
         Assert.Equal(FetchStatus.Ok, fast.Status);
         Assert.Equal(FetchStatus.Ok, (await slow).Status);

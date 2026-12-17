@@ -130,7 +130,7 @@ public class IngestionServiceTests
         public SourceFormat Format => SourceFormat.AltStore;
         public string Version => "broken/1";
         public int Detect(JsonElement root) => 100;
-        public ParsedSource Parse(JsonElement root, ParseLimits limits, AdapterContext? context = null) => throw new NullReferenceException("adapter bug");
+        public ParsedSource Parse(JsonElement root, ParseLimits limits, AdapterContext? context = null) => throw new KeyNotFoundException("adapter bug: missing key");
     }
 
     // ------------------------------------------------------------------ helpers
@@ -310,6 +310,10 @@ public class IngestionServiceTests
         Assert.Equal("\"e2\"", h.Repo.Update.ETag);
         Assert.Contains("administrator", h.Repo.History!.ErrorMessage);
     }
+
+    [Fact]
+    public void Acceptance_key_is_a_valid_admin_setting_key() =>
+        Assert.True(IPAHub.Infrastructure.Admin.AdminValidation.IsValidSettingKey(IIngestionStateStore.AcceptShrinkKey(long.MaxValue)));
 
     [Fact]
     public async Task Acknowledgement_of_another_document_does_not_accept_the_shrink()
