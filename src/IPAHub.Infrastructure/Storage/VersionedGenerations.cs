@@ -1,3 +1,4 @@
+using IPAHub.Contracts.Admin;
 using System.Collections.Concurrent;
 using Dapper;
 using IPAHub.Application.Ports;
@@ -38,7 +39,7 @@ public interface IGenerationRevocationLookup
 public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocationLookup
 {
     /// <summary>Moderation actions that take listings out of publication.</summary>
-    public static readonly IReadOnlyList<string> RevokingActions = [ModerationActionNames.Takedown, ModerationActionNames.Exclude];
+    public static readonly IReadOnlyList<string> RevokingActions = [ModerationActions.Takedown, ModerationActions.Exclude];
 
     private static readonly string[] RevokedRights = [nameof(RightsState.Restricted), nameof(RightsState.Revoked)];
     private static readonly string[] RevokedTrust = [nameof(TrustState.Quarantined), nameof(TrustState.Blocked)];
