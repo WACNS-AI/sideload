@@ -48,12 +48,13 @@ public sealed class LoginService(
             return new LoginResult(LoginStatus.InvalidCredentials, null);
         }
 
-        // Account-wide soft limit: only known networks, or a correct password plus a valid TOTP code, get through.
-        var restricted = user.IsLockedAt(now) && !throttle.IsKnownAt(now);
+        // Account-wide soft limit: a network that already failed recently and is not known only gets through with a
+        // correct password plus a valid TOTP code. Known networks and networks without recent failures are evaluated.
+        var restricted = user.IsLockedAt(now) && !throttle.IsKnownAt(now) && throttle.HasRecentFailureAt(now);
         if (restricted && (!user.MfaEnabled || string.IsNullOrWhiteSpace(totpCode)))
         {
             passwords.VerifyDummy(password);
-            log.LogWarning("Login refused for user {UserId}: sign-in is restricted to known networks and MFA until {LockedUntil:o}",
+            log.LogWarning("Login refused for user {UserId}: sign-in from networks with recent failures needs MFA until {LockedUntil:o}",
                 user.Id, user.LockedUntil);
             return new LoginResult(LoginStatus.InvalidCredentials, null);
         }
@@ -142,7 +143,7 @@ public sealed class LoginService(
         if (LockoutPolicy.AccountRestrictionFor(counts.Account) is { } r)
         {
             await users.LockAsync(user.Id, now + r, ct);
-            log.LogWarning("User {UserId}: {Failures} failed sign-ins across networks; sign-in restricted to known networks and MFA until {Until:o}",
+            log.LogWarning("User {UserId}: {Failures} failed sign-ins across networks; networks with recent failures need MFA until {Until:o}",
                 user.Id, counts.Account, now + r);
         }
     }

@@ -259,9 +259,16 @@ public sealed class LoginServiceTests
         Assert.Equal(LockoutPolicy.AccountSoftLimit, _store.Get(u.Id).FailedLogins);
         Assert.True(_store.Get(u.Id).IsLockedAt(_clock.GetUtcNow()));
 
-        // Fresh network, right password, no MFA: refused and not counted.
+        // An attacking network that already failed: refused unevaluated (right password too) and not counted.
+        var attacking = IPAddress.Parse("100.64.0.9");
+        Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(attacking, Password));
+        Assert.Equal(4, _store.Throttle(u.Id, LoginNetwork.Of(attacking)).FailedLogins);
+
+        // A fresh network gets its password evaluated: one wrong guess, then it is refused like the attackers.
+        Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, "bad-password-x"));
+        Assert.Equal(1, _store.Throttle(u.Id, LoginNetwork.Of(Travel)).FailedLogins);
         Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, Password));
-        Assert.Equal(0, _store.Throttle(u.Id, LoginNetwork.Of(Travel)).FailedLogins);
+        Assert.Equal(1, _store.Throttle(u.Id, LoginNetwork.Of(Travel)).FailedLogins);
 
         // Known network: signs in and lifts the restriction.
         Assert.Equal(LoginStatus.Success, await LoginFromAsync(Home, Password));
@@ -270,30 +277,43 @@ public sealed class LoginServiceTests
     }
 
     [Fact]
+    public async Task Never_signed_in_owner_without_mfa_gets_in_from_a_clean_network_during_a_distributed_attack()
+    {
+        // The bootstrap owner has no known network yet (and none exist right after the migration).
+        AddUser("owner");
+        await FailFromManyNetworksAsync(LockoutPolicy.AccountSoftLimit * 2, user: "owner");
+        Assert.True(_store.Get(1).IsLockedAt(_clock.GetUtcNow()));
+        Assert.Equal(LoginStatus.Success, await LoginFromAsync(Home, Password, user: "owner"));
+    }
+
+    [Fact]
     public async Task Restriction_expires_one_window_after_the_last_failure()
     {
         var u = AddUser();
         await FailFromManyNetworksAsync(LockoutPolicy.AccountSoftLimit);
+        Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, "bad-password-x"));
         Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, Password));
         _clock.Advance(LockoutPolicy.FailureWindow + TimeSpan.FromSeconds(1));
+        Assert.False(_store.Get(u.Id).IsLockedAt(_clock.GetUtcNow()));
         Assert.Equal(LoginStatus.Success, await LoginFromAsync(Travel, Password));
         Assert.Equal(0, _store.Get(u.Id).FailedLogins);
     }
 
     [Fact]
-    public async Task Mfa_users_sign_in_from_a_fresh_network_while_restricted_without_leaking_the_password_check()
+    public async Task Mfa_users_sign_in_from_a_failed_network_while_restricted_without_leaking_the_password_check()
     {
         var secret = Totp.NewSecret();
         var u = AddUser(totp: secret);
         await FailFromManyNetworksAsync(LockoutPolicy.AccountSoftLimit);
         Assert.True(_store.Get(u.Id).IsLockedAt(_clock.GetUtcNow()));
+        Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, "bad-password-x"));
 
         // No code: no MfaRequired hint (it would confirm the password).
         Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, Password));
         // Right password, wrong code: same answer as a wrong password, and counted.
         var step = Totp.StepAt(_clock.GetUtcNow());
         Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, Password, Totp.Compute(secret, step + 5)));
-        Assert.Equal(1, _store.Throttle(u.Id, LoginNetwork.Of(Travel)).FailedLogins);
+        Assert.Equal(2, _store.Throttle(u.Id, LoginNetwork.Of(Travel)).FailedLogins);
         Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Travel, "bad-password-x", Totp.Compute(secret, step)));
 
         Assert.Equal(LoginStatus.Success, await LoginFromAsync(Travel, Password, Totp.Compute(secret, step)));

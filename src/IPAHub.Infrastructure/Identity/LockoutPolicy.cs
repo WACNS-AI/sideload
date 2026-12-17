@@ -11,12 +11,14 @@ namespace IPAHub.Infrastructure.Identity;
 /// network, is unaffected.</item>
 /// <item><b>Account-wide soft limit.</b> Failures from all networks are also counted per account. Once
 /// <see cref="AccountSoftLimit"/> of them happen within <see cref="FailureWindow"/> (a distributed guessing attack),
-/// the account is restricted for <see cref="FailureWindow"/> after the latest failure. While restricted, a network
-/// may still sign in if the account signed in from it successfully within <see cref="KnownNetworkRetention"/>, or if
-/// it presents a correct password <i>and</i> a valid TOTP code (MFA accounts). Other networks are refused without the
-/// password being evaluated, so guessing from fresh networks stops. Failures in that state get the same answer
-/// whichever factor was wrong. The only person still locked out is a user without MFA on a network they have never
-/// used, and only while the attack continues.</item>
+/// the account is restricted for <see cref="FailureWindow"/> after the latest failure. While restricted, the password
+/// is still evaluated for a network that the account signed in from within <see cref="KnownNetworkRetention"/>, or
+/// that has no failure of its own within <see cref="FailureWindow"/>. A network that has already failed recently is
+/// refused without the password being evaluated, unless it presents a correct password <i>and</i> a valid TOTP code
+/// (MFA accounts; failures then get the same answer whichever factor was wrong). Under a distributed attack each
+/// attacking network therefore gets one guess per window, and the real user, who has not failed from their own network,
+/// is never refused unevaluated. The worst case is a user without MFA who mistypes once from an unfamiliar network
+/// during an attack: that network waits out the window.</item>
 /// <item><b>Decay.</b> Each counter restarts when its previous failure is older than <see cref="FailureWindow"/>,
 /// so an attacker sending one request a day cannot hold an escalated lock forever.</item>
 /// </list>

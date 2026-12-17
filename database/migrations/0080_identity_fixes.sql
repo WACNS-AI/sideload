@@ -15,3 +15,8 @@ CREATE TABLE LoginThrottles (
   PRIMARY KEY (UserId, Network),
   CONSTRAINT FK_LoginThrottles_User FOREIGN KEY (UserId) REFERENCES Users (Id) ON DELETE CASCADE
 ) ENGINE=InnoDB
+
+;;
+-- Users.FailedLogins / LockedUntil were a hard per-account lock until now; start the new counters from zero so an
+-- old lock is not read as an account-wide restriction.
+UPDATE Users SET FailedLogins = 0, LockedUntil = NULL

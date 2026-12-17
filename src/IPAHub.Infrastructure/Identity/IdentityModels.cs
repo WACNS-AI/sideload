@@ -34,6 +34,10 @@ public sealed record LoginThrottle(int FailedLogins, DateTimeOffset? LockedUntil
 
     /// <summary>The account signed in successfully from this network recently enough to bypass the account-wide soft limit.</summary>
     public bool IsKnownAt(DateTimeOffset now) => LastSuccessAt is { } at && at > now - LockoutPolicy.KnownNetworkRetention;
+
+    /// <summary>A failure from this network still counts toward its consecutive-failure counter (within
+    /// <see cref="LockoutPolicy.FailureWindow"/>).</summary>
+    public bool HasRecentFailureAt(DateTimeOffset now) => LastFailureAt is { } at && at >= now - LockoutPolicy.FailureWindow;
 }
 
 /// <summary>Consecutive failures after recording one: from the client network, and across all networks.</summary>
