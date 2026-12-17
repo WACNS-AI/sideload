@@ -1,5 +1,6 @@
 using IPAHub.Application.Publication.Custom;
 using IPAHub.Host.Shared;
+using IPAHub.Infrastructure.Storage;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Net.Http.Headers;
@@ -20,6 +21,7 @@ public static partial class CustomRepoEndpoints
         if (services.Any(d => d.ServiceType == typeof(CustomExportService))) return services;
         services.AddOptions<CustomRepoOptions>().BindConfiguration(CustomRepoOptions.Section);
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IPublishedSnapshotSource, FilePublishedSnapshotSource>();
         services.TryAddSingleton<CatalogSnapshotCache>();
         services.TryAddSingleton<CustomExportService>();
         return services;
