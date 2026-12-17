@@ -27,7 +27,7 @@ internal sealed class TickThrottle
 
 /// <summary>
 /// Every <see cref="DiscoveryOptions.IntervalHours"/> (6 h) each Active source gets a "discover-from" job, its due time
-/// staggered by id across the window; candidates still Discovered get a validation job (immediately when they never
+/// staggered by id across the window; candidates still Discovered (or left Validating by an interrupted run) get a validation job (immediately when they never
 /// had one, e.g. a public submission; otherwise once per window). Paused at the major disk high-water mark.
 /// </summary>
 public sealed class DiscoveryScheduleTask(
@@ -54,7 +54,9 @@ public sealed class DiscoveryScheduleTask(
             sourceIds = (await c.QueryAsync<long>(new CommandDefinition(
                 "SELECT Id FROM Sources WHERE Status = 'Active' ORDER BY Id", cancellationToken: ct))).ToList();
             candidateIds = (await c.QueryAsync<long>(new CommandDefinition(
-                "SELECT Id FROM DiscoveryCandidates WHERE State = 'Discovered' ORDER BY Id LIMIT 500", cancellationToken: ct))).ToList();
+                // Validating too: a candidate whose validation was interrupted (crash, lost database) and whose job is no
+                // longer live would otherwise stay Validating for ever. One with a live job is skipped below.
+                "SELECT Id FROM DiscoveryCandidates WHERE State IN ('Discovered','Validating') ORDER BY Id LIMIT 500", cancellationToken: ct))).ToList();
         }
 
         var existing = await store.FindJobsAsync(
@@ -72,7 +74,7 @@ public sealed class DiscoveryScheduleTask(
         {
             var key = OperationsKeys.Candidate(id);
             if (!DueThisWindow(existing.GetValueOrDefault(key), windowStart)) continue;
-            await queue.EnqueueAsync(JobType.Discovery, id, key, now, 150, null, ct);
+            await queue.EnqueueAsync(JobType.Discovery, id, key, now, 150, null, ct, maxAttempts: DiscoveryJobPolicy.CandidateJobAttempts);
         }
     }
 

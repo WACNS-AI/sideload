@@ -8,14 +8,38 @@ namespace IPAHub.Infrastructure.Persistence;
 
 /// <summary>
 /// Applies database/migrations/*.sql (embedded) in name order, each once, under a MySQL named lock so two processes
-/// never migrate at the same time (spec §16). Applied files are recorded with their SHA-256; editing an applied file
+/// never migrate the same database at the same time (spec §16). The lock is named after the database: MySQL named locks
+/// are server-wide, so a shared lock name would make separate databases on one server wait for each other. Applied files are recorded with their SHA-256; editing an applied file
 /// is refused rather than silently ignored. Forward-fix only: there is no automatic down migration; take a backup
 /// before a destructive change (runbook docs/runbooks.md).
 /// Statements inside a file are separated by a line holding only ";;".
 /// </summary>
 public sealed class MigrationRunner(Db db, ILogger<MigrationRunner> log)
 {
-    private const string LockName = "ipahub_migrations";
+    internal const string LockPrefix = "ipahub_migrations";
+
+    /// <summary>MySQL rejects lock names longer than 64 characters.</summary>
+    internal const int MaxLockNameLength = 64;
+
+    /// <summary>How long to wait for another process that is migrating the same database.</summary>
+    internal const int LockWaitSeconds = 300;
+
+    /// <summary>Command timeout of the GET_LOCK call: longer than the lock wait, so the server answers (1 or 0) before the
+    /// client gives up on the command (the connection's default command timeout is shorter than the wait).</summary>
+    internal const int LockCommandTimeoutSeconds = LockWaitSeconds + 30;
+
+    /// <summary>
+    /// The named lock for one database: "ipahub_migrations:{database}", or with a SHA-256 prefix of the name when that would
+    /// exceed MySQL's 64-character limit. Without a default database the plain prefix is used.
+    /// </summary>
+    internal static string LockNameFor(string? database)
+    {
+        if (string.IsNullOrEmpty(database)) return LockPrefix;
+        var name = LockPrefix + ":" + database;
+        if (name.Length <= MaxLockNameLength) return name;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(database)));
+        return LockPrefix + ":#" + hash[..(MaxLockNameLength - LockPrefix.Length - 2)];
+    }
 
     public static IReadOnlyList<(string Name, string Sql)> LoadEmbedded()
     {
@@ -35,8 +59,10 @@ public sealed class MigrationRunner(Db db, ILogger<MigrationRunner> log)
     public async Task<int> MigrateAsync(CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
-        var got = await c.ExecuteScalarAsync<int?>("SELECT GET_LOCK(@n, 300)", new { n = LockName });
-        if (got != 1) throw new InvalidOperationException("Could not take the migration lock within 300 s.");
+        var lockName = LockNameFor(await c.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT DATABASE()", cancellationToken: ct)));
+        var got = await c.ExecuteScalarAsync<int?>(new CommandDefinition("SELECT GET_LOCK(@n, @wait)", new { n = lockName, wait = LockWaitSeconds },
+            commandTimeout: LockCommandTimeoutSeconds, cancellationToken: ct));
+        if (got != 1) throw new InvalidOperationException($"Could not take the migration lock within {LockWaitSeconds} s.");
         try
         {
             await c.ExecuteAsync("""
@@ -74,7 +100,15 @@ public sealed class MigrationRunner(Db db, ILogger<MigrationRunner> log)
         }
         finally
         {
-            await c.ExecuteAsync("SELECT RELEASE_LOCK(@n)", new { n = LockName });
+            try
+            {
+                await c.ExecuteAsync(new CommandDefinition("SELECT RELEASE_LOCK(@n)", new { n = lockName }, cancellationToken: CancellationToken.None));
+            }
+            catch (Exception ex)
+            {
+                // Never hide the migration's own error; a lost connection releases the lock anyway.
+                log.LogWarning("Could not release the migration lock: {Error}", ex.GetType().Name);
+            }
         }
     }
 
