@@ -42,7 +42,8 @@ public sealed class IngestionService(
     ListingNormalizer normalizer,
     IOptions<IngestionOptions> options,
     TimeProvider clock,
-    ILogger<IngestionService> log)
+    ILogger<IngestionService> log,
+    ISourceSettingsReader? settingsReader = null)
 {
     private readonly IngestionOptions _o = options.Value;
 
@@ -81,7 +82,9 @@ public sealed class IngestionService(
                     break;
                 }
 
-                (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!);
+                var context = AdapterContext.FromSettings(
+                    settingsReader is null ? null : await settingsReader.GetSettingsJsonAsync(source.Id, ct), source.Name, source.CanonicalUrl);
+                (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!, context);
                 if (outcome == FetchOutcome.Changed && parsed is not null)
                 {
                     var listings = normalizer.Normalize(parsed.Entries);
@@ -132,7 +135,7 @@ public sealed class IngestionService(
         return new IngestionResult(source.Id, outcome, errorCode, observation, nextRun, parsed?.LinkedSources ?? []);
     }
 
-    private (FetchOutcome, ParsedSource?, string?, string?) Parse(SourceRecord source, byte[] body)
+    private (FetchOutcome, ParsedSource?, string?, string?) Parse(SourceRecord source, byte[] body, AdapterContext context)
     {
         try
         {
@@ -142,7 +145,7 @@ public sealed class IngestionService(
                 AllowTrailingCommas = true,
                 CommentHandling = JsonCommentHandling.Skip,
             });
-            var parsed = adapters.Parse(source.Format, doc.RootElement, ParseLimits.Default with { MaxEntries = _o.MaxEntriesPerSource, MaxDepth = _o.MaxJsonDepth });
+            var parsed = adapters.Parse(source.Format, doc.RootElement, ParseLimits.Default with { MaxEntries = _o.MaxEntriesPerSource, MaxDepth = _o.MaxJsonDepth }, context);
             if (parsed.Entries.Count == 0 && parsed.Issues.Count > 0)
                 return (FetchOutcome.Rejected, parsed, "no_valid_entries", parsed.Issues[0].Message);
             return (FetchOutcome.Changed, parsed, null, null);

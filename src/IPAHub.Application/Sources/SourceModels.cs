@@ -11,6 +11,11 @@ public sealed record ParseLimits
     public int MaxDepth { get; init; } = 64;
     public int MaxStringLength { get; init; } = 16_384;
     public int MaxScreenshotsPerEntry { get; init; } = 10;
+    /// <summary>Issues kept per parse; beyond this one "issue_limit" issue is added. Stops a hostile document of
+    /// millions of junk entries from producing millions of issue records.</summary>
+    public int MaxIssues { get; init; } = 500;
+    /// <summary>Linked source URLs kept per document.</summary>
+    public int MaxLinkedSources { get; init; } = 1_000;
     public static ParseLimits Default { get; } = new();
 }
 
@@ -78,8 +83,10 @@ public interface ISourceAdapter
     int Detect(JsonElement root);
 
     /// <summary>Parses the document. Invalid entries are skipped and reported as issues; the call throws
-    /// <see cref="SourceFormatException"/> only when the document as a whole is unusable.</summary>
-    ParsedSource Parse(JsonElement root, ParseLimits limits);
+    /// <see cref="SourceFormatException"/> only when the document as a whole is unusable (or, for formats that need
+    /// it, when <paramref name="context"/> lacks a required setting). Formats whose documents carry all identity fields
+    /// ignore <paramref name="context"/>.</summary>
+    ParsedSource Parse(JsonElement root, ParseLimits limits, AdapterContext? context = null);
 }
 
 public sealed class SourceFormatException(string message) : Exception(message);

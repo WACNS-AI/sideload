@@ -1,0 +1,58 @@
+{
+  "name": "Synthetic ESign Repo",
+  "identifier": "org.example.esign-repo",
+  "sourceURL": "https://repo.example.org/esign.json",
+  "sourceicon": "https://repo.example.org/icon.png",
+  "payURL": "",
+  "unlockURL": "",
+  "sources": ["https://other.example.net/apps.json", { "url": "https://third.example.net/repo.json" }, "javascript:alert(1)"],
+  "apps": [
+    {
+      "name": "Pixel Painter",
+      "bundleIdentifier": "org.example.pixelpainter",
+      "version": "3.2.1",
+      "versionDate": "2026-09-14",
+      "versionDescription": "Fixed brush lag.",
+      "size": "73400320",
+      "down": "https://cdn.example.org/ipa/pixelpainter-3.2.1.ipa?expires=99&sig=xyz",
+      "developerName": "Example Studio",
+      "iconURL": "https://cdn.example.org/icons/pixelpainter.png",
+      "localizedDescription": "A synthetic drawing app.",
+      "type": "Utilities",
+      "lock": "0"
+    },
+    {
+      "name": "Retro Runner",
+      "bundleID": "org.example.retrorunner",
+      "version": "1.0",
+      "versionDate": "1999-01-01",
+      "downloadURL": "https://cdn.example.org/ipa/retrorunner-1.0.ipa",
+      "size": -5,
+      "developer": "Example Games",
+      "icon": "http://cdn.example.org/icons/retro.png",
+      "type": "1",
+      "category": "Games"
+    },
+    {
+      "name": "Tweak Box",
+      "bundleIdentifier": "org.example.tweakbox",
+      "version": "2.0",
+      "versionDate": 1767225600,
+      "down": "https://cdn.example.org/ipa/tweakbox.ipa",
+      "category": "Tweaked",
+      "screenshotURLs": ["https://cdn.example.org/s/1.png", "javascript:alert(1)", "https://user:pw@cdn.example.org/s/2.png", "https://cdn.example.org/s/1.png"]
+    },
+    {
+      "name": "Pixel Painter",
+      "bundleIdentifier": "org.example.pixelpainter",
+      "version": "3.2.0",
+      "down": "https://cdn.example.org/ipa/pixelpainter-3.2.0.ipa"
+    },
+    { "name": "Script Link", "bundleIdentifier": "org.example.script", "version": "1", "down": "javascript:alert(1)" },
+    { "name": "Userinfo Link", "bundleIdentifier": "org.example.userinfo", "version": "1", "down": "https://user:secret@cdn.example.org/a.ipa" },
+    { "name": "Plain Http", "bundleIdentifier": "org.example.http", "version": "1", "down": "http://cdn.example.org/a.ipa" },
+    { "name": "No Bundle", "version": "1", "down": "https://cdn.example.org/nb.ipa" },
+    { "bundleIdentifier": "org.example.noname", "version": "1", "down": "https://cdn.example.org/nn.ipa" },
+    42
+  ]
+}

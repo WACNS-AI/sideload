@@ -2,11 +2,14 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace IPAHub.Application.Sources.Adapters;
 
-/// <summary>Registers the source adapters other than AltStore (owned by the adapters module).</summary>
+/// <summary>Registers the source adapters other than AltStore (which ApplicationServiceCollectionExtensions registers).</summary>
 public static class AdapterRegistration
 {
     public static IServiceCollection AddSourceAdapters(this IServiceCollection services)
     {
+        services.AddSingleton<ISourceAdapter, ESignAdapter>();
+        services.AddSingleton<ISourceAdapter, ScarletAdapter>();
+        services.AddSingleton<ISourceAdapter, GitHubReleasesAdapter>();
         return services;
     }
 }

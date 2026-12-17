@@ -1,0 +1,63 @@
+{
+  "META": {
+    "repoName": "Synthetic Scarlet Repo",
+    "repoIcon": "https://scarlet.example.org/icon.png"
+  },
+  "Tweaked": [
+    {
+      "name": "Chat Plus Sample",
+      "version": "9.1.0",
+      "icon": "https://scarlet.example.org/icons/chat.png",
+      "down": "https://files.example.org/chat-plus-9.1.0.ipa",
+      "dev": "Sample Tweaker",
+      "category": "Social",
+      "description": "A synthetic modified chat client.",
+      "bundleID": "org.example.chat",
+      "banner": "https://scarlet.example.org/banners/chat.png",
+      "screenshots": ["https://scarlet.example.org/s/chat1.png", "https://scarlet.example.org/s/chat2.png", "data:image/png;base64,AAAA"],
+      "contact": { "web": "https://tweaker.example.org" },
+      "appstore": "org.example.chat"
+    },
+    {
+      "name": "Video Tube Sample",
+      "version": "19.0",
+      "down": "https://files.example.org/videotube.ipa",
+      "dev": "Sample Tweaker",
+      "bundleID": "org.example.videotube"
+    }
+  ],
+  "Emulators": [
+    {
+      "name": "Arcade Emu Sample",
+      "version": "0.9.2",
+      "icon": "https://scarlet.example.org/icons/emu.png",
+      "down": "https://files.example.org/emu-0.9.2.ipa",
+      "dev": "Open Emu Folks",
+      "category": "Emulators",
+      "description": "A synthetic emulator.",
+      "bundleID": "org.example.arcadeemu",
+      "enableBackup": true
+    }
+  ],
+  "Games": [
+    {
+      "name": "Block Drop Sample",
+      "version": "2.4",
+      "down": "https://files.example.org/blockdrop.ipa",
+      "dev": "Indie Example",
+      "bundleID": "org.example.blockdrop",
+      "versions": [
+        { "version": "2.4", "date": "2026-10-10", "description": "New levels.", "down": "https://files.example.org/blockdrop-2.4.ipa", "size": 1048576 },
+        { "version": "2.3", "date": "not a date", "down": "https://files.example.org/blockdrop-2.3.ipa", "size": "-1" },
+        { "version": "2.2", "down": "ftp://files.example.org/blockdrop-2.2.ipa" }
+      ]
+    },
+    { "name": "Hacked Name Is Not A Label", "version": "1.0", "down": "https://files.example.org/hn.ipa", "bundleID": "org.example.hackedname" }
+  ],
+  "Other": [
+    { "name": "Broken Bundle", "version": "1", "down": "https://files.example.org/bb.ipa", "bundleID": "not a bundle id" },
+    { "name": "No Link", "version": "1", "bundleID": "org.example.nolink" },
+    "junk",
+    { "name": "Chat Plus Sample", "version": "9.0.0", "down": "https://files.example.org/chat-plus-9.0.0.ipa", "bundleID": "org.example.chat" }
+  ]
+}
