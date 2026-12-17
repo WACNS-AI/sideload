@@ -29,6 +29,7 @@ public static partial class OperationsModule
         services.AddOptions<HealthOptions>().Bind(config.GetSection(HealthOptions.Section));
         services.AddOptions<NotificationOptions>().Bind(config.GetSection(NotificationOptions.Section));
         services.AddOptions<MetricsOptions>().Bind(config.GetSection(MetricsOptions.Section));
+        services.AddOptions<DatabaseAlertOptions>().Bind(config.GetSection(DatabaseAlertOptions.Section));
 
         // Infrastructure services (registered here because this module owns them).
         services.AddMetrics();
@@ -47,6 +48,12 @@ public static partial class OperationsModule
         // Ingestion bookkeeping (parse fingerprints, suspicious-shrink acceptance). IngestionService takes it as an
         // optional dependency; registered here because the core registration file is owned elsewhere.
         services.TryAddSingleton<IIngestionStateStore, IngestionStateStore>();
+
+        // Database outage alerts: their own probe, state in memory and direct delivery, so they work while MySQL is down.
+        services.AddSingleton<IDatabaseProbe, MySqlDatabaseProbe>();
+        services.AddSingleton<IDatabaseAlertStore>(sp => sp.GetRequiredService<IncidentStore>());
+        services.AddSingleton<DatabaseOutageAlerter>();
+        services.AddHostedService<DatabaseOutageService>();
 
         // Telegram/Discord only: fixed destinations validated per request, no redirects, no cookies, and no request
         // logging (the bot token / webhook secret is part of the URL).

@@ -73,6 +73,12 @@ public sealed class OperationsHostTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Contains("QualityScheduleTask", tasks);
         Assert.Contains("HealthMonitorTask", tasks);
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<NotificationDispatcher>());
+
+        // Database outage alerts run on their own hosted service, not as a scheduled task (the scheduler needs MySQL).
+        Assert.Contains(host.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>(), s => s is IPAHub.Host.Operations.DatabaseOutageService);
+        var alerter = host.Services.GetRequiredService<DatabaseOutageAlerter>();
+        Assert.Null((await alerter.ProbeOnceAsync(CancellationToken.None)).Error); // the real probe reaches the test database
+        Assert.Equal(DatabaseState.Up, alerter.State);
     }
 
     [MySqlFact]

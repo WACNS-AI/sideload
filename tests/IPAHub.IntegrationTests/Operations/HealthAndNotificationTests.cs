@@ -27,7 +27,8 @@ public sealed class HealthAndNotificationTests(MySqlFixture db) : IClassFixture<
     private OperationsMetrics Metrics() => new(_metricsServices.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>());
 
     private HealthMonitor Monitor(string environment = "Testing") => new(db.Db, _disk, new IncidentStore(db.Db, NullLogger<IncidentStore>.Instance),
-        new FakeEnvironment(environment), Options.Create(new HealthOptions()), _clock, NullLogger<HealthMonitor>.Instance);
+        new FakeEnvironment(environment), Options.Create(new HealthOptions { OpenAfterEvaluations = 1, ResolveAfterEvaluations = 1 }), _clock,
+        NullLogger<HealthMonitor>.Instance);
 
     private async Task<T> Scalar<T>(string sql, object? p = null)
     {
