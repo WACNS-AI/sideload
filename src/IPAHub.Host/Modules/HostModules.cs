@@ -2,7 +2,7 @@ namespace IPAHub.Host.Modules;
 
 /// <summary>
 /// Feature modules of the host. Each module owns its folder and one static class with Add/Use/Map methods; this file
-/// only lists them, in order. Order matters for Use (auth before endpoints).
+/// only lists them, in order. Order matters for Use (auth before static files and endpoints).
 /// </summary>
 public static class HostModules
 {
@@ -15,10 +15,13 @@ public static class HostModules
         WebModule.Add(services, config, env);
     }
 
+    /// <summary>Security runs first so authentication, authorization and CSRF also apply to the static files the web
+    /// module serves (its middleware short-circuits for files under wwwroot). Security headers come from an
+    /// <see cref="IStartupFilter"/> of the security module and wrap the whole pipeline.</summary>
     public static void UseAll(WebApplication app)
     {
-        WebModule.Use(app);
         SecurityModule.Use(app);
+        WebModule.Use(app);
         PublicApiModule.Use(app);
         AdminModule.Use(app);
         OperationsModule.Use(app);

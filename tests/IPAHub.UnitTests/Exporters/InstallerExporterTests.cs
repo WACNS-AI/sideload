@@ -203,15 +203,29 @@ public class InstallerExporterTests
     [Theory]
     [InlineData("sidestore")]
     [InlineData("feather")]
-    public void Icon_required_formats_use_the_repository_icon_or_leave_the_app_out(string key)
+    public void Icon_required_formats_use_the_repository_icon_or_the_placeholder(string key)
     {
         var withRepoIcon = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key)));
         var pixel = withRepoIcon.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "Pixel Quest");
         Assert.Equal(ExportFixtures.Identity.IconUrl, pixel.GetProperty("iconURL").GetString());
 
+        // No repository icon: the listing stays, with the absolute placeholder URL under the base URL.
         var without = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), identity: ExportFixtures.IdentityWithoutIcon));
-        Assert.DoesNotContain("Pixel Quest", Names(without));
+        var placeholder = without.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "Pixel Quest");
+        Assert.Equal("https://hub.example.com/img/app-placeholder.png", placeholder.GetProperty("iconURL").GetString());
         Assert.All(without.GetProperty("apps").EnumerateArray(), a => Assert.False(string.IsNullOrEmpty(a.GetProperty("iconURL").GetString())));
+
+        // Apps that have an icon keep their own.
+        var withIcon = ExportFixtures.Apps.First(a => !string.IsNullOrEmpty(a.IconUrl));
+        var own = without.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("bundleIdentifier").GetString() == withIcon.BundleId);
+        Assert.NotEqual("https://hub.example.com/img/app-placeholder.png", own.GetProperty("iconURL").GetString());
+    }
+
+    [Fact]
+    public void Placeholder_icon_url_is_absolute_under_the_base_url()
+    {
+        var identity = ExportFixtures.IdentityWithoutIcon with { BaseUrl = "https://hub.example.com/" };
+        Assert.Equal("https://hub.example.com/img/app-placeholder.png", ExportJson.PlaceholderIconUrl(identity));
     }
 
     [Theory]

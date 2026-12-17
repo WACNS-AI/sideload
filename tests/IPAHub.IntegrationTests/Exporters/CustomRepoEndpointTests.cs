@@ -8,8 +8,6 @@ using IPAHub.Application.Publication;
 using IPAHub.Domain;
 using IPAHub.Host.Api;
 using IPAHub.IntegrationTests.Infrastructure;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -25,29 +23,6 @@ namespace IPAHub.IntegrationTests.Exporters;
 /// </summary>
 public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 {
-    /// <summary>
-    /// The public API module will call AddCustomRepos/MapCustomRepos; until it is wired this test registers the
-    /// services and maps the endpoint in its own router in front of the host pipeline (rate limiter included). That
-    /// router answers /custom/* first and is excluded from the OpenAPI description; the endpoint has no name, so a
-    /// second mapping by the module adds no duplicate name.
-    /// </summary>
-    private sealed class MapCustomReposFirst : IStartupFilter
-    {
-        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
-        {
-            app.UseRouting();
-            app.UseRateLimiter();
-            app.UseEndpoints(e =>
-            {
-                // Kept out of the OpenAPI description so it never duplicates the module's own mapping there.
-                var group = e.MapGroup("");
-                group.ExcludeFromDescription();
-                group.MapCustomRepos();
-            });
-            next(app);
-        };
-    }
-
     private sealed class FakeFetcher : ISafeFetcher
     {
         public string Body { get; set; } = "{}";
@@ -70,9 +45,8 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
     private WebApplicationFactory<Program> Factory(HostFactory host, FakeFetcher fetcher) =>
         host.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
+            // The public API module registers and maps the custom repository builder; calling it again is a no-op.
             services.AddCustomRepos();
-            services.AddCustomRepos(); // idempotent, as the module will call it too
-            services.AddTransient<IStartupFilter, MapCustomReposFirst>();
             services.RemoveAll<ISafeFetcher>();
             services.AddSingleton<ISafeFetcher>(fetcher);
         }));
@@ -190,8 +164,9 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         Assert.Contains(games.GetProperty("Games").EnumerateArray(), a => a.GetProperty("bundleID").GetString() == $"com.{prefix}.app1");
         Assert.False(games.TryGetProperty("Other", out _));
 
-        // The host's OpenAPI document still builds with the extra router in place.
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/openapi/v1.json")).StatusCode);
+        // The host's OpenAPI document still builds and describes the route once.
+        var openApi = JsonDocument.Parse(await client.GetStringAsync("/api/openapi/v1.json")).RootElement;
+        Assert.True(openApi.GetProperty("paths").TryGetProperty("/custom/{installer}.json", out _));
 
         // HEAD answers headers only.
         var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/custom/livecontainer.json?limit=1"));

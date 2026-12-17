@@ -11,6 +11,7 @@ public static partial class PublicApiModule
         _ = config;
         _ = env;
         services.AddReadModels();
+        services.AddCustomRepos();
     }
 
     static partial void MapCore(WebApplication app)

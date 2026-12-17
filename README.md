@@ -106,26 +106,63 @@ is silent, the Options class.
 | `Publication:RepositoryName` | `IPAHub` | Name in the exported repositories. | `PublicationOptions` (`src/IPAHub.Application/Publication/PublicationService.cs`) |
 | `Publication:RepositoryIdentifier` | `com.ipahub.repo` | Identifier in the exported repositories. | `PublicationOptions` |
 | `Publication:BaseUrl` | `http://localhost:8080` (production: `PUBLIC_BASE_URL`, required) | Public base URL of the exports. | `PublicationOptions` |
-| `Publication:IconUrl` | null | Repository icon URL. | `PublicationOptions` |
+| `Publication:IconUrl` | null (not in `appsettings.json`) | Repository icon URL. SideStore and Feather use it for apps without an icon; when unset they use `{BaseUrl}/img/app-placeholder.png`. | `PublicationOptions` |
 | `Publication:Description` | built-in sentence | Repository description. | `PublicationOptions` |
-| `Publication:Website` | null | Repository website. | `PublicationOptions` |
+| `Publication:Website` | null (not in `appsettings.json`) | Repository website. | `PublicationOptions` |
 | `Publication:KeepGenerations` | 10 | Sealed publication generations kept for rollback. | `PublicationOptions` |
 | `Publication:CoalesceSeconds` | 60 | Wait after the catalog turns dirty before publishing. | `PublicationOptions` |
 | `Publication:MaxDelaySeconds` | 600 | Publish at least this often while dirty. | `PublicationOptions` |
+| `CustomRepos:CacheSizeLimitBytes` | 67108864 (64 MiB) | Upper bound of the `/custom/*` output cache; a larger output is served but not cached. | `CustomRepoOptions` (`src/IPAHub.Application/Publication/Custom/CustomExportService.cs`) |
+| `CustomRepos:CacheSeconds` | 300 | How long one built custom repository is reused within a generation (also its client `max-age`). | `CustomRepoOptions` |
+| `CustomRepos:MaxConcurrentBuilds` | 2 | Custom repository builds at once on a cache miss. | `CustomRepoOptions` |
 | `Worker:Enabled` | true | Background processing on/off. | `WorkerOptions` (`src/IPAHub.Host/Workers/JobWorker.cs`) |
 | `Worker:Concurrency` | 4 | Jobs run at once. | `WorkerOptions` |
 | `Worker:LeaseSeconds` | 300 | Job lease length. | `WorkerOptions` |
 | `Worker:PollMilliseconds` | 2000 | Queue poll interval. | `WorkerOptions` |
-| `Worker:WorkerId` | `<machine>-<pid>` | Lease owner name. | `WorkerOptions` |
-| `ForwardedHeaders:KnownNetworks` | none | CIDRs trusted for `X-Forwarded-For/Proto` (production: the compose network, `172.31.250.0/24` by default). | `src/IPAHub.Host/HostSetup.cs` |
-| `Admin:InitialPassword` | none | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`). Read by the Security module. | set in `deploy/compose.yml` |
+| `Worker:WorkerId` | `<machine>-<pid>` (not in `appsettings.json`) | Lease owner name. | `WorkerOptions` |
+| `Discovery:AutoApproveHosts` | `[]` | Hosts whose validated candidates become sources without review (still with rights `Unknown`, so nothing is published before a human states the rights). | `DiscoveryOptions` (`src/IPAHub.Infrastructure/Operations/OperationsOptions.cs`) |
+| `Discovery:MaxCandidatesPerRun` | 200 | New candidates recorded per discovery run. | `DiscoveryOptions` |
+| `Discovery:IntervalHours` | 6 | How often active sources are re-read for links to other sources. | `DiscoveryOptions` |
+| `Discovery:ValidationAttempts` | 3 | Attempts for transient failures before a candidate is rejected. | `DiscoveryOptions` |
+| `DownloadChecks:Enabled` | true | Download link availability checks on/off (an owner setting in the admin UI overrides it). | `DownloadCheckOptions` |
+| `DownloadChecks:MaxPerHour` | 600 | Probe budget per rolling hour (overridable in the admin UI). | `DownloadCheckOptions` |
+| `DownloadChecks:BatchSize` | 200 | Links per check job. | `DownloadCheckOptions` |
+| `DownloadChecks:ProbeDeadlineSeconds` | 20 | Deadline per probe. | `DownloadCheckOptions` |
+| `DownloadChecks:ProbeConcurrency` | 4 | Probes in flight per batch (the fetcher limits still apply). | `DownloadCheckOptions` |
+| `Retention:FetchHistoryDays` | 90 | Age after which fetch history is pruned. | `RetentionOptions` |
+| `Retention:FetchHistoryKeepPerSource` | 50 | Fetch history rows kept per source regardless of age. | `RetentionOptions` |
+| `Retention:JobExecutionDays` | 30 | Job execution history kept. | `RetentionOptions` |
+| `Retention:FinishedJobDays` | 7 | Succeeded and cancelled jobs kept. | `RetentionOptions` |
+| `Retention:DownloadCheckDays` | 30 | Download check history kept. | `RetentionOptions` |
+| `Retention:NotificationDays` | 30 | Sent and failed notification outbox rows kept. | `RetentionOptions` |
+| `Retention:BatchSize` | 5000 | Rows per `DELETE` statement. Audit logs are never pruned. | `RetentionOptions` |
+| `Health:IntervalSeconds` | 60 | Seconds between health evaluations. | `HealthOptions` |
+| `Health:SourceFailureThreshold` | 6 | Consecutive source failures that open an incident. | `HealthOptions` |
+| `Health:PublicationStaleHours` | 2 | Publication age that opens an incident. | `HealthOptions` |
+| `Health:BackupMaxAgeHours` | 36 | Backup age that opens an incident. | `HealthOptions` |
+| `Notifications:MaxAttempts` | 8 | Delivery attempts per notification. | `NotificationOptions` |
+| `Notifications:BatchSize` | 50 | Outbox rows per delivery run. | `NotificationOptions` |
+| `Notifications:TimeoutSeconds` | 15 | Timeout per Telegram/Discord request. | `NotificationOptions` |
+| `Notifications:SecretRefPrefix` | `Notifications:` | A channel's secret reference must name a key under this prefix (e.g. `Notifications__TelegramToken` in the environment); secrets are never stored in the database or in `appsettings.json`. | `NotificationOptions` |
+| `Metrics:Enabled` | false | Serve Prometheus text on `/metrics`. | `MetricsOptions` |
+| `Metrics:AllowedNetworks` | `[]` | CIDRs allowed to scrape `/metrics` besides loopback. | `MetricsOptions` |
+| `Security:RevalidateSeconds` | 60 | How often a cookie session is re-checked against the user's security stamp, disabled flag and roles. | `SecurityOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
+| `Security:ApiKeyTouchSeconds` | 300 | Minimum time between `LastUsedAt` writes for one API key. | `SecurityOptions` |
+| `Security:TotpIssuer` | `IPAHub` | Issuer shown in authenticator apps. | `SecurityOptions` |
+| `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
+| `Admin:SystemMetrics:ProcStatPath` | `/proc/stat` | CPU sample source for the admin overview. | `SystemMetricsOptions` (`src/IPAHub.Infrastructure/Admin/SystemMetrics.cs`) |
+| `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |
+| `Admin:SystemMetrics:CpuSampleMilliseconds` | 250 | Delay between two CPU samples when no recent sample exists. | `SystemMetricsOptions` |
+| `Reports:Salt` | none (not in `appsettings.json`; random per process) | Secret mixed into the daily salt of pseudonymous reporter hashes. | `ReportOptions` (`src/IPAHub.Infrastructure/ReadModels/PublicSubmissions.cs`) |
+| `ForwardedHeaders:KnownNetworks` | `[]` | CIDRs trusted for `X-Forwarded-For/Proto`. Production: the compose network (`ForwardedHeaders__KnownNetworks__0`, `172.31.250.0/24` by default), so cloudflared's `X-Forwarded-Proto: https` marks requests as HTTPS (Secure cookies, HSTS). | `src/IPAHub.Host/HostSetup.cs` |
 | `Serilog:MinimumLevel:*` | Information; ASP.NET Core and HttpClient at Warning | Log levels (compact JSON to stdout). | `src/IPAHub.Host/appsettings.json` |
 | `AllowedHosts` | `*` | ASP.NET Core host filtering. | `src/IPAHub.Host/appsettings.json` |
 | `ASPNETCORE_HTTP_PORTS` (env) | 8080 in the image | Kestrel port; `--healthcheck` probes the first one. | `Dockerfile`, `HostSetup.cs` |
-| `APP_COMMIT` (env) | build argument `GIT_SHA` | Commit the image was built from. | `Dockerfile` |
+| `APP_COMMIT` (env) | build argument `GIT_SHA`; null when unset | Commit the image was built from, reported as `commit` by `/health/ready` and `/api/v1/status`. | `Dockerfile`, `src/IPAHub.Host/Health/HealthEndpoints.cs` |
 
-This table reflects the foundation code. Feature modules (security, admin, operations, web) may add keys; check
-their Options classes after they merge.
+`src/IPAHub.Host/appsettings.json` lists every key above with the code's default, except secrets and the values marked
+"not in `appsettings.json`"; `tests/IPAHub.IntegrationTests/Host/AppSettingsTests.cs` keeps the file, the Options
+classes and this table in step.
 
 ## Deployment, operations and policies
 

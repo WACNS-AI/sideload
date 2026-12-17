@@ -23,7 +23,8 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
     protected virtual bool RequireVersionDates => false;
 
     /// <summary>The client fails the whole source when an app has no <c>iconURL</c>: the repository icon is used as a
-    /// placeholder when configured, otherwise the listing is left out of this format.</summary>
+    /// placeholder when configured, otherwise the generic app placeholder served by the host
+    /// (<see cref="ExportJson.PlaceholderIconUrl"/>). The listing is never left out for a missing icon.</summary>
     protected virtual bool RequireIcon => false;
 
     /// <summary>True: an unknown size is written as 0 (the client requires the field; 0 is not a plausible real size).
@@ -73,10 +74,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
             }
 
             if (RequireIcon && string.IsNullOrEmpty(a.IconUrl))
-            {
-                if (string.IsNullOrEmpty(identity.IconUrl)) continue;
-                a = a with { IconUrl = identity.IconUrl };
-            }
+                a = a with { IconUrl = string.IsNullOrEmpty(identity.IconUrl) ? ExportJson.PlaceholderIconUrl(identity) : identity.IconUrl };
 
             list.Add(a);
         }
@@ -209,4 +207,12 @@ public static class ExportJson
 
     /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
     public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";
+
+    /// <summary>Site path of the generic app icon placeholder (a plain 128x128 PNG in the host's wwwroot). It marks an
+    /// unknown icon; it is not the app's icon.</summary>
+    public const string PlaceholderIconPath = "/img/app-placeholder.png";
+
+    /// <summary>Absolute URL of the placeholder icon under the repository's base URL, for formats whose clients reject
+    /// an app without <c>iconURL</c>.</summary>
+    public static string PlaceholderIconUrl(RepositoryIdentity identity) => identity.BaseUrl.TrimEnd('/') + PlaceholderIconPath;
 }

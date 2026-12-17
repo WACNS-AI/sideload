@@ -21,7 +21,9 @@ public static class HostSetup
         services.AddIpaHubRateLimiting();
         services.AddOpenApi("v1");
 
-        // Behind cloudflared on a private Docker network: trust X-Forwarded-* only from the configured network.
+        // Behind cloudflared on a private Docker network: trust X-Forwarded-For/Proto only from the configured networks
+        // (ForwardedHeaders:KnownNetworks, set to the compose subnet by deploy/compose.yml). The scheme matters: auth
+        // cookies are Secure outside Development/Testing and HSTS is only sent on HTTPS requests.
         services.Configure<ForwardedHeadersOptions>(o =>
         {
             o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -52,6 +54,9 @@ public static class HostSetup
         {
             // Never log query strings (may contain tokens).
             o.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0} ms";
+            // The host's own logger (Program.cs registers it without touching the static Log.Logger). Without one,
+            // Serilog falls back to the static logger.
+            o.Logger = app.Services.GetService<Serilog.ILogger>();
         });
         app.UseExceptionHandler();
         app.UseStatusCodePages();
