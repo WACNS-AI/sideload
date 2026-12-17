@@ -111,6 +111,33 @@ public sealed class AdminModerationIntegrityTests(MySqlFixture db) : IClassFixtu
     }
 
     [MySqlFact]
+    public async Task Merging_into_a_taken_down_application_takes_the_merged_listings_down_and_unmerge_releases_them()
+    {
+        var bundle = Unique("com.mergeinto.");
+        var (sourceId, target, _, targetVersion, _) = await ListingAsync(db.Db, bundle);
+        await ModerateAsync(ModerationTargetTypes.Application, target, ModerationActions.Takedown);
+
+        var merged = await AppAsync(db.Db, bundle + ".alt", "Merged later");
+        var variant = await VariantAsync(db.Db, merged, "default");
+        var (eligible, _) = await ObservationAsync(db.Db, variant, sourceId, "1.0");
+        var (ownTakedown, _) = await ObservationAsync(db.Db, variant, sourceId, "2.0");
+        await ModerateAsync(ModerationTargetTypes.Version, ownTakedown, ModerationActions.Takedown);
+
+        // Listed under the taken-down target from now on: the merge must not bring the application back.
+        var m = await Service.MergeAsync(new MergeApplicationsRequest(merged, target, "same app"), Actor, CancellationToken.None);
+        Assert.True(m.IsOk, m.Error);
+        Assert.Equal("TakenDown", await EligibilityAsync(eligible, sourceId));
+        Assert.Equal("TakenDown", await EligibilityAsync(targetVersion, sourceId));
+
+        // Unmerged, only what still covers a listing stands: its own version takedown does, the former target's does not.
+        var u = await Service.UnmergeAsync(new UnmergeApplicationRequest(merged, "different apps"), Actor, CancellationToken.None);
+        Assert.True(u.IsOk, u.Error);
+        Assert.Equal("Eligible", await EligibilityAsync(eligible, sourceId));
+        Assert.Equal("TakenDown", await EligibilityAsync(ownTakedown, sourceId));
+        Assert.Equal("TakenDown", await EligibilityAsync(targetVersion, sourceId));
+    }
+
+    [MySqlFact]
     public async Task Takedown_records_dirty_catalog_publish_job_and_audit_in_its_transaction()
     {
         var (sourceId, appId, _, versionId, _) = await ListingAsync(db.Db, Unique("com.atomic."));

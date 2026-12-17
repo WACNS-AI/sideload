@@ -135,6 +135,9 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         _ => string.Empty,
     };
 
+    /// <summary>The variants an application owns itself (not those merged into it).</summary>
+    private const string OwnVariants = "v.ApplicationId = @id";
+
     private const string ObservationJoin = "JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId";
 
     /// <summary>The rows a target covers (aliases <c>vs</c>, <c>ver</c>, <c>v</c>, <c>l</c>). An application covers its
@@ -253,13 +256,18 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                 if (dependants > 0)
                     throw AdminRejection.Conflict($"{dependants} application(s) are merged into {source.Id}; unmerge them first so merges stay reversible.");
 
+                // The merged application's listings are published under the target from now on, so the target's standing
+                // takedown or exclusion covers them too (a merge never lifts anything).
+                var rows = await ModerationRestore.LockAsync(c, tx, string.Empty, OwnVariants, source.Id,
+                    [Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent, Eligibility.Excluded], ct);
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Applications SET MergedIntoId = @target, UpdatedAt = @now WHERE Id = @id",
                     new { target = target.Id, now = now.UtcDateTime, id = source.Id }, tx, cancellationToken: ct));
+                var moderated = await ModerationRestore.ImposeAsync(c, tx, rows, ct);
                 await RecordModerationAsync(c, tx, actor, "merge", ModerationTargetTypes.Application, source.Id, req.Reason, null, now, ct);
                 await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
                 await audit.AuditAsync(c, tx, actor, "catalog.merge", "Application", Id(source.Id), req.Reason, source.Audit(),
-                    new { MergedIntoId = target.Id }, now);
+                    new { MergedIntoId = target.Id, Moderated = moderated }, now);
                 return source;
             }, ct);
         }
@@ -283,9 +291,13 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
             {
                 var app = await LockAppAsync(c, tx, req.ApplicationId, ct) ?? throw AdminRejection.NotFound($"Application {req.ApplicationId} not found.");
                 if (app.MergedIntoId is null) throw AdminRejection.Conflict($"Application {app.Id} is not merged.");
+                // Its moderated listings were covered by the target's actions too; after the unmerge only what still
+                // covers them stands (a takedown of the former target no longer applies, its own and its sources' do).
+                var rows = await ModerationRestore.LockAsync(c, tx, string.Empty, OwnVariants, app.Id, [Eligibility.TakenDown, Eligibility.Excluded], ct);
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Applications SET MergedIntoId = NULL, UpdatedAt = @now WHERE Id = @id",
                     new { now = now.UtcDateTime, id = app.Id }, tx, cancellationToken: ct));
+                var moderated = await ModerationRestore.ApplyAsync(c, tx, rows, ct);
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE ModerationActions SET ReversedAt = @now
                     WHERE TargetType = 'application' AND TargetId = @id AND Action = 'merge' AND ReversedAt IS NULL
@@ -293,7 +305,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                 await RecordModerationAsync(c, tx, actor, "unmerge", ModerationTargetTypes.Application, app.Id, req.Reason, null, now, ct);
                 await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
                 await audit.AuditAsync(c, tx, actor, "catalog.unmerge", "Application", Id(app.Id), req.Reason, new { app.MergedIntoId },
-                    new { MergedIntoId = (long?)null }, now);
+                    new { MergedIntoId = (long?)null, Moderated = moderated }, now);
                 return app;
             }, ct);
         }
