@@ -309,6 +309,9 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
         var plan = await ExplainAsync(CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, 0), p, "search bundle+words");
         Assert.Equal("fulltext", plan.First(r => r.Table == "m1").Type);
         Assert.Equal("IX_Applications_Bundle", plan.First(r => r.Table == "m2").Key);
+        // Merged applications with the bundle ID (their targets are found too): the bundle index, then primary keys.
+        Assert.Equal("IX_Applications_Bundle", plan.First(r => r.Table == "m3").Key);
+        Assert.DoesNotContain(plan, r => r.Table is "bm_o" or "bm_t1" or "bm_t2" or "bm_t3" && r.Type == "ALL");
         Assert.DoesNotContain(plan, r => r.Table == "a" && r.Type == "ALL");
 
         using var h = new ReadModelHarness(fixture.Db);

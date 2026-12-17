@@ -229,6 +229,49 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
         Assert.Equal("Excluded", await EligibilityAsync(bundle, "default", "2.0", src.Id));
     }
 
+    [MySqlFact]
+    public async Task Restore_of_another_scope_does_not_lift_an_application_takedown_for_new_rows()
+    {
+        var src = await SourceAsync();
+        var bundle = Unique("restore-scope");
+        await ApplyAsync(src, Listing(bundle, "Scoped", "default", "1.0"));
+        var appId = await AppIdAsync(bundle);
+
+        await ModerateAsync(ModerationTargetTypes.Source, src.Id, ModerationActions.Takedown);
+        await ModerateAsync(ModerationTargetTypes.Application, appId, ModerationActions.Takedown);
+        // The source restore reverses the source takedown only: the application takedown still stands (admin side).
+        await ModerateAsync(ModerationTargetTypes.Source, src.Id, ModerationActions.Restore);
+        Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "1.0", src.Id));
+
+        // A row seen again and a new row of the application: still taken down (the writer does not replay the restore).
+        await ApplyAsync(src, Listing(bundle, "Scoped", "default", "1.0", "2.0"), Listing(bundle, "Scoped Plus", "plus", "1.0"));
+        Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "1.0", src.Id));
+        Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "2.0", src.Id));
+        Assert.Equal("TakenDown", await EligibilityAsync(bundle, "plus", "1.0", src.Id));
+        Assert.DoesNotContain(await SnapshotAppsAsync(), a => a.BundleId == bundle);
+
+        // An application restore lifts it.
+        await ModerateAsync(ModerationTargetTypes.Application, appId, ModerationActions.Restore);
+        await ApplyAsync(src, Listing(bundle, "Scoped", "default", "1.0", "2.0", "3.0"), Listing(bundle, "Scoped Plus", "plus", "1.0"));
+        Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "3.0", src.Id));
+        Assert.Equal("Eligible", await EligibilityAsync(bundle, "default", "2.0", src.Id));
+    }
+
+    [MySqlFact]
+    public async Task Restore_of_another_scope_does_not_lift_a_variant_takedown_for_new_rows()
+    {
+        var src = await SourceAsync();
+        var bundle = Unique("restore-variant");
+        await ApplyAsync(src, Listing(bundle, "Var", "default", "1.0"));
+        var appId = await AppIdAsync(bundle);
+
+        await ModerateAsync(ModerationTargetTypes.Variant, await VariantIdAsync(bundle, "default"), ModerationActions.Takedown);
+        // An application restore with no application takedown to reverse: the variant takedown stands.
+        await ModerateAsync(ModerationTargetTypes.Application, appId, ModerationActions.Restore);
+        await ApplyAsync(src, Listing(bundle, "Var", "default", "1.0", "2.0"));
+        Assert.Equal("TakenDown", await EligibilityAsync(bundle, "default", "2.0", src.Id));
+    }
+
     // ------------------------------------------------------------------ merges
 
     [MySqlFact]
@@ -340,6 +383,120 @@ public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.IT
             output.WriteLine($"{path} -> {(int)resp.StatusCode} {body[..Math.Min(body.Length, 400)]}");
             Assert.True((int)resp.StatusCode < 500, path);
         }
+    }
+
+    [MySqlFact]
+    public async Task New_version_of_an_application_merged_into_a_taken_down_target_is_taken_down()
+    {
+        var src = await SourceAsync();
+        var merged = Unique("td-merged");
+        var target = Unique("td-target");
+        await ApplyAsync(src, Listing(merged, "Merged", "default", "1.0"), Listing(target, "Target", "default", "1.0"));
+        var mergedId = await AppIdAsync(merged);
+        var targetId = await AppIdAsync(target);
+        Assert.True((await Admin.MergeAsync(new MergeApplicationsRequest(mergedId, targetId, "Integration test merge"), Actor, CancellationToken.None)).IsOk);
+
+        await ModerateAsync(ModerationTargetTypes.Application, targetId, ModerationActions.Takedown);
+        Assert.Equal("TakenDown", await EligibilityAsync(merged, "default", "1.0", src.Id));
+
+        // New versions and a new variant of the merged application arrive taken down, like the target's own.
+        var r = await ApplyAsync(src, Listing(merged, "Merged", "default", "1.0", "2.0"), Listing(merged, "Merged Plus", "plus", "1.0"),
+            Listing(target, "Target", "default", "1.0", "2.0"));
+        Assert.Equal(3, r.NewVersions);
+        Assert.Equal("TakenDown", await EligibilityAsync(merged, "default", "1.0", src.Id));
+        Assert.Equal("TakenDown", await EligibilityAsync(merged, "default", "2.0", src.Id));
+        Assert.Equal("TakenDown", await EligibilityAsync(merged, "plus", "1.0", src.Id));
+        Assert.Equal("TakenDown", await EligibilityAsync(target, "default", "2.0", src.Id));
+        Assert.DoesNotContain(await SnapshotAppsAsync(), a => a.ApplicationId == targetId);
+
+        // Restoring the target lifts the takedown for the merged application's new rows too.
+        await ModerateAsync(ModerationTargetTypes.Application, targetId, ModerationActions.Restore);
+        await ApplyAsync(src, Listing(merged, "Merged", "default", "1.0", "2.0", "3.0"), Listing(merged, "Merged Plus", "plus", "1.0"),
+            Listing(target, "Target", "default", "1.0", "2.0"));
+        Assert.Equal("Eligible", await EligibilityAsync(merged, "default", "3.0", src.Id));
+        Assert.Equal("Eligible", await EligibilityAsync(merged, "default", "2.0", src.Id));
+        Assert.Contains(await SnapshotAppsAsync(), a => a.ApplicationId == targetId && a.BundleId == merged);
+    }
+
+    [MySqlFact]
+    public async Task Takedown_of_an_intermediate_hop_covers_new_versions_down_the_merge_chain_until_unmerged()
+    {
+        var src = await SourceAsync();
+        var c1 = Unique("hop-c");
+        var d1 = Unique("hop-d");
+        var e1 = Unique("hop-e");
+        await ApplyAsync(src, Listing(c1, "C", "default", "1.0"), Listing(d1, "D", "default", "1.0"), Listing(e1, "E", "default", "1.0"));
+        var (cId, dId, eId) = (await AppIdAsync(c1), await AppIdAsync(d1), await AppIdAsync(e1));
+        // Two hops (C into D into E): only reachable by editing the database, the admin module refuses chained merges.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = @dId WHERE Id = @cId", new { cId, dId });
+            await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = @eId WHERE Id = @dId", new { dId, eId });
+        }
+
+        try
+        {
+            // The middle hop and the end of the chain each cover C's new rows.
+            await ModerateAsync(ModerationTargetTypes.Application, dId, ModerationActions.Takedown);
+            await ApplyAsync(src, Listing(c1, "C", "default", "1.0", "2.0"));
+            Assert.Equal("TakenDown", await EligibilityAsync(c1, "default", "2.0", src.Id));
+            await ModerateAsync(ModerationTargetTypes.Application, dId, ModerationActions.Restore);
+
+            await ModerateAsync(ModerationTargetTypes.Application, eId, ModerationActions.Exclude);
+            await ApplyAsync(src, Listing(c1, "C", "default", "1.0", "2.0", "3.0"));
+            Assert.Equal("Excluded", await EligibilityAsync(c1, "default", "3.0", src.Id));
+            await ModerateAsync(ModerationTargetTypes.Application, eId, ModerationActions.Include);
+
+            // Taken down again, then unmerged: C is its own merge group again and its new rows follow its own actions.
+            await ModerateAsync(ModerationTargetTypes.Application, dId, ModerationActions.Takedown);
+            await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+                await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = NULL WHERE Id = @cId", new { cId });
+            await ApplyAsync(src, Listing(c1, "C", "default", "1.0", "2.0", "3.0", "4.0"));
+            Assert.Equal("Eligible", await EligibilityAsync(c1, "default", "4.0", src.Id));
+        }
+        finally
+        {
+            await using var c = await db.Db.OpenAsync(CancellationToken.None);
+            await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = NULL WHERE Id IN (@cId, @dId)", new { cId, dId });
+        }
+    }
+
+    [MySqlFact]
+    public async Task Split_copies_the_display_provider_with_the_metadata_and_screenshots()
+    {
+        var provider = await SourceAsync();
+        var mirror = await SourceAsync();
+        var bundle = Unique("split-provider");
+        NormalizedListing[] Doc() =>
+        [
+            Listing(bundle, "Split", "default", "1.0") with
+            {
+                Description = "Split description", IconUrl = "https://img.example.com/split.png", Screenshots = ["https://img.example.com/split-1.png"],
+            },
+            Listing(bundle, "Split Plus", "plus", "1.0"),
+        ];
+        await ApplyAsync(provider, Doc());
+        await ApplyAsync(mirror, Doc());
+        var appId = await AppIdAsync(bundle);
+        Assert.Equal(provider.Id, await ScalarAsync("SELECT DisplaySourceId FROM Applications WHERE Id = @appId", new { appId }));
+
+        var split = await Admin.SplitAsync(new SplitApplicationRequest(appId, [await VariantIdAsync(bundle, "plus")], "Split Plus App", "Integration test split"),
+            Actor, CancellationToken.None);
+        Assert.True(split.IsOk, split.Error);
+        var created = split.Value!.Id;
+        Assert.Equal(provider.Id, await ScalarAsync("SELECT DisplaySourceId FROM Applications WHERE Id = @created", new { created }));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM Screenshots WHERE ApplicationId = @created AND SourceId = @sid",
+            new { created, sid = provider.Id }));
+        Assert.Equal("Split description", (await SnapshotAppsAsync()).First(a => a.ApplicationId == created).Description);
+
+        // The copied metadata is judged by its provider, like the original's: once the provider may not publish, the new
+        // application (still published through the mirror) is listed without it, not as legacy metadata.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET RightsState = 'Unknown' WHERE Id = @sid", new { sid = provider.Id });
+        var listed = (await SnapshotAppsAsync()).First(a => a.ApplicationId == created);
+        Assert.Equal(new[] { mirror.Id }, listed.SourceIds);
+        Assert.Null(listed.Description);
+        Assert.Null(listed.IconUrl);
     }
 
     private async Task<long> PublishedCountAsync(long appId) => await ScalarAsync(

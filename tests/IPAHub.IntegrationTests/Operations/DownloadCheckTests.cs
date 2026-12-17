@@ -199,6 +199,39 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
     }
 
     [MySqlFact]
+    public async Task Retired_links_are_neither_listed_as_due_nor_probed()
+    {
+        _clock.Advance(TimeSpan.FromDays(4));
+        var now = _clock.GetUtcNow();
+        var src = await OpsTestData.SourceAsync(db.Db, now);
+        var ver = await OpsTestData.ListingAsync(db.Db, src, now);
+        var live = await OpsTestData.LinkAsync(db.Db, ver, src, now, nextCheckAt: now.AddMinutes(-5), url: "https://dl.example.com/live-" + Guid.NewGuid().ToString("N") + ".ipa");
+        var retired = await OpsTestData.LinkAsync(db.Db, ver, src, now, nextCheckAt: now.AddMinutes(-10), url: "https://dl.example.com/retired-" + Guid.NewGuid().ToString("N") + ".ipa");
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = @now WHERE Id = @retired", new { now = now.UtcDateTime, retired });
+
+        var due = await Service().ListDueAsync(now, 100_000, CancellationToken.None);
+        Assert.Contains(live, due);
+        Assert.DoesNotContain(retired, due);
+
+        // Named in a batch anyway (retired after the batch was listed): skipped, not probed, nothing recorded.
+        _fetcher.Probed.Clear();
+        _fetcher.Probe = _ => Probe(LinkState.Available, 200);
+        var r = await Service().RunBatchAsync([live, retired], 600, CancellationToken.None);
+        Assert.Equal(1, r.Checked);
+        Assert.Equal(0, r.SkippedNotDue);
+        Assert.DoesNotContain(_fetcher.Probed, u => u.Contains("/retired-", StringComparison.Ordinal));
+        var stale = await LinkAsync(retired);
+        Assert.Null(stale.LastCheckedAt);
+        Assert.Equal("Unknown", stale.State);
+
+        // Listed again by its source (RetiredAt cleared): checked again.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = NULL WHERE Id = @retired", new { retired });
+        Assert.Contains(retired, await Service().ListDueAsync(now, 100_000, CancellationToken.None));
+    }
+
+    [MySqlFact]
     public async Task Schedule_enqueues_one_batch_of_due_links_at_a_time()
     {
         _clock.Advance(TimeSpan.FromDays(5));

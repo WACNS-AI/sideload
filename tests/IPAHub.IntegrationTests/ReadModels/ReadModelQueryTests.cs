@@ -158,19 +158,24 @@ public sealed class ReadModelQueryTests(MySqlFixture db) : IClassFixture<MySqlFi
         var bad = await _seed.SourceAsync($"Unapproved {t}", RightsState.Unknown);
         var good = await _seed.SourceAsync($"Approved {t}", RightsState.Permitted);
         var bundle = $"com.{t}.shots";
-        // The unapproved source lists the app first, so its screenshots are the ones stored.
+        // The unapproved source lists the app first and stores its screenshots; the permitted source then takes the
+        // display metadata over (a publishable source replaces a provider that is not, CatalogWriter's display
+        // precedence) and stores its own set in their place.
         await _seed.ObserveAsync(bad, Listing(bundle, $"{t} Shots") with { Screenshots = [$"https://evil.example.com/{t}.png"] });
         await _seed.ObserveAsync(good, Listing(bundle, $"{t} Shots") with { Screenshots = [$"https://good.example.com/{t}.png"] });
         var id = await _seed.AppIdAsync(bundle);
 
         var detail = await h.Catalog.GetAppAsync(id, CancellationToken.None);
         Assert.NotNull(detail);
-        Assert.DoesNotContain(detail.Screenshots, u => u.Contains("evil.example.com", StringComparison.Ordinal));
+        Assert.Equal([$"https://good.example.com/{t}.png"], detail.Screenshots);
 
-        // A screenshot stored from the publishing source is shown.
-        await h.ExecuteAsync("INSERT INTO Screenshots (ApplicationId, Url, SortOrder, SourceId) VALUES (@id, @url, 5, @good)",
-            new { id, url = $"https://good.example.com/{t}-2.png", good });
-        Assert.Equal([$"https://good.example.com/{t}-2.png"], (await h.Catalog.GetAppAsync(id, CancellationToken.None))!.Screenshots);
+        // A screenshot stored from the publishing source is shown; one stored from the source that does not publish the
+        // app (rows written before the display precedence existed) is not.
+        await h.ExecuteAsync("""
+            INSERT INTO Screenshots (ApplicationId, Url, SortOrder, SourceId) VALUES (@id, @goodUrl, 5, @good), (@id, @badUrl, 6, @bad)
+            """, new { id, goodUrl = $"https://good.example.com/{t}-2.png", good, badUrl = $"https://evil.example.com/{t}-2.png", bad });
+        Assert.Equal([$"https://good.example.com/{t}.png", $"https://good.example.com/{t}-2.png"],
+            (await h.Catalog.GetAppAsync(id, CancellationToken.None))!.Screenshots);
     }
 
     [MySqlFact]

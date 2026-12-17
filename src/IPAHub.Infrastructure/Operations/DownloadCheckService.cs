@@ -15,6 +15,9 @@ public sealed record DownloadCheckBatchResult(int Checked, int SkippedNotDue, in
 /// Unavailable (404/410/DNS) and Expired (401/403, typically an expired signed URL); it is neutral (no failure counted,
 /// state kept) and retried soon. A probe that found no free local fetch slot is not a check at all. A link moving between publishable
 /// and non-publishable states marks the catalog dirty once per batch.
+/// <para>Retired links (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this URL) are
+/// never published, so they are never checked: they are neither listed as due nor probed when a batch names them (a link
+/// can be retired between listing and running). A link listed again is no longer retired and is checked again.</para>
 /// </summary>
 public sealed class DownloadCheckService(
     Db db,
@@ -37,7 +40,7 @@ public sealed class DownloadCheckService(
     }
 
     /// <summary>Links whose check is due, never-checked first (NULL sorts first), then oldest due. Only links of sources that are polled and not quarantined or
-    /// blocked are checked (spec §9: subject to permission and rate limits).</summary>
+    /// blocked are checked (spec §9: subject to permission and rate limits), and never retired ones.</summary>
     public async Task<IReadOnlyList<long>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
     {
         if (max <= 0) return [];
@@ -46,6 +49,7 @@ public sealed class DownloadCheckService(
             SELECT l.Id FROM DownloadLinks l
             JOIN Sources s ON s.Id = l.SourceId
             WHERE (l.NextCheckAt IS NULL OR l.NextCheckAt <= @now)
+              AND l.RetiredAt IS NULL
               AND s.Status IN ('Active','Degraded','Offline')
               AND s.TrustState NOT IN ('Quarantined','Blocked')
             ORDER BY l.NextCheckAt, l.Id
@@ -64,7 +68,8 @@ public sealed class DownloadCheckService(
     }
 
     /// <summary>Probes the given links. Idempotent: a link whose next check is no longer due (already checked by an
-    /// earlier attempt of the same job) is skipped. Stops when the hourly budget is used up.</summary>
+    /// earlier attempt of the same job) is skipped, and so is a link retired since it was listed (not counted at all).
+    /// Stops when the hourly budget is used up.</summary>
     public async Task<DownloadCheckBatchResult> RunBatchAsync(IReadOnlyList<long> linkIds, int maxPerHour, CancellationToken ct)
     {
         var start = clock.GetUtcNow();
@@ -76,7 +81,7 @@ public sealed class DownloadCheckService(
             rows = [];
             foreach (var chunk in linkIds.Distinct().Chunk(500))
                 rows.AddRange(await c.QueryAsync<LinkRow>(new CommandDefinition(
-                    "SELECT Id, Url, State, ConsecutiveFailures, NextCheckAt FROM DownloadLinks WHERE Id IN @chunk ORDER BY Id",
+                    "SELECT Id, Url, State, ConsecutiveFailures, NextCheckAt FROM DownloadLinks WHERE Id IN @chunk AND RetiredAt IS NULL ORDER BY Id",
                     new { chunk }, cancellationToken: ct)));
         }
 

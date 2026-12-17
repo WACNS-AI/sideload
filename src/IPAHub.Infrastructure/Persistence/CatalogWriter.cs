@@ -28,8 +28,10 @@ namespace IPAHub.Infrastructure.Persistence;
 /// <see cref="DisplayPrecedence"/>: it comes from a publishable source whenever one lists the application, and
 /// <c>Applications.DisplaySourceId</c> records which source supplied it.</para>
 /// <para>Moderation sticks (spec §10, §11): a provenance row that is inserted or seen again gets the eligibility the
-/// recorded moderation actions covering it imply (<see cref="ModerationReplay"/>), so a new version of a taken-down
-/// application, variant or source is TakenDown, not Eligible.</para>
+/// standing moderation actions covering it imply (<see cref="ModerationReplay"/>, <see cref="ModerationScope"/>), so a
+/// new version of a taken-down application, variant or source is TakenDown, not Eligible; so is a new version of an
+/// application merged into a taken-down application (an application action covers its merge group). A restore lifts
+/// only the takedowns of its own target, never another scope's.</para>
 /// <para>Merges are followed (spec §8): an application is found by bundle id even when it was merged away, so a
 /// merged application is never recreated. Its variants stay where they are (the bundle id they carry is the real one)
 /// and the reader lists them under the merge target (<see cref="ApplicationMerges"/>), whose freshness is bumped.</para>
@@ -154,7 +156,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         // Loaded once per batch, not per row: the merge graph and the moderation actions that can cover rows of the
         // applications this batch can land in (found by bundle id, merged ones included).
         var merges = await ApplicationMerges.LoadAsync(c, tx, ct);
-        var moderation = await ModerationScope.LoadAsync(c, tx, sourceId, bundles, ct);
+        var moderation = await ModerationScope.LoadAsync(c, tx, sourceId, bundles, merges, ct);
 
         var displayMode = new Dictionary<long, DisplayMode>();
         var seenVersions = new HashSet<long>();
@@ -817,11 +819,14 @@ public static class DisplayPrecedence
 
 /// <summary>
 /// Replays recorded moderation actions (spec §10) to decide the eligibility a provenance row must have. The actions
-/// are those of <c>AdminCatalogService.ModerateAsync</c> (<c>exclude</c>, <c>include</c>, <c>takedown</c>,
-/// <c>restore</c>) whose scope covers the row, in the order they were taken; each has the effect it had on the rows
-/// that existed then (<c>AdminCatalogService.EligibilityChange</c>). A row that appears later therefore ends where the
-/// rows that existed at the time ended: excluded or taken down, or back to normal after a later include/restore of a
-/// narrower or broader scope. Takedown wins over exclusion; include never lifts a takedown (only restore does).
+/// are the standing ones of <c>AdminCatalogService.ModerateAsync</c> whose scope covers the row: exclusions and takedowns
+/// not reversed, and every include, in the order they were taken; each has the effect it had on the rows that existed
+/// then (<c>AdminCatalogService.EligibilityChange</c>). A row that appears later therefore ends where the rows that
+/// existed at the time ended: excluded or taken down, or back to normal after a later include of a narrower or broader
+/// scope. Takedown wins over exclusion; include never lifts a takedown.
+/// <para>Restores are not replayed, exactly as the admin side (<c>ModerationRestore.Imposed</c>): a restore lifts only
+/// the takedowns of its own target, which it marks reversed (so they are no longer standing). Replaying it would let a
+/// restore of one scope (a source) lift the standing takedown of another (the application) for newly seen rows.</para>
 /// </summary>
 public static class ModerationReplay
 {
@@ -830,12 +835,16 @@ public static class ModerationReplay
     public const string Takedown = "takedown";
     public const string Restore = "restore";
 
-    /// <summary>The actions that matter: exclusions and takedowns that were not reversed, and every include/restore
-    /// (they are never marked reversed themselves).</summary>
-    public static readonly IReadOnlyList<string> Actions = [Exclude, Include, Takedown, Restore];
+    /// <summary>The actions that matter: exclusions and takedowns that were not reversed, and every include (never
+    /// marked reversed itself). Restores are not among them: their effect is the reversal of their target's takedowns.</summary>
+    public static readonly IReadOnlyList<string> Actions = [Exclude, Include, Takedown];
 
-    /// <summary>The moderation state the actions leave: <see cref="Eligibility.Excluded"/>,
-    /// <see cref="Eligibility.TakenDown"/>, or null when they leave the row to the normal rules.</summary>
+    /// <summary>The actions that can lift an earlier decision when replayed (never marked reversed themselves).</summary>
+    public static readonly IReadOnlyList<string> Lifting = [Include];
+
+    /// <summary>The moderation state the standing actions leave: <see cref="Eligibility.Excluded"/>,
+    /// <see cref="Eligibility.TakenDown"/>, or null when they leave the row to the normal rules. Restores in
+    /// <paramref name="actions"/> are ignored (see the type summary).</summary>
     public static Eligibility? Replay(IEnumerable<(DateTime At, long Id, string Action)> actions)
     {
         Eligibility? state = null;
@@ -846,7 +855,6 @@ public static class ModerationReplay
                 Exclude when state != Eligibility.TakenDown => Eligibility.Excluded,
                 Include when state == Eligibility.Excluded => null,
                 Takedown => Eligibility.TakenDown,
-                Restore when state == Eligibility.TakenDown => null,
                 _ => state,
             };
         }
@@ -866,9 +874,13 @@ public static class ModerationReplay
 
 /// <summary>
 /// The moderation actions that can cover rows of one observation batch, loaded once per batch (not per row) and indexed by scope.
-/// Scopes match the admin module exactly: <c>source</c> (Sources.Id), <c>application</c> (the variant's own
-/// Applications.Id), <c>variant</c>, <c>version</c>, and <c>observation</c> (a DownloadLinks.Id, which stands for the
-/// version-source pair of that link; only this source's links matter here).
+/// Scopes match the admin module exactly: <c>source</c> (Sources.Id), <c>application</c>, <c>variant</c>, <c>version</c>,
+/// and <c>observation</c> (a DownloadLinks.Id, which stands for the version-source pair of that link; only this source's
+/// links matter here). An application action covers the variants of the application and of every application merged
+/// into it, the merge group the variants are published under (<see cref="ApplicationMerges"/>): a row of a merged
+/// application is covered by the actions of every application along its merge chain (<see cref="MergeChain"/>), the
+/// same coverage as <c>ModerationRestore</c> on the admin side. Only standing actions are loaded and replayed
+/// (<see cref="ModerationReplay"/>: unreversed exclusions/takedowns and includes; restores are not replayed).
 /// </summary>
 internal sealed class ModerationScope
 {
@@ -878,6 +890,9 @@ internal sealed class ModerationScope
     private readonly Dictionary<long, List<Entry>> _variant = [];
     private readonly Dictionary<long, List<Entry>> _version = [];
     private readonly Dictionary<long, List<Entry>> _observation = [];
+    private readonly IReadOnlyDictionary<long, long> _merges;
+
+    private ModerationScope(IReadOnlyDictionary<long, long> merges) => _merges = merges;
 
     private sealed class Entry
     {
@@ -891,15 +906,34 @@ internal sealed class ModerationScope
 
     public bool IsEmpty => _source.Count + _application.Count + _variant.Count + _version.Count + _observation.Count == 0;
 
-    // Exclusions/takedowns count until reversed; include/restore are never marked reversed.
+    // Exclusions/takedowns count until reversed; includes are never marked reversed. Restores are not loaded: a restore
+    // acts only by reversing its own target's takedowns (ModerationRestore.Imposed, the admin side's rule).
     private const string Active = "ma.Action IN @actions AND (ma.ReversedAt IS NULL OR ma.Action IN @lifting)";
 
-    public static async Task<ModerationScope> LoadAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, IReadOnlyList<string> bundles,
-        CancellationToken ct)
+    /// <summary>The applications whose application-scope actions cover a variant of <paramref name="applicationId"/>:
+    /// itself and every application along its merge chain, the intermediate hops included, up to
+    /// <see cref="ApplicationMerges.MaxDepth"/> hops (the hops <see cref="ApplicationMerges.Resolve"/> follows), stopping
+    /// at a cycle. The same chain as <c>ModerationRestore.MergeChain</c>.</summary>
+    public static IReadOnlyList<long> MergeChain(long applicationId, IReadOnlyDictionary<long, long> mergedInto)
     {
-        var scope = new ModerationScope();
+        var chain = new List<long> { applicationId };
+        var current = applicationId;
+        for (var hop = 0; hop < ApplicationMerges.MaxDepth && mergedInto.TryGetValue(current, out var next) && !chain.Contains(next); hop++)
+        {
+            chain.Add(next);
+            current = next;
+        }
+
+        return chain;
+    }
+
+    /// <param name="merges">The merge graph of the batch transaction (<see cref="ApplicationMerges.LoadAsync"/>).</param>
+    public static async Task<ModerationScope> LoadAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, IReadOnlyList<string> bundles,
+        IReadOnlyDictionary<long, long> merges, CancellationToken ct)
+    {
+        var scope = new ModerationScope(merges);
         var actions = ModerationReplay.Actions.ToArray();
-        string[] lifting = [ModerationReplay.Include, ModerationReplay.Restore];
+        var lifting = ModerationReplay.Lifting.ToArray();
 
         scope.Add(await c.QueryAsync<Entry>(new CommandDefinition($"""
             SELECT ma.Id, ma.At, ma.Action, ma.TargetType, ma.TargetId AS ScopeKey FROM ModerationActions ma
@@ -912,13 +946,19 @@ internal sealed class ModerationScope
             appIds.AddRange(await c.QueryAsync<long>(new CommandDefinition(
                 "SELECT Id FROM Applications WHERE CanonicalBundleId IN @chunk", new { chunk }, tx, cancellationToken: ct)));
 
+        // Application-scope actions also of the applications those are merged into, along the whole chain (another
+        // bundle id each).
+        var chained = appIds.SelectMany(a => MergeChain(a, merges)).Distinct().ToList();
+        foreach (var apps in chained.Chunk(Chunk))
+            scope.Add(await c.QueryAsync<Entry>(new CommandDefinition($"""
+                SELECT ma.Id, ma.At, ma.Action, ma.TargetType, ma.TargetId AS ScopeKey FROM ModerationActions ma
+                WHERE ma.TargetType = 'application' AND ma.TargetId IN @apps AND {Active}
+                """, new { apps, actions, lifting }, tx, cancellationToken: ct)));
+
         foreach (var apps in appIds.Distinct().Chunk(Chunk))
         {
             scope.Add(await c.QueryAsync<Entry>(new CommandDefinition($"""
                 SELECT ma.Id, ma.At, ma.Action, ma.TargetType, ma.TargetId AS ScopeKey FROM ModerationActions ma
-                WHERE ma.TargetType = 'application' AND ma.TargetId IN @apps AND {Active}
-                UNION ALL
-                SELECT ma.Id, ma.At, ma.Action, ma.TargetType, ma.TargetId FROM ModerationActions ma
                 JOIN Variants v ON v.Id = ma.TargetId
                 WHERE ma.TargetType = 'variant' AND v.ApplicationId IN @apps AND {Active}
                 UNION ALL
@@ -953,12 +993,14 @@ internal sealed class ModerationScope
         }
     }
 
-    /// <summary>The moderation state imposed on this source's row for the version, or null.</summary>
+    /// <summary>The moderation state imposed on this source's row for the version, or null. <paramref name="applicationId"/>
+    /// is the variant's own application; the actions of the applications it is merged into apply too.</summary>
     public Eligibility? Imposed(long applicationId, long variantId, long versionId)
     {
         if (IsEmpty) return null;
         IEnumerable<Entry> covering = _source;
-        if (_application.TryGetValue(applicationId, out var a)) covering = covering.Concat(a);
+        foreach (var app in MergeChain(applicationId, _merges))
+            if (_application.TryGetValue(app, out var a)) covering = covering.Concat(a);
         if (_variant.TryGetValue(variantId, out var v)) covering = covering.Concat(v);
         if (_version.TryGetValue(versionId, out var ver)) covering = covering.Concat(ver);
         if (_observation.TryGetValue(versionId, out var o)) covering = covering.Concat(o);
