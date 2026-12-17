@@ -1,71 +1,87 @@
-# Deploying IPAHub
+# Deploying Sideload by WACNS
 
-IPAHub runs on the owner's existing Oracle Cloud server (Always Free VM.Standard.A1.Flex: 2 arm64 OCPU, 12 GB RAM,
-96 GB disk, Ubuntu 24.04, Docker with Compose v2; facts checked read-only on 2026-12-17). Only SSH (22) is open;
-web traffic arrives through Cloudflare tunnels.
+Sideload by WACNS (the code keeps its internal `IPAHub.*` project names) runs on the owner's existing Oracle Cloud
+server (Always Free VM.Standard.A1.Flex: 2 arm64 OCPU, 12 GB RAM, 96 GB disk, Ubuntu 24.04, Docker with Compose v2;
+facts checked read-only on 2026-12-17). Only SSH (22) is open; web traffic arrives through Cloudflare tunnels. The
+public address is `https://sideload.wacns.com`.
 
 **The server is shared.** It already runs the compose projects `kingshot` (`/opt/kingshot`, the live site
 `kingshot.wacns.com`, its own MySQL, cloudflared and an idle-floor memory holder) and `ipabot` (`/opt/ipabot`).
-IPAHub is a third, separate compose project:
+Sideload is a third, separate compose project:
 
-| | IPAHub uses | never touches |
+| | Sideload uses | never touches |
 |---|---|---|
-| Folder | `/opt/ipahub` (compose file, scripts, `.env`, `data/`, `backups/`) | `/opt/kingshot`, `/opt/ipabot` |
-| Database files | `/var/lib/ipahub-mysql` | `/var/lib/kingshot-mysql` |
-| Compose project | `ipahub` (every command has `-p ipahub`) | `kingshot`, `ipabot` |
-| Network | `ipahub_ipahub`, `172.31.250.0/24` (kingshot uses `172.30.0.0/24`) | other networks |
-| Images removed | old `ghcr.io/wacns-ai/ipahub` tags only (newest 3 kept) | anything else; never `docker system/image/volume/network prune` |
-| Cron / logs | `/etc/cron.d/ipahub-*`, `/var/log/ipahub-*.log`, `/etc/logrotate.d/ipahub` | other files |
+| Folder | `/opt/sideload` (compose file, scripts, `.env`, `data/`, `backups/`) | `/opt/kingshot`, `/opt/ipabot` |
+| Database files | `/var/lib/sideload-mysql` | `/var/lib/kingshot-mysql` |
+| Compose project | `sideload` (every command has `-p sideload`) | `kingshot`, `ipabot` |
+| Network | `sideload`, `172.31.250.0/24` (kingshot uses `172.30.0.0/24`) | other networks |
+| Images removed | old `ghcr.io/wacns-ai/sideload` tags only (newest 3 kept) | anything else; never `docker system/image/volume/network prune` |
+| Cron / logs | `/etc/cron.d/sideload-*`, `/var/log/sideload-*.log`, `/etc/logrotate.d/sideload` | other files |
 | Tunnel | its own Cloudflare tunnel and token | kingshot's tunnel |
 
 Two interactions with the other projects to know about:
 
-- The kingshot deploy runs `docker image prune -f`, which deletes **untagged** images server-wide. IPAHub images are
+- The kingshot deploy runs `docker image prune -f`, which deletes **untagged** images server-wide. Sideload images are
   always tagged (`sha-<commit>`), so they survive; a rollback to an image that was pruned simply pulls it again.
-- kingshot's self-heal cron restarts any container that is `unhealthy` and carries the compose service label `app`, in
-  any project. An unhealthy IPAHub `app` container may therefore be restarted by it as well as by IPAHub's own heal job.
-  That is harmless (it is the same action), and IPAHub's job only ever matches `project=ipahub`.
+- kingshot's self-heal cron restarts, every minute, any container that is `unhealthy` and carries the compose service
+  label `app` (or `app-staging`), in **any** project and including one-off containers. That is why no Sideload service
+  is called `app`: the app service is `sideload-app` (with the network alias `app`, so the tunnel target
+  `http://app:8080` still works), and migrations run in a separate `migrate` one-off that has no health check at all.
+  An earlier layout named the service `app` and ran migrations as `compose run app --migrate`; that one-off inherited
+  the image's health check, turned `unhealthy` after about 3.5 minutes (it never starts Kestrel), and a long migration
+  could have been restarted by kingshot's cron in the middle of its DDL. `scripts/lint-deploy.sh` now refuses a service
+  named `app` or `app-staging`.
 
 ## What runs
 
-`deploy/compose.yml`, project `ipahub`, no published ports:
+`deploy/compose.yml`, project `sideload`, no published ports:
 
 | Service | Image | Limits | Notes |
 |---|---|---|---|
-| `db` | `mysql:8.0.44` | 768 MiB, cpu_shares 256 | utf8mb4, buffer pool 256M, `max_connections=60`, performance_schema off, data in `/var/lib/ipahub-mysql` |
-| `app` | `ghcr.io/wacns-ai/ipahub:sha-<12>` | 768 MiB, 1.0 CPU, cpu_shares 256, 512 pids | read-only root, tmpfs `/tmp`, `/opt/ipahub/data:/data`, no capabilities, no-new-privileges, non-root uid 1654 |
+| `db` | `mysql:8.0.44` (or the `MYSQL_IMAGE` variable) | 768 MiB, cpu_shares 256 | utf8mb4, buffer pool 256M, `max_connections=60`, performance_schema off, data in `/var/lib/sideload-mysql`; database and user keep the internal name `ipahub` |
+| `sideload-app` | `ghcr.io/wacns-ai/sideload:sha-<12>` | 768 MiB, 1.0 CPU, cpu_shares 256, 512 pids | network alias `app`; read-only root, tmpfs `/tmp`, `/opt/sideload/data:/data`, no capabilities, no-new-privileges, non-root uid 1654; `Database__MigrateOnStart=false` |
+| `migrate` | same image | same | profile `migrate` (never started by `up`); `command: --migrate`; health check disabled; run only by `setup.sh` after the pre-migration backup |
 | `cloudflared` | `cloudflare/cloudflared:2026.10.4` | 128 MiB, cpu_shares 256 | `tunnel --no-autoupdate run` with this project's own `TUNNEL_TOKEN` |
 
 `cpu_shares 256` (default 1024) means the owner's live site wins when the CPU is contended; it has no effect while the
 machine is idle. Container logs are capped (json-file, 10 MB x 3).
 
 The app image runs as the aspnet image's non-root `app` user, uid **1654** (`APP_UID` in the .NET 8 and later aspnet
-images). `deploy/setup.sh` creates `/opt/ipahub/data` owned by 1654 so the app can write publications and snapshots
-there while its root filesystem is read-only.
+images). `deploy/setup.sh` creates `/opt/sideload/data` owned by 1654 so the app can write publications, snapshots and
+its Data Protection key ring (`/opt/sideload/data/keys`) there while its root filesystem is read-only.
+
+The app never migrates the database on start (`Database__MigrateOnStart=false` in compose): only the `migrate` one-off
+does, and only `setup.sh` runs it, after a backup. A container that a person or a restart brings up can therefore never
+apply migrations without a backup.
+
+The image's base images are pinned by digest (`Dockerfile`) and every GitHub Action by full commit SHA (the release is
+in the comment next to it). `scripts/lint-deploy.sh` refuses a tag in either place; bump digest/SHA and comment
+together.
 
 ## One-time setup
 
 ### 1. Cloudflare tunnel and public hostname
 
-IPAHub has its **own** tunnel (not kingshot's), so its token can be rotated or revoked on its own.
+Sideload has its **own** tunnel (not kingshot's), so its token can be rotated or revoked on its own.
 
 1. Cloudflare dashboard -> Zero Trust -> Networks -> Tunnels -> **Create a tunnel** -> type **Cloudflared**.
-   Name it `ipahub`.
-2. On the "Install connector" page choose **Docker** and copy only the token (the long string after `--token`).
-   Do not run the shown command; the compose file runs cloudflared. Store the token as the `TUNNEL_TOKEN` secret
-   (step 3).
-3. **Public hostname**: add one, e.g. subdomain `ipahub` on your zone (giving `https://ipahub.example.com`, use your own
-   domain), service type **HTTP**, URL **`app:8080`** (that is, `http://app:8080`, the app's name on the compose network).
+   Name it `sideload`.
+2. On the "Install connector" page choose **Docker**. Do not run the shown command; the compose file runs cloudflared.
+   Store the token as the `TUNNEL_TOKEN` secret: on Windows, `pwsh scripts/Set-TunnelToken.ps1` takes the whole pasted
+   command (hidden input), finds the token in it and stores it in `WACNS-AI/sideload`; otherwise copy the long string
+   after `--token` into `scripts/new-secrets.sh` (step 3).
+3. **Public hostname**: subdomain `sideload` on `wacns.com` (giving `https://sideload.wacns.com`), service type
+   **HTTP**, URL **`app:8080`** (that is, `http://app:8080`: `app` is the network alias of the `sideload-app` service).
 4. Optional: Cloudflare Access in front of `/admin*` for a second factor at the edge.
 
 ### 2. GitHub repository
 
-The repository is `WACNS-AI/ipahub` (public). Images go to `ghcr.io/wacns-ai/ipahub`.
+The repository is `WACNS-AI/sideload` (public). Images go to `ghcr.io/wacns-ai/sideload`.
 
-- Settings -> Environments: create **`production`** (the deploy job runs in it; add required reviewers if you want a
-  manual approval before every deploy).
+- Settings -> Environments: **`production`** (the deploy job runs in it), with deployments limited to `main`. Add
+  required reviewers if you want a manual approval before every deploy.
 - Settings -> Branches: protect `main` (pull requests only; require the `ci` checks).
-- After the first image push, Packages -> `ipahub` -> settings: either make the package public, or keep it private;
+- After the first image push, Packages -> `sideload` -> settings: either make the package public, or keep it private;
   the deploy job hands the server a short-lived read token either way.
 
 ### 3. Secrets and variables
@@ -82,17 +98,18 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `MYSQL_PASSWORD` | secret | yes | Same rules; the app's database user `ipahub`. |
 | `ADMIN_INITIAL_PASSWORD` | secret | yes | At least 12 characters. Creates the owner account on the first start; you sign in with it, then change it. |
 | `TUNNEL_TOKEN` | secret | yes | From step 1. |
-| `BACKUP_PASSPHRASE` | secret | no | When set, backups are encrypted (AES-256-CBC, PBKDF2). Keep a copy in your password manager. |
-| `PUBLIC_BASE_URL` | variable | yes | e.g. `https://ipahub.example.com` (no trailing slash). Written into every export. |
-| `RCLONE_REMOTE` | variable | no | Off-site backup target such as `r2:ipahub-backups` (rclone must be installed and configured for root on the server). |
-| `IPAHUB_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
+| `BACKUP_PASSPHRASE` | secret | no, but strongly advised | When set, backups (dumps and key ring archives) are encrypted (AES-256-CBC, PBKDF2), and the key ring archive is copied off-site too. Keep a copy in your password manager. |
+| `PUBLIC_BASE_URL` | variable | yes | `https://sideload.wacns.com` (no trailing slash). Written into every export. |
+| `RCLONE_REMOTE` | variable | no | Off-site backup target such as `r2:sideload-backups` (rclone must be installed and configured for root on the server). |
+| `SIDELOAD_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
 | `CLOUDFLARED_TAG` | variable | no | Overrides the pinned cloudflared release. |
+| `MYSQL_IMAGE` | variable | no | Moves MySQL forward, e.g. `mysql:8.4.7` (an exact version, optionally `@sha256:<digest>`). See "Upgrading MySQL". |
 | `DEPLOY_USER` | variable | no | SSH user, default `ubuntu`. |
 
 Example (from a PC that already deploys the other projects; the key path and host are yours):
 
 ```bash
-bash scripts/new-secrets.sh --public-url https://ipahub.example.com \
+bash scripts/new-secrets.sh --public-url https://sideload.wacns.com \
   --deploy-key ~/.ssh/<the-deploy-key> --host <server-address>
 # prompts (hidden) for ADMIN_INITIAL_PASSWORD and TUNNEL_TOKEN; generates the two MySQL passwords
 bash scripts/new-secrets.sh --backup-passphrase   # optional, later
@@ -106,45 +123,52 @@ Merge to `main` (or run the **deploy** workflow by hand). The workflow:
 
 1. `gate`: picks the tag `sha-<first 12 of the commit>` and checks that `DEPLOY_HOST` is set.
 2. `test`: build and all tests against a MySQL 8.0 service, plus the deploy scripts' tests and lint.
-3. `build`: `linux/arm64` image pushed to `ghcr.io/wacns-ai/ipahub:sha-<12>` (no provenance/SBOM attestations: the
+3. `build`: `linux/arm64` image pushed to `ghcr.io/wacns-ai/sideload:sha-<12>` (no provenance/SBOM attestations: the
    server's containerd failed on attestation blobs in another project).
 4. `deploy` (environment `production`, `main` only): SSH with the pinned host key; copies `compose.yml`, `setup.sh`,
-   `backup.sh`, `restore-drill.sh`, `rollback.sh` into `/opt/ipahub` (root-owned) with `sudo install ... /dev/stdin`;
-   writes `/opt/ipahub/.env` (root, mode 600) from the secrets and variables; runs
-   `sudo /opt/ipahub/setup.sh sha-<12>` with the job's short-lived registry token on stdin; then checks the public
+   `backup.sh`, `restore-drill.sh`, `rollback.sh` into `/opt/sideload` (root-owned) with `sudo install ... /dev/stdin`;
+   pipes the secrets and variables into `sudo /opt/sideload/setup.sh --install-env`, which writes
+   `/opt/sideload/.env` (root, mode 600) but **keeps the `IMAGE_TAG` already there**; runs
+   `sudo /opt/sideload/setup.sh sha-<12>` with the job's short-lived registry token on stdin; then checks the public
    address (a warning only, so a missing hostname does not fail a healthy deploy); always deletes the key.
 
 `deploy/setup.sh` on the server: checks the tag (`^sha-[0-9a-f]{7,40}$`) and that the machine is aarch64; logs in to
-ghcr.io with a throwaway Docker config (root's own `~/.docker` is untouched); creates `/opt/ipahub/data` (uid 1654),
-`/opt/ipahub/backups` and `/var/lib/ipahub-mysql`; refuses a subnet that overlaps another Docker network; writes
-`IMAGE_TAG` to `.env`; pulls the three images one at a time; starts `db` and waits for it; **if the database already
-existed, takes a backup and stops if it fails**; runs migrations (`docker compose -p ipahub run --rm --no-deps app
---migrate`); `up -d --remove-orphans`; waits up to 5 minutes for the app to be healthy (if not, starts the previous
-image again and fails); installs the cron jobs; removes old ipahub images (newest 3 kept); finally checks that
-`https://kingshot.wacns.com/healthz` still reports `"db":"ok"`. If it does not, setup exits **2** and says to tell the
-owner; it never tries to fix the other site.
+ghcr.io with a throwaway Docker config (root's own `~/.docker` is untouched); creates `/opt/sideload/data` (uid 1654),
+`/opt/sideload/backups` and `/var/lib/sideload-mysql`; refuses a subnet that overlaps another Docker network; pulls the
+three images one at a time, using the new tag for its own commands only (`.env` keeps the running tag); refuses a
+`MYSQL_IMAGE` older than the one the db container runs; **if the database already existed, takes a backup from the
+running db container (before it is recreated on a new MySQL image and before any migration) and stops if it fails**;
+starts `db`; runs migrations (`docker compose -p sideload run --rm --no-deps migrate`); only then writes the new
+`IMAGE_TAG` into `.env`; `up -d --remove-orphans`; waits up to 5 minutes for `sideload-app` to be healthy (if it is not,
+or if `up` itself fails, it puts the previous tag back into `.env`, starts the previous image again and fails); installs
+the cron jobs; removes old sideload images (newest 3 kept); finally checks that `https://kingshot.wacns.com/healthz`
+still reports `"db":"ok"`. If it does not, setup exits **2** and says to tell the owner; it never tries to fix the other
+site.
+
+A deploy that stops before its migrations succeeded (failed pull, refused MySQL change, failed backup, failed
+migration) leaves the running app and `.env` exactly as they were.
 
 Cron jobs installed (`/etc/cron.d`):
 
 | File | When | What |
 |---|---|---|
-| `ipahub-backup` | daily 03:30 UTC | `backup.sh` |
-| `ipahub-restore-drill` | 04:45 UTC on the 1st of each month | `restore-drill.sh` |
-| `ipahub-heal` | every minute | restarts the `ipahub` project's `app` service container when Docker reports it `unhealthy` (never one-off containers, the database or other projects) |
+| `sideload-backup` | daily 03:30 UTC | `backup.sh` (database dump and key ring archive) |
+| `sideload-restore-drill` | 04:45 UTC on the 1st of each month | `restore-drill.sh` |
+| `sideload-heal` | every minute | restarts the `sideload` project's `sideload-app` container when Docker reports it `unhealthy` (never one-off containers, the database or other projects) |
 
-Deploy log on the server: `/var/log/ipahub-deploy.log`.
+Deploy log on the server: `/var/log/sideload-deploy.log`.
 
 ## Verification
 
 ```bash
 # From anywhere
-curl -fsS https://ipahub.example.com/health/live     # {"status":"ok"}
-curl -fsS https://ipahub.example.com/health/ready    # {"status":"ok","db":"ok","publication":"ok"|"none"}
+curl -fsS https://sideload.wacns.com/health/live     # {"status":"ok"}
+curl -fsS https://sideload.wacns.com/health/ready    # {"status":"ok","db":"ok","publication":"ok"|"none"}
 
 # On the server
-sudo docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env ps
-sudo docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env logs --tail 50 app
-sudo tail -n 50 /var/log/ipahub-deploy.log
+sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env ps
+sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env logs --tail 50 sideload-app
+sudo tail -n 50 /var/log/sideload-deploy.log
 curl -fsS https://kingshot.wacns.com/healthz          # the owner's site: must still say "db":"ok"
 ```
 
@@ -154,7 +178,7 @@ the owner account and change its password.
 The shell examples below use this alias:
 
 ```bash
-alias dc='sudo docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env'
+alias dc='sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env'
 ```
 
 ## Rollback
@@ -163,17 +187,28 @@ The newest 3 images stay on the server. Either:
 
 - **GitHub**: Actions -> deploy -> Run workflow -> `image_tag` = `sha-<12>` of a previous good deploy (skips test and
   build, runs `setup.sh` with that tag: backup, migrations (none new), start, health check).
-- **Server**: `sudo /opt/ipahub/rollback.sh` lists the local images; `sudo /opt/ipahub/rollback.sh sha-<12>` starts one
-  (no backup, no migrations; data kept). If the image is no longer local it pulls it (pipe a registry user and token
-  on stdin if the package is private).
+- **Server**: `sudo /opt/sideload/rollback.sh` lists the local images; `sudo /opt/sideload/rollback.sh sha-<12>` starts
+  one (no backup, no migrations; data kept). If the image is no longer local it pulls it (pipe a registry user and token
+  on stdin if the package is private). Use it to go back only: an image newer than the schema would start without its
+  migrations; go forward with the deploy workflow.
 
 Migrations are forward-only: rolling back the code does not undo a schema change. See
 [runbooks.md](runbooks.md#bad-deploy) and, if a migration damaged data, [restore](runbooks.md#database-failure--restore).
 
-## Removing IPAHub (only if the owner asks)
+## Upgrading MySQL
+
+Set the repository variable `MYSQL_IMAGE` (e.g. `mysql:8.4.7`) and deploy. The deploy job writes it into `.env` on
+every run, so it is never lost by a later deploy. `setup.sh` takes the pre-deploy backup from the running container
+**before** recreating it on the new image (the upgrade rewrites the data directory in place, and an older MySQL cannot
+start on it afterwards), and refuses to deploy when `MYSQL_IMAGE` names an older version than the one running, or when
+the db container is stopped and its image would change (start it first: `dc start db`). Never remove or lower the
+variable after an upgrade. Read the MySQL release notes before skipping a series (8.0 -> 8.4 is supported; 8.0 -> 9.x
+is not).
+
+## Removing Sideload (only if the owner asks)
 
 ```bash
-dc down                       # stops and removes only the ipahub containers and network (data stays)
-sudo rm -f /etc/cron.d/ipahub-* /etc/logrotate.d/ipahub
-# The data (/var/lib/ipahub-mysql, /opt/ipahub) is deleted only by an explicit decision of the owner, after a final backup.
+dc down                       # stops and removes only the sideload containers and network (data stays)
+sudo rm -f /etc/cron.d/sideload-* /etc/logrotate.d/sideload
+# The data (/var/lib/sideload-mysql, /opt/sideload) is deleted only by an explicit decision of the owner, after a final backup.
 ```

@@ -29,7 +29,7 @@ pointer, so the last good generation stays live.
 
 - Rollback is a pointer switch (admin API), effectively instant.
 - Requests cost a file read; ETags come from the generation, so 304s need no read.
-- `/data` must be one filesystem (it is a single bind mount, `/opt/ipahub/data`).
+- `/data` must be one filesystem (it is a single bind mount, `/opt/sideload/data`).
 - Takedowns must regenerate rather than roll back past the takedown, and old generations may need deleting
   (runbooks, "Emergency takedown").
 - The data folder is not backed up: generations are rebuilt from the database.

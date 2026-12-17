@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 # Restore drill (spec §15: test restores to an isolated instance). Run as root: monthly by cron
-# (/etc/cron.d/ipahub-restore-drill) and by hand before risky changes.
-#   sudo /opt/ipahub/restore-drill.sh                       newest backup in /opt/ipahub/backups
-#   sudo /opt/ipahub/restore-drill.sh ipahub-20261217-033000.sql.gz[.enc]
+# (/etc/cron.d/sideload-restore-drill) and by hand before risky changes.
+#   sudo /opt/sideload/restore-drill.sh                       newest backup in /opt/sideload/backups
+#   sudo /opt/sideload/restore-drill.sh sideload-20261217-033000.sql.gz[.enc]
 #
-# Verifies the file's sha256, starts a throwaway MySQL container (same image as the live db) on its own internal
-# Docker network with no published port and a random root password, loads the dump into it, runs sanity queries
-# (expected tables present, SchemaMigrations not empty, row counts), records RestoreTestedAt/RestoreStatus on the
-# backup's BackupHistory row in the live database, and removes the container (with its anonymous volume) and the
-# network. Never writes to the live database except that one UPDATE. Log: /var/log/ipahub-restore-drill.log.
+# Verifies the file's sha256, checks that the key ring archive saved with it (if any) verifies and decrypts, starts a
+# throwaway MySQL container (same image as the live db) on its own internal Docker network with no published port and a
+# random root password, loads the dump into it, runs sanity queries (expected tables present, SchemaMigrations not
+# empty, row counts), records RestoreTestedAt/RestoreStatus on the backup's BackupHistory row in the live database,
+# and removes the container (with its anonymous volume) and the network. Never writes to the live database except that
+# one UPDATE. Log: /var/log/sideload-restore-drill.log.
 set -euo pipefail
 # shellcheck source=deploy/backup.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/backup.sh"
 
-DRILL_NAME=ipahub-restore-drill
-DRILL_DB=ipahub_drill
-DRILL_LOG=/var/log/ipahub-restore-drill.log
+DRILL_NAME=sideload-restore-drill
+DRILL_DB=sideload_drill
+DRILL_LOG=/var/log/sideload-restore-drill.log
 REQUIRED_TABLES=(SchemaMigrations Sources Applications Variants Versions Publications BackupHistory)
 
 drill_cleanup() {
@@ -25,6 +26,7 @@ drill_cleanup() {
 
 # drill_sql <sql>: one statement as root in the throwaway container; bare values out.
 drill_sql() {
+  # shellcheck disable=SC2016 # expanded inside the container
   docker exec "$DRILL_NAME" sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -h127.0.0.1 -N -B -e "$0"' "$1"
 }
 
@@ -35,18 +37,21 @@ record_restore() { # record_restore <file name> <Passed|Failed>
     | db_sql >/dev/null || log "!! could not record the drill result in BackupHistory"
 }
 
+# newest_backup: the newest dump in BACKUP_DIR (names start with sideload-YYYYMMDD-HHMMSS, so name order is time order).
+newest_backup() {
+  find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$BACKUP_NAME_RE" | LC_ALL=C sort | tail -n 1 || true
+}
+
 drill_main() {
   [[ "$(id -u)" -eq 0 ]] || die "run as root"
   exec > >(tee -a "$DRILL_LOG") 2>&1
-  log "== ipahub restore drill"
+  log "== sideload restore drill"
   load_env
 
   # Globals, not locals: the EXIT trap (finish) reads them after drill_main has returned.
   name=${1:-} counts="" status=Failed
-  local file image password started t present n migrations
-  if [[ -z "$name" ]]; then
-    name=$(find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$BACKUP_NAME_RE" | LC_ALL=C sort | tail -n 1 || true)
-  fi
+  local file image password started t present n migrations kname
+  [[ -n "$name" ]] || name=$(newest_backup)
   [[ -n "$name" ]] || die "no backups in $BACKUP_DIR"
   [[ "$name" =~ $BACKUP_NAME_RE ]] || die "not a backup file name: $name"
   file="$BACKUP_DIR/$name"
@@ -66,7 +71,17 @@ drill_main() {
   (cd "$BACKUP_DIR" && sha256sum -c --status "$name.sha256") || die "sha256 mismatch for $name"
   log "sha256 ok: $name"
 
-  image=${MYSQL_IMAGE:-mysql:8.0.44}
+  kname=$(keys_name_for "$name")
+  if [[ -f "$BACKUP_DIR/$kname" ]]; then
+    [[ -f "$BACKUP_DIR/$kname.sha256" ]] || die "$kname.sha256 is missing"
+    (cd "$BACKUP_DIR" && sha256sum -c --status "$kname.sha256") || die "sha256 mismatch for $kname"
+    keys_listing "$BACKUP_DIR/$kname" | grep -x "$(basename "$KEYS_DIR")/" >/dev/null || die "$kname does not decrypt to the key ring"
+    log "key ring archive ok: $kname"
+  else
+    log "!! no key ring archive with this backup: MFA users could not sign in after a restore onto a new server"
+  fi
+
+  image=${MYSQL_IMAGE:-$DEFAULT_MYSQL_IMAGE}
   password=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
   drill_cleanup # leftovers of an interrupted earlier drill
   docker network create --internal "$DRILL_NAME" >/dev/null
@@ -85,6 +100,7 @@ drill_main() {
   log "throwaway MySQL ready after $((SECONDS - started)) s"
 
   started=$SECONDS
+  # shellcheck disable=SC2016 # expanded inside the container
   plain_dump "$file" | docker exec -i "$DRILL_NAME" sh -c \
     'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -h127.0.0.1 --default-character-set=utf8mb4 "$0"' "$DRILL_DB" \
     || die "loading the dump failed"

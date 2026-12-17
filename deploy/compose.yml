@@ -1,11 +1,12 @@
-# IPAHub on the owner's shared Oracle server: its own MySQL, the app and its own cloudflared tunnel, on a private
-# network, as the compose project "ipahub" in /opt/ipahub. It shares only the machine with the "kingshot" and
-# "ipabot" projects: no shared network, volume, folder or database. No port is published; web traffic arrives through
-# the Cloudflare tunnel (public hostname -> http://app:8080).
+# Sideload by WACNS on the owner's shared Oracle server: its own MySQL, the app and its own cloudflared tunnel, on a
+# private network, as the compose project "sideload" in /opt/sideload. It shares only the machine with the "kingshot"
+# and "ipabot" projects: no shared network, volume, folder or database. No port is published; web traffic arrives
+# through the Cloudflare tunnel (public hostname -> http://app:8080, "app" being a network alias of sideload-app).
 #
-# Values come from /opt/ipahub/.env, which the deploy job writes from GitHub secrets/variables (docs/deploy.md).
-# Always run it as:  docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env <command>
-name: ipahub
+# Values come from /opt/sideload/.env: the deploy job writes the secrets/variables (setup.sh --install-env) and
+# setup.sh writes IMAGE_TAG once the migrations of that image have succeeded (docs/deploy.md).
+# Always run it as:  docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env <command>
+name: sideload
 
 x-logging: &logging
   driver: json-file
@@ -13,10 +14,44 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+# Shared by the app and the migration one-off. Pool capped below the server's max_connections=60 (the migration
+# one-off and backups need a few too).
+x-app-environment: &app-environment
+  Database__ConnectionString: "Server=db;Port=3306;Database=ipahub;User ID=ipahub;Password=${MYSQL_PASSWORD:?MYSQL_PASSWORD is required};CharSet=utf8mb4;Maximum Pool Size=40"
+  # Migrations run only through the backup-gated "migrate" one-off (deploy/setup.sh), never on an app start: a
+  # container started by hand or by a restart must not migrate the database without a backup.
+  Database__MigrateOnStart: "false"
+  Storage__Root: /data
+  # Required: exports carry absolute URLs; a localhost default would leak into published files.
+  Publication__BaseUrl: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (GitHub variable)}
+  Admin__InitialPassword: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD is required}
+  # Only cloudflared, on this network, may tell the app the visitor's real IP (X-Forwarded-For).
+  ForwardedHeaders__KnownNetworks__0: ${SIDELOAD_SUBNET:-172.31.250.0/24}
+
+# Same image, mounts and hardening for both.
+x-app: &app
+  image: ghcr.io/wacns-ai/sideload:${IMAGE_TAG:?IMAGE_TAG is required (deploy/setup.sh writes it)}
+  logging: *logging
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  volumes:
+    - /opt/sideload/data:/data
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  pids_limit: 512
+  mem_limit: 768m
+  memswap_limit: 768m
+  cpus: 1.0
+  cpu_shares: 256
+  environment: *app-environment
+
 services:
   db:
-    # Pinned to an exact 8.0 patch (the same one the owner's other project documents); never roll the data directory
-    # back to an older version. Override with MYSQL_IMAGE in .env only to move forward.
+    # Pinned to an exact 8.0 patch (the same one the owner's other project documents). To move forward, set the
+    # GitHub variable MYSQL_IMAGE (e.g. mysql:8.4.7): the deploy writes it into .env, and setup.sh backs the database
+    # up before the container is recreated and refuses any downgrade (a data directory never goes back).
     image: ${MYSQL_IMAGE:-mysql:8.0.44}
     restart: unless-stopped
     logging: *logging
@@ -33,7 +68,7 @@ services:
       MYSQL_USER: ipahub
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD is required}
     volumes:
-      - /var/lib/ipahub-mysql:/var/lib/mysql
+      - /var/lib/sideload-mysql:/var/lib/mysql
     # No published port: reachable only from this project's network (and "docker compose exec" on the server).
     healthcheck:
       # 127.0.0.1, not the socket: during first-time initialisation the entrypoint's temporary server listens on the
@@ -50,42 +85,35 @@ services:
     cpu_shares: 256
     # A stop flushes the buffer pool; SIGKILL is crash-safe but makes the next start slower.
     stop_grace_period: 60s
-    networks: [ipahub]
+    networks: [sideload]
 
-  app:
-    image: ghcr.io/wacns-ai/ipahub:${IMAGE_TAG:?IMAGE_TAG is required (deploy/setup.sh writes it)}
+  # Not "app": the kingshot project's heal cron restarts every unhealthy container whose compose service label is
+  # "app" (or "app-staging"), in any project. The tunnel still reaches http://app:8080 through the network alias.
+  sideload-app:
+    <<: *app
     restart: unless-stopped
-    logging: *logging
     depends_on:
       db:
         condition: service_healthy
     # The health check is the image's own HEALTHCHECK (Dockerfile). Compose does not restart an unhealthy container;
-    # the ipahub-heal cron job (deploy/setup.sh) does, for this project's app only.
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777
-    volumes:
-      - /opt/ipahub/data:/data
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    pids_limit: 512
-    mem_limit: 768m
-    memswap_limit: 768m
-    cpus: 1.0
-    cpu_shares: 256
+    # the sideload-heal cron job (deploy/setup.sh) does, for this project's sideload-app only.
     # The .NET host's own shutdown timeout is 30 s (workers release their job leases); the rest is margin.
     stop_grace_period: 45s
-    environment:
-      # Pool capped below the server's max_connections=60 (the migration one-off and backups need a few too).
-      Database__ConnectionString: "Server=db;Port=3306;Database=ipahub;User ID=ipahub;Password=${MYSQL_PASSWORD:?MYSQL_PASSWORD is required};CharSet=utf8mb4;Maximum Pool Size=40"
-      Storage__Root: /data
-      # Required: exports carry absolute URLs; a localhost default would leak into published files.
-      Publication__BaseUrl: ${PUBLIC_BASE_URL:?PUBLIC_BASE_URL is required (GitHub variable)}
-      Admin__InitialPassword: ${ADMIN_INITIAL_PASSWORD:?ADMIN_INITIAL_PASSWORD is required}
-      # Only cloudflared, on this network, may tell the app the visitor's real IP (X-Forwarded-For).
-      ForwardedHeaders__KnownNetworks__0: ${IPAHUB_SUBNET:-172.31.250.0/24}
-    networks: [ipahub]
+    networks:
+      sideload:
+        aliases: [app]
+
+  # The migration one-off: deploy/setup.sh runs "compose run --rm --no-deps migrate" after the pre-migration backup.
+  # Never started by "up" (profile). No health check: --migrate never starts Kestrel, so the image's HEALTHCHECK would
+  # turn a long migration "unhealthy" and invite a restart in the middle of its DDL.
+  migrate:
+    <<: *app
+    profiles: [migrate]
+    restart: "no"
+    command: ["--migrate"]
+    healthcheck:
+      disable: true
+    networks: [sideload]
 
   cloudflared:
     # Pinned release; override with CLOUDFLARED_TAG in .env (a GitHub variable) to move to a newer one.
@@ -95,19 +123,21 @@ services:
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:?TUNNEL_TOKEN is required}
-    depends_on: [app]
+    depends_on: [sideload-app]
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
     mem_limit: 128m
     memswap_limit: 128m
     cpu_shares: 256
-    networks: [ipahub]
+    networks: [sideload]
 
 networks:
-  ipahub:
+  sideload:
+    # The Docker network is named exactly "sideload" (not "<project>_sideload").
+    name: sideload
     ipam:
       config:
         # Fixed so the app can trust forwarded headers from exactly this network. Must not overlap any other Docker
         # network on the server (kingshot uses 172.30.0.0/24); deploy/setup.sh checks before starting.
-        - subnet: ${IPAHUB_SUBNET:-172.31.250.0/24}
+        - subnet: ${SIDELOAD_SUBNET:-172.31.250.0/24}

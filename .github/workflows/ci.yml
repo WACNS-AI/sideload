@@ -2,8 +2,8 @@
 # container), the deploy scripts' own tests and lint, a vulnerable-package gate (High/Critical fails), and an arm64
 # image build without push (a broken Dockerfile shows up before merge). Deploying is deploy.yml's job.
 #
-# Actions are pinned to their major tag (the full commit SHAs could not be verified offline when this was written);
-# pin them to SHAs once verified (docs/security.md, "Supply chain").
+# Every action is pinned to a full commit SHA (the release in the comment; resolved with the GitHub API on 2026-12-17).
+# Bump the SHA and the comment together (docs/security.md, "Supply chain"); scripts/lint-deploy.sh refuses a tag.
 name: ci
 
 on:
@@ -42,8 +42,8 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@v4 # major tag; SHA not verified offline
-      - uses: actions/setup-dotnet@v4 # major tag; SHA not verified offline
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
       - name: Restore
@@ -66,11 +66,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4 # major tag; SHA not verified offline
-      - uses: docker/setup-buildx-action@v3 # major tag; SHA not verified offline
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # The SDK stage runs natively and cross-publishes; the final stage has no RUN step, so no emulation is needed.
       - name: Build linux/arm64 (no push)
-        uses: docker/build-push-action@v6 # major tag; SHA not verified offline
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/arm64
@@ -78,5 +78,5 @@ jobs:
           provenance: false
           sbom: false
           build-args: GIT_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=ipahub
-          cache-to: type=gha,scope=ipahub,mode=max
+          cache-from: type=gha,scope=sideload
+          cache-to: type=gha,scope=sideload,mode=max

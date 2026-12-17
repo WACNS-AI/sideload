@@ -1,13 +1,14 @@
 # Runbooks
 
-Spec §15. Every command is scoped to the `ipahub` compose project. On the shared server **never** run
-`docker system/image/volume/network prune`, never `docker compose down` without `-p ipahub`, and never touch
+Spec §15. Sideload by WACNS. Every command is scoped to the `sideload` compose project. On the shared server **never**
+run `docker system/image/volume/network prune`, never `docker compose down` without `-p sideload`, and never touch
 `/opt/kingshot` or `/opt/ipabot`. After any change on the server, check the owner's live site:
 `curl -fsS https://kingshot.wacns.com/healthz` must contain `"db":"ok"`; if it does not, stop and tell the owner.
 
 ```bash
 # Used below. Run on the server (ssh ubuntu@<server>).
-alias dc='sudo docker compose -p ipahub -f /opt/ipahub/compose.yml --env-file /opt/ipahub/.env'
+alias dc='sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env'
+# The MySQL database inside the db container keeps its internal name "ipahub".
 dbsql() { dc exec -T db sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot ipahub'; }   # SQL on stdin
 ```
 
@@ -42,49 +43,65 @@ Symptom: the deploy job fails at "app did not become healthy" (setup.sh already 
 the new version misbehaves after a successful deploy.
 
 ```bash
-sudo /opt/ipahub/rollback.sh                      # lists local images and the running tag
-sudo /opt/ipahub/rollback.sh sha-<previous 12>    # starts it; data kept; no migrations run
-dc ps && curl -fsS https://ipahub.example.com/health/ready
+sudo /opt/sideload/rollback.sh                    # lists local images and the running tag
+sudo /opt/sideload/rollback.sh sha-<previous 12>  # starts it; data kept; no migrations run
+dc ps && curl -fsS https://sideload.wacns.com/health/ready
 ```
 
 Or GitHub: Actions -> deploy -> Run workflow with `image_tag`. Then revert the bad commit on `main`.
 
 Migrations are forward-only (`MigrationRunner` has no down step). Older code keeps working only while migrations are
 backward compatible (add columns/tables first, remove later). If a migration damaged data, restore the backup
-`setup.sh` took right before it (`/var/log/ipahub-deploy.log` shows the backup file name) using the next runbook.
+`setup.sh` took right before it, `sideload-YYYYMMDD-HHMMSS-predeploy-sha-<tag>.sql.gz[.enc]` (the tag is the image
+that was being deployed; `/var/log/sideload-deploy.log` and `/var/log/sideload-backup.log` show the name), using the
+next runbook. Pre-deploy backups are kept apart from the daily ones: the newest 10 and every one younger than 48 hours
+survive, however many deploys run in a day.
 
 ## Database failure / restore
 
 Symptoms: `/health/ready` returns 503 with `"db":"down"`; `dc ps` shows `db` restarting or unhealthy.
 
-1. Look first: `dc logs --tail 100 db`, `df -h /var/lib/ipahub-mysql`, `free -m`. A full disk or an OOM kill is fixed
+1. Look first: `dc logs --tail 100 db`, `df -h /var/lib/sideload-mysql`, `free -m`. A full disk or an OOM kill is fixed
    by freeing space (next runbook) and `dc up -d db`, not by a restore.
-2. Restart once: `dc restart db`, wait for `healthy`, then `dc restart app`.
+2. Restart once: `dc restart db`, wait for `healthy`, then `dc restart sideload-app`.
 3. Restore only when the data is lost or corrupt. Check the backup first, then restore:
 
 ```bash
-ls -l /opt/ipahub/backups/                                    # newest last
-sudo /opt/ipahub/restore-drill.sh ipahub-YYYYMMDD-HHMMSS.sql.gz[.enc]   # proves the file loads (result: Passed)
+ls -l /opt/sideload/backups/                                  # newest last
+sudo /opt/sideload/restore-drill.sh sideload-YYYYMMDD-HHMMSS.sql.gz[.enc]   # proves the file loads (result: Passed)
 
-dc stop app                                                    # no writes during the restore
+dc stop sideload-app                                           # no writes during the restore
 sudo bash -c '
   set -euo pipefail
-  . /opt/ipahub/backup.sh            # functions only (plain_dump decrypts with BACKUP_PASSPHRASE from .env)
+  . /opt/sideload/backup.sh          # functions only (plain_dump decrypts with BACKUP_PASSPHRASE from .env)
   load_env
-  f=/opt/ipahub/backups/ipahub-YYYYMMDD-HHMMSS.sql.gz            # or .sql.gz.enc
-  (cd /opt/ipahub/backups && sha256sum -c "$(basename "$f").sha256")
+  f=/opt/sideload/backups/sideload-YYYYMMDD-HHMMSS.sql.gz        # or .sql.gz.enc, or a -predeploy- one
+  (cd /opt/sideload/backups && sha256sum -c "$(basename "$f").sha256")
   printf "DROP DATABASE ipahub; CREATE DATABASE ipahub CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n" \
     | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot"
   plain_dump "$f" | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot ipahub"
 '
-dc up -d app                                                   # the app's own user keeps its grant on ipahub.*
 ```
+
+   Then bring the schema and the image together (the app never migrates on start). The app's own database user keeps
+   its grant on `ipahub.*`.
+
+   - **A migration damaged the data** and you restored the pre-deploy backup: do not migrate again. Start the image
+     that dump belongs to, `sudo /opt/sideload/rollback.sh sha-<previous 12>` (it also writes that tag into `.env`),
+     and fix the migration forward in a new deploy.
+   - **Anything else** (lost or corrupt data, the image unchanged): apply the migrations the dump may lack (a
+     pre-deploy dump is one deploy behind the image in `.env`), then start the app:
+
+     ```bash
+     dc run --rm --no-deps migrate
+     dc up -d sideload-app
+     ```
 
 4. After the restore: everything ingested since the backup is fetched again by the normal schedule (sources keep their
    upstream URLs; conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the
    catalog has caught up. RPO is 24 h (daily backup) plus any deploy-time backups.
-5. If the data directory itself is unusable: `dc stop db`, move `/var/lib/ipahub-mysql` aside (do not delete it),
-   `sudo install -d -m 700 /var/lib/ipahub-mysql`, `dc up -d db` (a fresh init with the passwords from `.env`), then
+5. If the data directory itself is unusable: `dc stop db`, move `/var/lib/sideload-mysql` aside (do not delete it),
+   `sudo install -d -m 700 /var/lib/sideload-mysql`, `dc up -d db` (a fresh init with the passwords from `.env`), then
    step 3 without the DROP.
 
 ## Disk pressure
@@ -92,23 +109,26 @@ dc up -d app                                                   # the app's own u
 Thresholds (spec §3): act at 75%, stop non-essential work at 85%, emergency at 95%.
 
 ```bash
-df -h / /var/lib/ipahub-mysql /opt/ipahub
-sudo du -sh /opt/ipahub/data/* /opt/ipahub/backups /var/lib/ipahub-mysql
+df -h / /var/lib/sideload-mysql /opt/sideload
+sudo du -sh /opt/sideload/data/* /opt/sideload/backups /var/lib/sideload-mysql
 sudo docker system df                      # read-only report; do NOT run any prune
 ```
 
 In order, stopping when there is room again:
 
-1. Old ipahub images: `sudo docker image ls ghcr.io/wacns-ai/ipahub`, then
-   `sudo docker image rm ghcr.io/wacns-ai/ipahub:<old tag>` (never the running one; deploys keep 3).
-2. Backups: keep at least the newest two; delete older ones with their `.sha256` (`backup.sh` retention: 7 daily +
-   4 weekly). Make sure an off-site copy exists first if `RCLONE_REMOTE` is set.
-3. Publication generations beyond the newest few under `/opt/ipahub/data/publications/generations/` (never the one in
-   `/opt/ipahub/data/publications/current`); lower `Publication:KeepGenerations`.
-4. Source snapshots under `/opt/ipahub/data/snapshots/` are caches of upstream documents: they are refetched as needed.
+1. Old sideload images: `sudo docker image ls ghcr.io/wacns-ai/sideload`, then
+   `sudo docker image rm ghcr.io/wacns-ai/sideload:<old tag>` (never the running one; deploys keep 3).
+2. Backups: keep at least the newest two; delete older ones together with their `.sha256` and their
+   `.keys.tar.gz[.enc]` (+ `.sha256`) companion (`backup.sh` retention: 7 daily + 4 weekly, pre-deploy dumps: newest
+   10 and anything younger than 48 h). Make sure an off-site copy exists first if `RCLONE_REMOTE` is set.
+3. Publication generations beyond the newest few under `/opt/sideload/data/publications/generations/` (never the one
+   in `/opt/sideload/data/publications/current`); lower `Publication:KeepGenerations`.
+4. Source snapshots under `/opt/sideload/data/snapshots/` are caches of upstream documents: they are refetched as needed.
    Lower `Storage:SnapshotsPerSource`.
 5. Pause discovery/ingestion of new sources (disable them in the admin UI) until there is room.
-6. Logs: `sudo journalctl --vacuum-size=200M` and the rotated `/var/log/ipahub-*.log.*` files.
+6. Logs: `sudo journalctl --vacuum-size=200M` and the rotated `/var/log/sideload-*.log.*` files.
+
+Never delete `/opt/sideload/data/keys`: it is the Data Protection key ring (TOTP secrets, sign-in cookies).
 
 Other projects' data on the server is the owner's call; report the numbers instead of deleting anything of theirs.
 
@@ -118,15 +138,40 @@ The server is a single failure domain. Recovery on a replacement server:
 
 1. New VM with Docker + Compose plugin, user `ubuntu` with sudo, SSH key access. Update `DEPLOY_HOST` and
    `DEPLOY_SSH_HOST_KEY` (verify the new host key fingerprint out of band).
-2. Run the deploy workflow (Run workflow on `main`). It creates `/opt/ipahub`, a fresh empty database (the MySQL
+2. Run the deploy workflow (Run workflow on `main`). It creates `/opt/sideload`, a fresh empty database (the MySQL
    secrets still apply because the data directory is new) and starts the app.
-3. Restore the newest off-site backup (`RCLONE_REMOTE`) into it with the "Database failure / restore" steps. The
-   backup passphrase reaches the new server through the `BACKUP_PASSPHRASE` secret; to decrypt somewhere else, use the
-   copy in your password manager.
-4. Publications and snapshots regenerate from the database and the sources; no file restore is needed.
-5. The Cloudflare tunnel follows automatically (the token is the same); no DNS change.
+3. Copy the newest off-site backup and its key archive into `/opt/sideload/backups/` (root, mode 600), e.g.
+   `sudo rclone copy <RCLONE_REMOTE> /opt/sideload/backups/ --include 'sideload-YYYYMMDD-HHMMSS*'`, then
+   `dc stop sideload-app` and restore the database with the "Database failure / restore" steps, up to and including
+   `dc run --rm --no-deps migrate` (the image the deploy just started may be newer than the dump), but do not start the
+   app yet. The backup passphrase reaches the new server through the `BACKUP_PASSPHRASE` secret; to decrypt
+   somewhere else, use the copy in your password manager.
+4. **Restore the Data Protection key ring of the same backup before the app starts.** The TOTP secrets in the database
+   are encrypted with it: with the new, empty key ring the new server generated, every MFA user (the owner included)
+   fails the second factor and gets locked out. The sign-in cookies issued before are also only valid with it.
 
-Without `RCLONE_REMOTE` the only backups were on the lost VM: configure off-site backups before relying on this.
+   ```bash
+   sudo bash -c '
+     set -euo pipefail
+     . /opt/sideload/backup.sh       # functions only
+     load_env
+     restore_keys sideload-YYYYMMDD-HHMMSS.sql.gz.enc   # the dump just restored; moves the new empty ring aside
+   '
+   dc up -d sideload-app
+   ```
+
+   The key archive is copied off-site only when it is encrypted (`BACKUP_PASSPHRASE` set). Without a passphrase it
+   exists only on the old server. Then MFA has to be switched off for every user, who enrol again after signing in
+   with their password:
+
+   ```bash
+   printf 'UPDATE Users SET MfaEnabled = 0, TotpSecret = NULL, TotpPendingSecret = NULL, TotpLastStep = NULL, FailedLogins = 0, LockedUntil = NULL WHERE MfaEnabled = 1 OR TotpPendingSecret IS NOT NULL;\n' | dbsql
+   ```
+5. Publications and snapshots regenerate from the database and the sources; no other file restore is needed.
+6. The Cloudflare tunnel follows automatically (the token is the same); no DNS change.
+
+Without `RCLONE_REMOTE` the only backups were on the lost VM: configure off-site backups (and `BACKUP_PASSPHRASE`, so
+the key ring goes off-site too) before relying on this.
 
 ## Compromised source
 
@@ -149,7 +194,7 @@ Rotate the leaked secret, then look for misuse (audit log, `/var/log/auth.log`, 
 | Leaked | Rotate |
 |---|---|
 | `DEPLOY_SSH_KEY` | Shared with the other projects: tell the owner. New key pair, add the public key to `~ubuntu/.ssh/authorized_keys`, remove the old one, update the secret in every repository that uses it. |
-| `TUNNEL_TOKEN` | Cloudflare -> Tunnels -> ipahub -> refresh/rotate the token; update the secret; redeploy. |
+| `TUNNEL_TOKEN` | Cloudflare -> Tunnels -> sideload -> refresh/rotate the token; update the secret (`pwsh scripts/Set-TunnelToken.ps1`); redeploy. |
 | `MYSQL_PASSWORD` | `printf "ALTER USER 'ipahub'@'%%' IDENTIFIED BY '<new>';\n" \| dbsql`, update the secret (letters and digits), redeploy. |
 | `MYSQL_ROOT_PASSWORD` | `dc exec db sh -c 'mysql -uroot -p'` (type the old one), `ALTER USER 'root'@'%' IDENTIFIED BY '<new>'; ALTER USER 'root'@'localhost' IDENTIFIED BY '<new>';`, update the secret, redeploy. |
 | `ADMIN_INITIAL_PASSWORD` | Only used on the first start: change the owner's password in the admin UI and replace the secret. |
@@ -169,9 +214,9 @@ A rights holder, the publisher or the owner asks for an entry or a source to be 
 2. Publish immediately: `POST /api/v1/admin/publications/generate`. Takedowns override grace periods and rollback
    eligibility: never roll back to a generation that still contains the entry.
 3. Old generations on disk still contain the entry under `/g/{generation}/...`. Remove those generation folders
-   (`/opt/ipahub/data/publications/generations/<gen>`, never the current one) if the request covers them.
+   (`/opt/sideload/data/publications/generations/<gen>`, never the current one) if the request covers them.
 4. Cloudflare may cache public JSON: purge the affected URLs (Cloudflare dashboard -> Caching -> Purge by URL).
 5. Record the request, the action and the time (the audit log records the admin action); answer the requester.
 
-IPAHub never hosted the binary, so there is no file to delete on our side; the upstream link simply disappears from
+Sideload never hosted the binary, so there is no file to delete on our side; the upstream link simply disappears from
 every export.

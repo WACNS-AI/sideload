@@ -1,32 +1,47 @@
 #!/usr/bin/env bash
-# Pulls and starts IPAHub on the owner's shared Oracle server. Run as root by the deploy job (.github/workflows/deploy.yml):
-#   printf '%s\n%s\n' <registry-user> <registry-token> | sudo /opt/ipahub/setup.sh <sha-tag>
-# The registry login on stdin is optional (a public image needs none). By hand: sudo /opt/ipahub/setup.sh sha-<commit>
+# Pulls and starts Sideload by WACNS on the owner's shared Oracle server. Run as root by the deploy job
+# (.github/workflows/deploy.yml):
+#   printf 'KEY=...\n' | sudo /opt/sideload/setup.sh --install-env      writes .env from the deploy job's values
+#   printf '%s\n%s\n' <registry-user> <registry-token> | sudo /opt/sideload/setup.sh <sha-tag>
+# The registry login on stdin is optional (a public image needs none). By hand: sudo /opt/sideload/setup.sh sha-<commit>
 #
-# Steps: check the tag and the machine -> temporary registry login -> folders -> network check -> IMAGE_TAG into .env ->
-# pull -> start db -> backup (when a database already exists) -> migrations -> start everything -> wait for the app's
-# health (5 min; on failure the previous image is started again) -> cron jobs -> old ipahub images -> check that the
-# owner's live site (kingshot) is still healthy (exit 2 and tell the owner otherwise; never try to fix it).
+# Steps: check the tag and the machine -> temporary registry login -> folders -> network check -> pull (the new tag is
+# used by this run only; .env keeps the running tag) -> database image check (never a downgrade) -> backup of an
+# existing database, taken from the running db container before it is recreated -> start db -> migrations (the
+# "migrate" one-off) -> IMAGE_TAG into .env -> start everything -> wait for the app's health (5 min; on failure, also
+# when "compose up" itself fails, the previous image is started again) -> cron jobs -> old sideload images -> check
+# that the owner's live site (kingshot) is still healthy (exit 2 and tell the owner otherwise; never try to fix it).
 #
-# Scope: touches only /opt/ipahub, /var/lib/ipahub-mysql, /var/log/ipahub-*.log, /etc/cron.d/ipahub-*,
-# /etc/logrotate.d/ipahub, the "ipahub" compose project and images named ghcr.io/wacns-ai/ipahub. It never runs
+# Scope: touches only /opt/sideload, /var/lib/sideload-mysql, /var/log/sideload-*.log, /etc/cron.d/sideload-*,
+# /etc/logrotate.d/sideload, the "sideload" compose project and images named ghcr.io/wacns-ai/sideload. It never runs
 # docker system/image/volume/network prune, never touches the other projects on this server (kingshot, ipabot) or
-# their folders, and never runs compose without "-p ipahub".
+# their folders, and never runs compose without "-p sideload".
 #
 # This file is also the shared function library of backup.sh, restore-drill.sh and rollback.sh (they source it);
 # main() runs only when it is executed directly.
 set -euo pipefail
 
-DIR=/opt/ipahub
-PROJECT=ipahub
-IMAGE_REPO=ghcr.io/wacns-ai/ipahub
+DIR=/opt/sideload
+PROJECT=sideload
+# The app's compose service. Never "app" or "app-staging": kingshot's heal cron restarts unhealthy containers with
+# those service labels in every project (docs/deploy.md).
+APP_SERVICE=sideload-app
+MIGRATE_SERVICE=migrate
+NETWORK=sideload
+IMAGE_REPO=ghcr.io/wacns-ai/sideload
+# The MySQL database and user inside the db container (internal names, unchanged by the product rename).
+DB_NAME=ipahub
+DEFAULT_MYSQL_IMAGE=mysql:8.0.44
 KEEP_IMAGES=3
 HEALTH_TIMEOUT=300
 KINGSHOT_HEALTH_URL=https://kingshot.wacns.com/healthz
 # APP_UID of the non-root "app" user in mcr.microsoft.com/dotnet/aspnet (8.0 and later): the app writes /data as it.
 DATA_UID=1654
-MYSQL_DIR=/var/lib/ipahub-mysql
+MYSQL_DIR=/var/lib/sideload-mysql
 BACKUP_DIR=$DIR/backups
+DEPLOY_LOG=/var/log/sideload-deploy.log
+CRON_DIR=/etc/cron.d
+LOGROTATE_DIR=/etc/logrotate.d
 DEFAULT_SUBNET=172.31.250.0/24
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
@@ -51,7 +66,47 @@ env_set() {
   mv -f "$tmp" "$file"
 }
 
-# load_env: export every value of /opt/ipahub/.env into this shell (root-only file written by the deploy job).
+# env_get <file> <key>: the value of KEY='value' (empty when absent). Only for non-secret keys.
+env_get() {
+  [[ -f "$1" ]] || return 0
+  sed -n "s/^$2='\(.*\)'\$/\1/p" "$1" | tail -n 1
+}
+
+# ENV_LINE_RE: one line of .env as the deploy job writes it.
+ENV_LINE_RE="^([A-Z][A-Z0-9_]*)='([^']*)'$"
+
+# write_env <file>: the deploy job's KEY='value' lines on stdin become <file>, replacing it whole, except IMAGE_TAG:
+# that one is kept from the current file, because setup.sh writes it only after the image's migrations succeeded
+# (a later "compose up" must never start an image whose migrations did not run). Values are never printed.
+write_env() {
+  local file=$1 tmp line n=0 key keep=""
+  tmp=$(mktemp "$file.XXXXXX")
+  chmod 600 "$tmp"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line=${line%$'\r'}
+    [[ -z "$line" ]] && continue
+    if [[ ! "$line" =~ $ENV_LINE_RE ]]; then rm -f "$tmp"; die "install-env: line $n is not KEY='value'"; fi
+    key=${BASH_REMATCH[1]}
+    if [[ "$key" == IMAGE_TAG ]]; then rm -f "$tmp"; die "install-env: IMAGE_TAG is written by setup.sh only"; fi
+    if grep -q "^${key}=" "$tmp"; then rm -f "$tmp"; die "install-env: $key appears twice"; fi
+    printf '%s\n' "$line" >> "$tmp"
+  done
+  keep=$(env_get "$file" IMAGE_TAG)
+  if valid_tag "$keep"; then printf "IMAGE_TAG='%s'\n" "$keep" >> "$tmp"; fi
+  mv -f "$tmp" "$file"
+}
+
+install_env_main() {
+  [[ "$(id -u)" -eq 0 ]] || die "run as root"
+  install -d -m 755 -o root -g root "$DIR"
+  write_env "$DIR/.env"
+  chown root:root "$DIR/.env"
+  chmod 600 "$DIR/.env"
+  echo "wrote $DIR/.env (IMAGE_TAG: $(env_get "$DIR/.env" IMAGE_TAG || true))"
+}
+
+# load_env: export every value of /opt/sideload/.env into this shell (root-only file written by the deploy job).
 load_env() {
   [[ -f "$DIR/.env" ]] || die "$DIR/.env is missing"
   set -a
@@ -89,7 +144,7 @@ cidr_overlap() {
 subnet_conflicts() {
   local ours=$1 name subnets s
   while read -r name subnets; do
-    [[ -n "$name" && "$name" != "${PROJECT}_ipahub" ]] || continue
+    [[ -n "$name" && "$name" != "$NETWORK" ]] || continue
     for s in $subnets; do
       [[ "$s" == *:* ]] && continue # IPv6
       valid_cidr "$s" || continue
@@ -98,10 +153,33 @@ subnet_conflicts() {
   done < <(docker network ls -q | xargs -r docker network inspect --format '{{.Name}} {{range .IPAM.Config}}{{.Subnet}} {{end}}')
 }
 
+# mysql_version <image>: "X Y Z" for mysql:X.Y.Z[@sha256:...]; fails for anything else.
+mysql_version() {
+  [[ "${1%@*}" =~ ^mysql:([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  printf '%d %d %d' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[3]}))"
+}
+
+# valid_mysql_image <image>: the official image at an exact version, optionally pinned by digest.
+valid_mysql_image() { [[ "${1:-}" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]]; }
+
+# mysql_change_ok <running image> <wanted image>: true when the wanted version is the same or newer. MySQL upgrades
+# its data directory in place and cannot start on one written by a newer version, so a downgrade is never allowed.
+mysql_change_ok() {
+  local from to a b c x y z
+  from=$(mysql_version "$1") || return 1
+  to=$(mysql_version "$2") || return 1
+  read -r a b c <<< "$from"
+  read -r x y z <<< "$to"
+  (( x > a || (x == a && (y > b || (y == b && z >= c))) ))
+}
+
 # health_of <container-id>: healthy | unhealthy | starting | <state without a health check>
 health_of() {
   docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$1" 2>/dev/null || echo missing
 }
+
+# container_image <container-id>: the image reference the container was created from.
+container_image() { docker inspect --format '{{.Config.Image}}' "$1" 2>/dev/null || true; }
 
 # wait_healthy <service> <seconds>: until the service's container reports "healthy".
 wait_healthy() {
@@ -124,7 +202,7 @@ running_tag() {
   local id image
   id=$(compose ps -q "$1" 2>/dev/null | head -n 1 || true)
   [[ -n "$id" ]] || return 0
-  image=$(docker inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true)
+  image=$(container_image "$id")
   [[ "$image" == "$IMAGE_REPO:"* ]] && valid_tag "${image##*:}" && printf '%s' "${image##*:}"
   return 0
 }
@@ -160,18 +238,18 @@ retry() {
 
 install_cron() {
   local path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-  # Daily consistent backup (deploy/backup.sh logs to /var/log/ipahub-backup.log itself).
-  printf 'SHELL=/bin/bash\nPATH=%s\n30 3 * * * root %s/backup.sh >/dev/null 2>&1\n' "$path" "$DIR" > /etc/cron.d/ipahub-backup
+  # Daily consistent backup (deploy/backup.sh logs to /var/log/sideload-backup.log itself).
+  printf 'SHELL=/bin/bash\nPATH=%s\n30 3 * * * root %s/backup.sh >/dev/null 2>&1\n' "$path" "$DIR" > "$CRON_DIR/sideload-backup"
   # Monthly restore test into a throwaway container (spec §15).
-  printf 'SHELL=/bin/bash\nPATH=%s\n45 4 1 * * root %s/restore-drill.sh >/dev/null 2>&1\n' "$path" "$DIR" > /etc/cron.d/ipahub-restore-drill
+  printf 'SHELL=/bin/bash\nPATH=%s\n45 4 1 * * root %s/restore-drill.sh >/dev/null 2>&1\n' "$path" "$DIR" > "$CRON_DIR/sideload-restore-drill"
   # Compose marks a hung app "unhealthy" but does not restart it. Restart only this project's app service container
   # (never a one-off such as the migration run, never the database, never another project's container).
   # shellcheck disable=SC2016
-  printf 'SHELL=/bin/bash\nPATH=%s\n* * * * * root docker ps -q --filter health=unhealthy --filter label=com.docker.compose.project=%s --filter label=com.docker.compose.service=app --filter label=com.docker.compose.oneoff=False | while read -r id; do echo "$(date -u +\\%%FT\\%%TZ) restarting unhealthy ipahub app $id"; docker restart "$id"; done >> /var/log/ipahub-heal.log 2>&1\n' \
-    "$path" "$PROJECT" > /etc/cron.d/ipahub-heal
-  chmod 644 /etc/cron.d/ipahub-backup /etc/cron.d/ipahub-restore-drill /etc/cron.d/ipahub-heal
-  cat > /etc/logrotate.d/ipahub <<'EOF'
-/var/log/ipahub-*.log {
+  printf 'SHELL=/bin/bash\nPATH=%s\n* * * * * root docker ps -q --filter health=unhealthy --filter label=com.docker.compose.project=%s --filter label=com.docker.compose.service=%s --filter label=com.docker.compose.oneoff=False | while read -r id; do echo "$(date -u +\\%%FT\\%%TZ) restarting unhealthy sideload app $id"; docker restart "$id"; done >> /var/log/sideload-heal.log 2>&1\n' \
+    "$path" "$PROJECT" "$APP_SERVICE" > "$CRON_DIR/sideload-heal"
+  chmod 644 "$CRON_DIR/sideload-backup" "$CRON_DIR/sideload-restore-drill" "$CRON_DIR/sideload-heal"
+  cat > "$LOGROTATE_DIR/sideload" <<'LOGROTATE'
+/var/log/sideload-*.log {
   weekly
   rotate 8
   compress
@@ -179,11 +257,11 @@ install_cron() {
   notifempty
   copytruncate
 }
-EOF
-  chmod 644 /etc/logrotate.d/ipahub
+LOGROTATE
+  chmod 644 "$LOGROTATE_DIR/sideload"
 }
 
-# remove_old_images: keep the newest KEEP_IMAGES of ghcr.io/wacns-ai/ipahub (and always the one in use); nothing else.
+# remove_old_images: keep the newest KEEP_IMAGES of ghcr.io/wacns-ai/sideload (and always the one in use); nothing else.
 remove_old_images() {
   local keep_tag=$1
   docker image ls "$IMAGE_REPO" --format '{{.CreatedAt}}	{{.Tag}}' \
@@ -194,8 +272,20 @@ remove_old_images() {
       done
 }
 
+# predeploy_backup <tag>: backup.sh, tagged with the image about to be migrated (its retention keeps these apart from
+# the daily dumps). Dies when no usable backup was made.
+predeploy_backup() {
+  local rc=0
+  "$DIR/backup.sh" --predeploy "$1" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) log "backup kept locally; the off-site copy failed (see /var/log/sideload-backup.log)" ;;
+    *) die "backup failed (exit $rc): not migrating. The running app and .env are unchanged." ;;
+  esac
+}
+
 main() {
-  local tag=${1:-} subnet conflicts prev db_existed rc
+  local tag=${1:-} subnet conflicts prev db_existed want_db db_id="" db_image="" db_state=missing current up_ok
   valid_tag "$tag" || die "usage: setup.sh sha-<7..40 hex>  (got: ${tag:-nothing})"
   [[ "$(id -u)" -eq 0 ]] || die "run as root"
   [[ "$(uname -m)" == aarch64 ]] || die "expected an aarch64 server, got $(uname -m)"
@@ -205,8 +295,8 @@ main() {
   chmod 600 .env
 
   registry_login # reads stdin before the log redirect below
-  exec > >(tee -a /var/log/ipahub-deploy.log) 2>&1
-  log "== ipahub deploy $tag"
+  exec > >(tee -a "$DEPLOY_LOG") 2>&1
+  log "== sideload deploy $tag"
 
   log "== folders"
   install -d -m 750 -o "$DATA_UID" -g "$DATA_UID" "$DIR/data"
@@ -214,67 +304,93 @@ main() {
   [[ -d "$MYSQL_DIR" ]] || install -d -m 700 "$MYSQL_DIR"
 
   log "== network"
-  subnet=$( (load_env; printf '%s' "${IPAHUB_SUBNET:-$DEFAULT_SUBNET}") )
-  valid_cidr "$subnet" || die "IPAHUB_SUBNET is not an IPv4 CIDR: $subnet"
+  subnet=$( (load_env; printf '%s' "${SIDELOAD_SUBNET:-$DEFAULT_SUBNET}") )
+  valid_cidr "$subnet" || die "SIDELOAD_SUBNET is not an IPv4 CIDR: $subnet"
   conflicts=$(subnet_conflicts "$subnet")
-  [[ -z "$conflicts" ]] || die "subnet $subnet overlaps other Docker networks (set the GitHub variable IPAHUB_SUBNET to a free /24):
+  [[ -z "$conflicts" ]] || die "subnet $subnet overlaps other Docker networks (set the GitHub variable SIDELOAD_SUBNET to a free /24):
 $conflicts"
 
+  # The new tag is used by this run's compose calls only (the shell value wins over --env-file). .env keeps the
+  # running tag until the migrations succeeded, so a deploy that stops early leaves nothing that a later
+  # "compose up" could start unmigrated.
+  current=$(env_get "$DIR/.env" IMAGE_TAG)
+  export IMAGE_TAG=$tag
+
   log "== pull $tag"
-  env_set "$DIR/.env" IMAGE_TAG "$tag"
   # One image at a time: parallel pulls once raced inside the server's containerd on a shared blob.
-  for svc in db app cloudflared; do
+  for svc in db "$APP_SERVICE" cloudflared; do
     retry 3 compose pull --quiet "$svc" || die "could not pull the $svc image"
   done
 
-  prev=$(running_tag app)
+  prev=$(running_tag "$APP_SERVICE")
   db_existed=no
-  [[ -d "$MYSQL_DIR/ipahub" ]] && db_existed=yes
+  [[ -d "$MYSQL_DIR/$DB_NAME" ]] && db_existed=yes
+
+  log "== database image"
+  want_db=$(env_get "$DIR/.env" MYSQL_IMAGE)
+  want_db=${want_db:-$DEFAULT_MYSQL_IMAGE}
+  valid_mysql_image "$want_db" || die "MYSQL_IMAGE must be like mysql:8.4.7 (optionally @sha256:<digest>), got: $want_db"
+  db_id=$(compose ps -a -q db 2>/dev/null | head -n 1 || true)
+  if [[ -n "$db_id" ]]; then
+    db_image=$(container_image "$db_id")
+    db_state=$(health_of "$db_id")
+  fi
+  if [[ -n "$db_image" && "$db_image" != "$want_db" ]]; then
+    mysql_change_ok "$db_image" "$want_db" \
+      || die "refusing to change the database image from $db_image to $want_db: MySQL cannot go back to an older version (set the GitHub variable MYSQL_IMAGE to $db_image or newer)"
+    log "database image changes: $db_image -> $want_db (after the backup)"
+  fi
 
   log "== database"
-  compose up -d db
-  wait_healthy db 300 || { compose logs --tail 60 db >&2 || true; die "database did not become healthy"; }
-
   if [[ "$db_existed" == yes ]]; then
+    # The backup comes from the db container as it runs now, before it is recreated on a new image (an upgrade
+    # rewrites the data directory) and before the migrations.
+    if [[ "$db_state" != healthy ]]; then
+      [[ -z "$db_image" || "$db_image" == "$want_db" ]] \
+        || die "the db container is $db_state and its image would change ($db_image -> $want_db). Start it on its current image first (dc start db), then deploy again, so a backup is taken before the upgrade."
+      [[ -n "$db_image" ]] || log "!! no db container yet for the existing data in $MYSQL_DIR: starting it on $want_db"
+      compose up -d db
+      wait_healthy db 300 || { compose logs --tail 60 db >&2 || true; die "database did not become healthy"; }
+    fi
     log "== backup before migrations"
-    rc=0
-    "$DIR/backup.sh" || rc=$?
-    case "$rc" in
-      0) ;;
-      3) log "backup kept locally; the off-site copy failed (see /var/log/ipahub-backup.log)" ;;
-      *) die "backup failed (exit $rc): not migrating. The running app is unchanged." ;;
-    esac
+    predeploy_backup "$tag"
   else
     log "new database: no backup to take"
   fi
+  compose up -d db
+  wait_healthy db 300 || { compose logs --tail 60 db >&2 || true; die "database did not become healthy"; }
 
   log "== migrations"
-  compose run --rm --no-deps app --migrate || die "migrations failed. The running app is unchanged; fix forward or restore the pre-deploy backup (docs/runbooks.md)."
+  compose run --rm --no-deps "$MIGRATE_SERVICE" \
+    || die "migrations failed. The running app is unchanged and .env still names ${current:-no image}; fix forward or restore the pre-deploy backup (docs/runbooks.md)."
+  env_set "$DIR/.env" IMAGE_TAG "$tag"
 
   log "== start"
-  compose up -d --remove-orphans
+  up_ok=yes
+  compose up -d --remove-orphans || { up_ok=no; log "!! compose up failed"; }
 
-  if ! wait_healthy app "$HEALTH_TIMEOUT"; then
-    compose logs --tail 80 app >&2 || true
+  if [[ "$up_ok" == no ]] || ! wait_healthy "$APP_SERVICE" "$HEALTH_TIMEOUT"; then
+    compose logs --tail 80 "$APP_SERVICE" >&2 || true
     if [[ -n "$prev" && "$prev" != "$tag" ]]; then
-      log "!! $tag is not healthy: starting the previous image $prev again"
+      log "!! $tag did not start healthy: starting the previous image $prev again"
       env_set "$DIR/.env" IMAGE_TAG "$prev"
-      compose up -d --no-deps app || true
-      wait_healthy app "$HEALTH_TIMEOUT" || log "!! the previous image $prev is not healthy either"
+      export IMAGE_TAG=$prev
+      compose up -d --no-deps "$APP_SERVICE" cloudflared || true
+      wait_healthy "$APP_SERVICE" "$HEALTH_TIMEOUT" || log "!! the previous image $prev is not healthy either"
     fi
-    die "deploy of $tag failed: the app did not become healthy within $HEALTH_TIMEOUT s"
+    die "deploy of $tag failed: the app did not start healthy within $HEALTH_TIMEOUT s"
   fi
   compose ps
 
   log "== cron jobs"
   install_cron
 
-  log "== old ipahub images (keep newest $KEEP_IMAGES)"
+  log "== old sideload images (keep newest $KEEP_IMAGES)"
   remove_old_images "$tag"
 
   log "== the owner's live site must still be healthy"
   if ! curl -fsS --max-time 15 "$KINGSHOT_HEALTH_URL" | grep -q '"db":"ok"'; then
-    printf '!! %s did not report "db":"ok" after this deploy. ipahub did not touch it; not trying to fix it. Tell the owner.\n' \
+    printf '!! %s did not report "db":"ok" after this deploy. sideload did not touch it; not trying to fix it. Tell the owner.\n' \
       "$KINGSHOT_HEALTH_URL" >&2
     exit 2
   fi
@@ -283,5 +399,9 @@ $conflicts"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-  main "$@"
+  if [[ "${1:-}" == --install-env ]]; then
+    install_env_main
+  else
+    main "$@"
+  fi
 fi

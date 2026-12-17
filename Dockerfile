@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1
-# IPAHub host image (linux/arm64 for the Oracle server; any TARGETARCH works).
+# Sideload by WACNS host image (linux/arm64 for the Oracle server; any TARGETARCH works). The .NET projects keep their
+# internal IPAHub.* names.
 # The SDK stage runs on the build machine's own architecture and cross-publishes for the target one, so an amd64 CI
 # runner builds the arm64 image without emulation: the final stage has no RUN step.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# Base images are pinned to the multi-arch index digest of an exact release (resolved from mcr.microsoft.com on
+# 2026-12-17; 10.0.405 / 10.0.16 were the current 10.0 releases). Bump the tag and the digest together.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.405@sha256:1c547a334138af68cb39bc40ac7cb312d805818994691ac7bd4548340947a0fa AS build
 ARG TARGETARCH
 WORKDIR /src
 
@@ -26,7 +29,7 @@ COPY database/migrations/ database/migrations/
 RUN --mount=type=cache,id=nuget-$TARGETARCH,target=/root/.nuget/packages,sharing=locked \
     dotnet publish src/IPAHub.Host/IPAHub.Host.csproj -c Release -a $TARGETARCH -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16@sha256:a84a78a01d38f9fe54058562a507c0fc24f9193625a4d3df124755a985d14d72 AS final
 # The commit the image was built from; the CI passes it (deploy.yml, build-args GIT_SHA).
 ARG GIT_SHA=unknown
 WORKDIR /app
@@ -36,7 +39,8 @@ ENV ASPNETCORE_ENVIRONMENT=Production \
     APP_COMMIT=$GIT_SHA
 EXPOSE 8080
 # Liveness only (/health/live via Program.cs --healthcheck). deploy/setup.sh waits for "healthy" after a deploy, and
-# the ipahub-heal cron job restarts the app container when it turns "unhealthy".
+# the sideload-heal cron job restarts the app container when it turns "unhealthy". The "migrate" one-off in
+# deploy/compose.yml disables it (--migrate never starts Kestrel).
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --start-interval=5s --retries=3 \
     CMD ["dotnet", "IPAHub.Host.dll", "--healthcheck"]
 # The aspnet image ships a non-root "app" user; APP_UID is 1654 in the .NET 8+ images (docs/deploy.md).

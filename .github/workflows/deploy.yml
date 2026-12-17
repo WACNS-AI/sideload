@@ -1,4 +1,4 @@
-# Tests, builds the linux/arm64 image, pushes it to ghcr.io/wacns-ai/ipahub:sha-<first 12 of the commit>, and deploys
+# Tests, builds the linux/arm64 image, pushes it to ghcr.io/wacns-ai/sideload:sha-<first 12 of the commit>, and deploys
 # it to the owner's shared Oracle server over SSH (deploy/setup.sh does the work on the server). docs/deploy.md has the
 # one-time setup: Cloudflare tunnel, repository secrets and variables, first deploy, verification and rollback.
 #
@@ -7,7 +7,12 @@
 # - The deploy job is skipped while the DEPLOY_HOST repository secret is empty, so the repository can exist before the
 #   server is set up. The server address is a secret: GitHub masks it in the logs of this public repository.
 # - Secrets are only ever passed through environment variables and stdin; nothing here echoes them.
-# - Actions are pinned to their major tag (full SHAs could not be verified offline when this was written).
+# - Every action is pinned to a full commit SHA (the release in the comment; resolved with the GitHub API on
+#   2026-12-17). Bump the SHA and the comment together; scripts/lint-deploy.sh refuses a tag.
+# - Names used: secrets TUNNEL_TOKEN, DEPLOY_SSH_KEY, DEPLOY_HOST, DEPLOY_SSH_HOST_KEY, MYSQL_ROOT_PASSWORD,
+#   MYSQL_PASSWORD, ADMIN_INITIAL_PASSWORD, BACKUP_PASSPHRASE (repository secrets); variable PUBLIC_BASE_URL; optional
+#   variables RCLONE_REMOTE, SIDELOAD_SUBNET, CLOUDFLARED_TAG, MYSQL_IMAGE, DEPLOY_USER; environment "production"
+#   (deployments limited to main).
 name: deploy
 
 on:
@@ -29,7 +34,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE: ghcr.io/wacns-ai/ipahub
+  IMAGE: ghcr.io/wacns-ai/sideload
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_GENERATE_ASPNET_CERTIFICATE: false
@@ -75,8 +80,8 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@v4 # major tag; SHA not verified offline
-      - uses: actions/setup-dotnet@v4 # major tag; SHA not verified offline
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           global-json-file: global.json
       - run: dotnet restore IPAHub.slnx
@@ -99,15 +104,15 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4 # major tag; SHA not verified offline
-      - uses: docker/setup-buildx-action@v3 # major tag; SHA not verified offline
-      - uses: docker/login-action@v3 # major tag; SHA not verified offline
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and push linux/arm64
-        uses: docker/build-push-action@v6 # major tag; SHA not verified offline
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           platforms: linux/arm64
@@ -120,8 +125,8 @@ jobs:
           # A plain image without attestation manifests: the server's containerd failed on attestation blobs before.
           provenance: false
           sbom: false
-          cache-from: type=gha,scope=ipahub
-          cache-to: type=gha,scope=ipahub,mode=max
+          cache-from: type=gha,scope=sideload
+          cache-to: type=gha,scope=sideload,mode=max
 
   deploy:
     needs: [gate, test, build]
@@ -138,7 +143,7 @@ jobs:
     env:
       TAG: ${{ needs.gate.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4 # major tag; SHA not verified offline
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           sparse-checkout: |
             deploy
@@ -163,15 +168,17 @@ jobs:
             "$DEPLOY_HOST" "$SSH_USER" > ~/.ssh/config
           chmod 600 ~/.ssh/config
 
-      - name: Copy the compose file and scripts to /opt/ipahub
+      - name: Copy the compose file and scripts to /opt/sideload
         run: |
-          ssh target 'sudo install -d -m 755 -o root -g root /opt/ipahub'
-          ssh target 'sudo install -m 644 -o root -g root /dev/stdin /opt/ipahub/compose.yml' < deploy/compose.yml
+          ssh target 'sudo install -d -m 755 -o root -g root /opt/sideload'
+          ssh target 'sudo install -m 644 -o root -g root /dev/stdin /opt/sideload/compose.yml' < deploy/compose.yml
           for f in setup.sh backup.sh restore-drill.sh rollback.sh; do
-            ssh target "sudo install -m 700 -o root -g root /dev/stdin /opt/ipahub/$f" < "deploy/$f"
+            ssh target "sudo install -m 700 -o root -g root /dev/stdin /opt/sideload/$f" < "deploy/$f"
           done
 
-      - name: Write /opt/ipahub/.env (root, mode 600)
+      # setup.sh --install-env replaces .env with these values but keeps its IMAGE_TAG: setup.sh writes the new tag only
+      # once that image's migrations have succeeded, so a failed deploy never leaves an unmigrated tag in .env.
+      - name: Write /opt/sideload/.env (root, mode 600)
         env:
           MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
           MYSQL_PASSWORD: ${{ secrets.MYSQL_PASSWORD }}
@@ -180,8 +187,9 @@ jobs:
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
           PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
           RCLONE_REMOTE: ${{ vars.RCLONE_REMOTE }}
-          IPAHUB_SUBNET: ${{ vars.IPAHUB_SUBNET }}
+          SIDELOAD_SUBNET: ${{ vars.SIDELOAD_SUBNET }}
           CLOUDFLARED_TAG: ${{ vars.CLOUDFLARED_TAG }}
+          MYSQL_IMAGE: ${{ vars.MYSQL_IMAGE }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN; do
@@ -193,20 +201,19 @@ jobs:
           [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
           [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
           [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
-          [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://ipahub.example.com (no trailing slash)"
+          [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://sideload.wacns.com (no trailing slash)"
           [ -z "$RCLONE_REMOTE" ] || [[ "$RCLONE_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9_./-]*$ ]] || fail "RCLONE_REMOTE must look like remote:bucket/path"
-          [ -z "$IPAHUB_SUBNET" ] || [[ "$IPAHUB_SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fail "IPAHUB_SUBNET must be an IPv4 CIDR"
+          [ -z "$SIDELOAD_SUBNET" ] || [[ "$SIDELOAD_SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fail "SIDELOAD_SUBNET must be an IPv4 CIDR"
           [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4"
+          # The official image at an exact version (setup.sh refuses a downgrade of an existing database).
+          [ -z "$MYSQL_IMAGE" ] || [[ "$MYSQL_IMAGE" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]] || fail "MYSQL_IMAGE must be like mysql:8.4.7 (optionally @sha256:<digest>)"
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE; do
             case "${!name}" in *"'"*|*$'\n'*) fail "$name contains a single quote or a newline" ;; esac
           done
-          {
-            for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
-                        PUBLIC_BASE_URL RCLONE_REMOTE IPAHUB_SUBNET CLOUDFLARED_TAG; do
-              if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
-            done
-            printf "IMAGE_TAG='%s'\n" "$TAG"
-          } | ssh target 'sudo install -m 600 -o root -g root /dev/stdin /opt/ipahub/.env'
+          for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
+                      PUBLIC_BASE_URL RCLONE_REMOTE SIDELOAD_SUBNET CLOUDFLARED_TAG MYSQL_IMAGE; do
+            if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
+          done | ssh target 'sudo /opt/sideload/setup.sh --install-env'
 
       - name: Pull and start on the server
         env:
@@ -216,7 +223,7 @@ jobs:
           [[ "$TAG" =~ ^sha-[0-9a-f]{7,40}$ ]] || { echo "::error::bad tag"; exit 1; }
           # The job's short-lived token (packages: read) lets the server pull while the package is private; setup.sh
           # keeps it in a throwaway Docker config. Exit 2 = deployed, but the owner's other site failed its check.
-          printf '%s\n%s\n' "$ACTOR" "$TOKEN" | ssh target "sudo /opt/ipahub/setup.sh $TAG"
+          printf '%s\n%s\n' "$ACTOR" "$TOKEN" | ssh target "sudo /opt/sideload/setup.sh $TAG"
 
       - name: Public address answers (warning only)
         env:

@@ -3,8 +3,11 @@
 #   bash scripts/lint-deploy.sh
 # - every shell script parses (bash -n); shellcheck runs too when it is installed
 # - compose.yml and the workflows parse as YAML (when python3 with PyYAML is available)
-# - no server-wide prune, no other project's folder, no compose call without "-p ipahub", no published port
-# - workflows never echo a secret
+# - compose.yml: project/network "sideload", the app service never named "app"/"app-staging" (kingshot's heal cron
+#   restarts those in every project), no migration on app start, the migration one-off without a health check
+# - no server-wide prune, no other project's folder, no compose call without "-p sideload", no published port
+# - no leftover pre-rename server path or image name
+# - workflows never echo a secret; every action pinned to a full commit SHA; every Dockerfile base image by digest
 # - no public IPv4 address (the server's address is a secret) in deploy files, workflows or docs
 set -uo pipefail
 
@@ -41,17 +44,38 @@ if [[ -n "$PY" ]]; then
 import sys, yaml
 c = yaml.safe_load(open("deploy/compose.yml", encoding="utf-8"))
 errors = []
-if c.get("name") != "ipahub": errors.append("top-level name must be ipahub")
-if set(c.get("services", {})) != {"db", "app", "cloudflared"}: errors.append("services must be db, app, cloudflared")
-for name, s in c.get("services", {}).items():
+services = c.get("services", {})
+if c.get("name") != "sideload": errors.append("top-level name must be sideload")
+if set(services) != {"db", "sideload-app", "migrate", "cloudflared"}:
+    errors.append("services must be db, sideload-app, migrate, cloudflared")
+# kingshot's heal cron: docker ps --filter health=unhealthy --filter label=com.docker.compose.service=app|app-staging
+for forbidden in ("app", "app-staging"):
+    if forbidden in services: errors.append(f"no service may be named {forbidden} (kingshot's heal cron restarts it)")
+for name, s in services.items():
     if "ports" in s: errors.append(f"{name} publishes a port")
     if "network_mode" in s: errors.append(f"{name} uses network_mode")
     if "mem_limit" not in s: errors.append(f"{name} has no mem_limit")
     if s.get("logging", {}).get("options", {}).get("max-size") != "10m": errors.append(f"{name} logging not capped")
-app = c["services"]["app"]
-for key, want in (("read_only", True), ("cap_drop", ["ALL"]), ("pids_limit", 512)):
-    if app.get(key) != want: errors.append(f"app {key} must be {want}")
-if "no-new-privileges:true" not in app.get("security_opt", []): errors.append("app needs no-new-privileges")
+    if name != "db" and s.get("networks") not in (["sideload"], {"sideload": {"aliases": ["app"]}}):
+        errors.append(f"{name} must be on the sideload network only")
+for name in ("sideload-app", "migrate"):
+    s = services.get(name, {})
+    for key, want in (("read_only", True), ("cap_drop", ["ALL"]), ("pids_limit", 512)):
+        if s.get(key) != want: errors.append(f"{name} {key} must be {want}")
+    if "no-new-privileges:true" not in s.get("security_opt", []): errors.append(f"{name} needs no-new-privileges")
+    if str(s.get("environment", {}).get("Database__MigrateOnStart")).lower() != "false":
+        errors.append(f"{name} must set Database__MigrateOnStart to false (only the backup-gated migrate one-off migrates)")
+app = services.get("sideload-app", {})
+if app.get("networks") != {"sideload": {"aliases": ["app"]}}:
+    errors.append("sideload-app needs the network alias app (the tunnel's target is http://app:8080)")
+migrate = services.get("migrate", {})
+if migrate.get("profiles") != ["migrate"]: errors.append("migrate must be in the migrate profile (never started by up)")
+if migrate.get("healthcheck") != {"disable": True}: errors.append("migrate must disable the image's health check")
+if migrate.get("command") != ["--migrate"]: errors.append("migrate must run --migrate")
+if migrate.get("image") != app.get("image"): errors.append("migrate must use the app's image")
+if migrate.get("restart") not in (None, "no"): errors.append("migrate must not restart")
+net = c.get("networks", {}).get("sideload", {})
+if net.get("name") != "sideload": errors.append("the network must be named sideload")
 for e in errors: print("  " + e)
 sys.exit(1 if errors else 0)
 PY
@@ -67,8 +91,12 @@ fi
 if code_lines "${files[@]}" | grep -E '/opt/(kingshot|ipabot)'; then
   problem "a reference to another project's folder outside comments"
 fi
-if code_lines deploy/*.sh "${workflows[@]}" | grep -E 'docker[[:blank:]]+compose' | grep -vE -- '-p[[:blank:]]+("\$PROJECT"|ipahub)'; then
-  problem "a docker compose call without -p ipahub (use the compose() wrapper in deploy/setup.sh)"
+if code_lines deploy/*.sh "${workflows[@]}" | grep -E 'docker[[:blank:]]+compose' | grep -vE -- '-p[[:blank:]]+("\$PROJECT"|sideload)'; then
+  problem "a docker compose call without -p sideload (use the compose() wrapper in deploy/setup.sh)"
+fi
+if grep -nHE '/opt/ipahub|ipahub-mysql|wacns-ai/ipahub|WACNS-AI/ipahub|ipahub\.example\.com|IPAHUB_SUBNET|cron\.d/ipahub|log/ipahub' \
+    deploy/* "${workflows[@]}" Dockerfile scripts/new-secrets.sh scripts/check.sh scripts/test-deploy.sh scripts/ci/*.sh docs/deploy.md docs/runbooks.md docs/operations.md docs/security.md; then
+  problem "a pre-rename path or name (the product is Sideload: /opt/sideload, ghcr.io/wacns-ai/sideload, SIDELOAD_SUBNET)"
 fi
 if code_lines deploy/*.sh "${workflows[@]}" | grep -E 'compose[[:blank:]]+down'; then
   problem "compose down (removes containers; use the runbooks)"
@@ -78,6 +106,14 @@ if code_lines "${workflows[@]}" | grep -E '(echo|printf)[^|]*\$\{\{[[:blank:]]*s
 fi
 if code_lines "${workflows[@]}" | grep -E 'run:.*\$\{\{[[:blank:]]*secrets\.'; then
   problem "a secret expanded inside a run script (pass it through env:)"
+fi
+
+echo "== supply chain pins"
+if code_lines "${workflows[@]}" | grep -E 'uses:' | grep -vE 'uses:[[:blank:]]+[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}([[:blank:]]+#.*)?$'; then
+  problem "an action not pinned to a full commit SHA"
+fi
+if grep -nE '^[[:blank:]]*FROM[[:blank:]]' Dockerfile | grep -vE '@sha256:[0-9a-f]{64}'; then
+  problem "a Dockerfile base image not pinned by digest"
 fi
 
 echo "== no public IPv4 addresses"

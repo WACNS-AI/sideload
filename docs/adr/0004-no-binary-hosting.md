@@ -11,14 +11,14 @@ needs explicit redistribution rights per app, and the numbers do not fit the ser
 
 ## Decision
 
-IPAHub stores and serves **metadata only**. Every `downloadURL` in the exports and the API is the original upstream
+Sideload stores and serves **metadata only**. Every `downloadURL` in the exports and the API is the original upstream
 URL, preserved byte for byte (signed query strings included, `src/IPAHub.Domain/UrlCanonicalizer.cs`). There is no
 proxy, cache or mirror endpoint for IPA files, and link checks never download whole files (spec §9).
 
 ## Consequences
 
 - 0 GB of binaries; no redistribution liability for files; egress stays small (JSON only).
-- Availability of downloads depends on the upstreams; IPAHub can only report link state and offer alternatives that
+- Availability of downloads depends on the upstreams; Sideload can only report link state and offer alternatives that
   are the same build.
 - Download counts cannot be measured (the client downloads directly).
 - A takedown removes the link from every export; there is no file of ours to delete.

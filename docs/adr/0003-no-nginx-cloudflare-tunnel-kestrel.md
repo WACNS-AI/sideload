@@ -11,8 +11,9 @@ TLS terminator would add attack surface and certificate management for no gain.
 
 ## Decision
 
-- IPAHub has its own `cloudflared` container (`deploy/compose.yml`) with its own tunnel token. The tunnel's public
-  hostname points at `http://app:8080` on the private compose network.
+- Sideload has its own `cloudflared` container (`deploy/compose.yml`) with its own tunnel token. The tunnel's public
+  hostname points at `http://app:8080` on the private compose network (`app` is the network alias of the
+  `sideload-app` service).
 - Kestrel serves everything: API, website (`wwwroot`) and the publication files, including pre-compressed `.br`/`.gz`
   variants, ETag and conditional GET (`src/IPAHub.Host/Publication/PublicationEndpoints.cs`).
 - TLS terminates at Cloudflare's edge. The app trusts `X-Forwarded-For`/`-Proto` only from the compose network
