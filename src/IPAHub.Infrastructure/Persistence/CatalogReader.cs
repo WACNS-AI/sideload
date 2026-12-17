@@ -56,9 +56,16 @@ public static class ApplicationMerges
 /// consistent catalog revision (spec §11). Eligibility is enforced in SQL and re-checked with
 /// <see cref="PublicationPolicy"/> in code. Variants of a merged application are listed under its merge target
 /// (<see cref="ApplicationMerges"/>) with the target's display metadata and their own bundle id.
+/// <para>Retired download links (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this
+/// URL) are never published. Display metadata is published only from a publishable source: when the application's
+/// <c>DisplaySourceId</c> is no longer publishable, its subtitle, description and icon are left out (null is unknown,
+/// spec §8) until a publishable source supplies them; screenshots are published only from a source that publishes a
+/// listing of the application (rows without a source were not written by ingestion and are kept).</para>
 /// </summary>
-public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICatalogReader, ICatalogState
+public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeProvider? clock = null) : ICatalogReader, ICatalogState
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     private sealed class Row
     {
         public long AppId { get; set; }
@@ -71,6 +78,10 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
         public DateTime AppUpdatedAt { get; set; }
         public string? Developer { get; set; }
         public long? MergedIntoId { get; set; }
+        public long? DisplaySourceId { get; set; }
+        public string? DisplayStatus { get; set; }
+        public string? DisplayTrust { get; set; }
+        public string? DisplayRights { get; set; }
         public long VariantId { get; set; }
         public string VariantKey { get; set; } = "";
         public string VariantLabel { get; set; } = "";
@@ -94,7 +105,16 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
         public string SourceRights { get; set; } = "";
         public string Eligibility { get; set; } = "";
         public decimal? SourceScore { get; set; }
+
+        /// <summary>The display metadata may be published: its provider is unknown (written before providers were
+        /// recorded) or a source that is publishable now. A deleted provider is not.</summary>
+        public bool DisplayPublishable => DisplaySourceId is null
+            || DisplayStatus is not null && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus),
+                EnumText.Parse<TrustState>(DisplayTrust), EnumText.Parse<RightsState>(DisplayRights));
     }
+
+    private const string DisplayColumns =
+        "a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights";
 
     public async Task<CatalogSnapshot> LoadSnapshotAsync(DateTimeOffset now, CancellationToken ct)
     {
@@ -105,9 +125,9 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
 
         var revision = await c.ExecuteScalarAsync<long>(new CommandDefinition("SELECT Revision FROM CatalogState WHERE Id = 1", transaction: tx, cancellationToken: ct));
 
-        var rows = await c.QueryAsync<Row>(new CommandDefinition("""
+        var rows = await c.QueryAsync<Row>(new CommandDefinition($"""
             SELECT a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle, a.Subtitle, a.Description, a.IconUrl, a.Category,
-                   a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId,
+                   a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId, {DisplayColumns},
                    v.Id AS VariantId, v.VariantKey, v.Label AS VariantLabel, v.ModificationType AS Modification, v.ProvenanceState AS Provenance,
                    ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.MinOS, ver.Changelog, ver.FirstSeenAt,
                    l.Url, l.SizeBytes, COALESCE(l.Sha256Observed, l.Sha256Claimed) AS Sha256, l.State AS LinkState, l.RightsState AS LinkRights,
@@ -117,6 +137,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Applications a ON a.Id = v.ApplicationId
             LEFT JOIN Developers d ON d.Id = a.DeveloperId
+            LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId
             JOIN VersionSources vs ON vs.VersionId = ver.Id
             JOIN Sources s ON s.Id = vs.SourceId
             JOIN DownloadLinks l ON l.VersionId = ver.Id AND l.SourceId = vs.SourceId
@@ -127,6 +148,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
               AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace)
               AND l.State NOT IN ('Blocked','Expired')
               AND l.RightsState IN ('Permitted','Unknown')
+              AND l.RetiredAt IS NULL
             """, new { grace }, tx, commandTimeout: 600, cancellationToken: ct));
 
         var publishable = rows
@@ -149,10 +171,10 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
         var missing = publishable.Select(ListedUnder).OfType<long>().Where(id => !targets.ContainsKey(id)).Distinct().ToArray();
         foreach (var chunk in missing.Chunk(5000))
         {
-            foreach (var t in await c.QueryAsync<Row>(new CommandDefinition("""
+            foreach (var t in await c.QueryAsync<Row>(new CommandDefinition($"""
                          SELECT a.Id AS AppId, a.Name AS AppName, a.CanonicalBundleId AS Bundle, a.Subtitle, a.Description, a.IconUrl, a.Category,
-                                a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId
-                         FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId
+                                a.UpdatedAt AS AppUpdatedAt, d.Name AS Developer, a.MergedIntoId, {DisplayColumns}
+                         FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId
                          WHERE a.Id IN @ids AND a.MergedIntoId IS NULL
                          """, new { ids = chunk }, tx, cancellationToken: ct)))
                 targets[t.AppId] = t;
@@ -185,6 +207,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
             var trusts = listing.Select(r => EnumText.Parse<TrustState>(r.SourceTrust)).Distinct().ToList();
             var provenance = EnumText.Parse<ProvenanceState>(first.Provenance);
             var updatedAt = first.AppUpdatedAt > target.AppUpdatedAt ? first.AppUpdatedAt : target.AppUpdatedAt;
+            var displayOk = target.DisplayPublishable;
             apps.Add(new ExportApp
             {
                 ApplicationId = target.AppId,
@@ -193,9 +216,9 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
                 // The variant's own bundle id: it is what the listed builds carry, even under a merge target.
                 BundleId = first.Bundle,
                 Developer = target.Developer,
-                Subtitle = target.Subtitle,
-                Description = target.Description,
-                IconUrl = target.IconUrl,
+                Subtitle = displayOk ? target.Subtitle : null,
+                Description = displayOk ? target.Description : null,
+                IconUrl = displayOk ? target.IconUrl : null,
                 Category = EnumText.Parse<AppCategory>(target.Category),
                 VariantKey = first.VariantKey,
                 VariantLabel = first.VariantLabel,
@@ -214,12 +237,18 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
         {
             var shots = new Dictionary<long, List<string>>();
             var tags = new Dictionary<long, List<string>>();
+            // Sources publishing a listing of each listed application: screenshots from any other source stay private.
+            var publishing = apps.GroupBy(a => a.ApplicationId).ToDictionary(g => g.Key, g => g.SelectMany(a => a.SourceIds).ToHashSet());
             foreach (var chunk in appIds.Chunk(5000))
             {
-                foreach (var (appId, url) in await c.QueryAsync<(long, string)>(new CommandDefinition(
-                             "SELECT ApplicationId, Url FROM Screenshots WHERE ApplicationId IN @ids ORDER BY ApplicationId, SortOrder",
+                foreach (var (appId, url, shotSource) in await c.QueryAsync<(long, string, long?)>(new CommandDefinition(
+                             "SELECT ApplicationId, Url, SourceId FROM Screenshots WHERE ApplicationId IN @ids ORDER BY ApplicationId, SortOrder, Id",
                              new { ids = chunk }, tx, cancellationToken: ct)))
+                {
+                    if (shotSource is { } sid && !publishing[appId].Contains(sid)) continue;
                     (shots.TryGetValue(appId, out var l) ? l : shots[appId] = []).Add(url);
+                }
+
                 foreach (var (appId, name) in await c.QueryAsync<(long, string)>(new CommandDefinition(
                              "SELECT at.ApplicationId, t.Name FROM ApplicationTags at JOIN Tags t ON t.Id = at.TagId WHERE at.ApplicationId IN @ids ORDER BY t.Slug",
                              new { ids = chunk }, tx, cancellationToken: ct)))
@@ -266,11 +295,18 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options) : ICa
             new { now = now.UtcDateTime }, cancellationToken: ct));
     }
 
+    /// <summary>
+    /// Clears the dirty flag when nothing changed since <paramref name="publishedRevision"/>. When something changed
+    /// while the publication ran, the catalog stays dirty but from now (the end of that publication), not from the
+    /// first change before it: the scheduler then waits a full coalescing window again instead of starting the next
+    /// publication immediately, so steady ingestion does not cause back-to-back full publications.
+    /// </summary>
     public async Task ClearDirtyAsync(long publishedRevision, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
-        await c.ExecuteAsync(new CommandDefinition(
-            "UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1 AND Revision = @publishedRevision",
-            new { publishedRevision }, cancellationToken: ct));
+        await c.ExecuteAsync(new CommandDefinition("""
+            UPDATE CatalogState SET DirtySince = CASE WHEN Revision = @publishedRevision THEN NULL ELSE GREATEST(DirtySince, @now) END
+            WHERE Id = 1 AND DirtySince IS NOT NULL
+            """, new { publishedRevision, now = _clock.GetUtcNow().UtcDateTime }, cancellationToken: ct));
     }
 }
