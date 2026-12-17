@@ -39,7 +39,13 @@ record_restore() { # record_restore <file name> <Passed|Failed>
 
 # newest_backup: the newest dump in BACKUP_DIR (names start with sideload-YYYYMMDD-HHMMSS, so name order is time order).
 newest_backup() {
-  find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$BACKUP_NAME_RE" | LC_ALL=C sort | tail -n 1 || true
+  # Two dumps can share a second (a daily and a pre-deploy one): the name's timestamp decides first, then the file's
+  # modification time. Name order alone would put "...-HHMMSS.sql.gz" after "...-HHMMSS-predeploy-..." ('.' > '-').
+  find "$BACKUP_DIR" -maxdepth 1 -type f -printf '%f %T@\n' \
+    | while read -r name mtime; do
+        [[ "$name" =~ $BACKUP_NAME_RE ]] && printf '%s %s %s\n' "${name:0:24}" "$mtime" "$name"
+      done \
+    | LC_ALL=C sort -k1,1 -k2,2n | tail -n 1 | cut -d' ' -f3 || true
 }
 
 drill_main() {

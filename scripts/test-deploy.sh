@@ -483,6 +483,17 @@ refute "empty refused" bash -c "printf '' | bash '$kh' server.example.com"
 refute "bad host refused" bash -c "printf '%s\n' '$key' | bash '$kh' 'evil host'"
 
 echo
+# A daily and a pre-deploy dump written in the same second: the later file is the newest (not the name's '.' vs '-').
+tie=$(mktemp -d)
+touch -d '2026-12-17 03:30:00' "$tie/sideload-20261217-033000.sql.gz.enc"
+touch -d '2026-12-17 03:30:00.5' "$tie/sideload-20261217-033000-predeploy-sha-1a2b3c4d5e6f.sql.gz.enc"
+equal "same-second tie: newest is the later file" "sideload-20261217-033000-predeploy-sha-1a2b3c4d5e6f.sql.gz.enc" \
+  "$(BACKUP_DIR=$tie bash -c ". '$REPO/deploy/restore-drill.sh'; BACKUP_DIR='$tie'; newest_backup")"
+touch -d '2026-12-17 03:30:01' "$tie/sideload-20261217-033000.sql.gz.enc"
+equal "same-second tie: the daily wins when it is written later" "sideload-20261217-033000.sql.gz.enc" \
+  "$(bash -c ". '$REPO/deploy/restore-drill.sh'; BACKUP_DIR='$tie'; newest_backup")"
+rm -rf "$tie"
+
 if (( fail > 0 )); then
   echo "test-deploy: FAILED ($fail failed, $pass passed)"
   exit 1
