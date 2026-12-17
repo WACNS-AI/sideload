@@ -279,9 +279,10 @@ public static class JsonRead
             {
                 var name = SafeName(p);
                 if (name is null || HasLoneSurrogate(name) || !set.Contains(name) || !seen.Add(name)) continue;
+                // Validate first: GetRawText throws on invalid UTF-8 inside a string, which the parser lets through.
+                if (!IsCleanText(p.Value, 0)) continue;
                 var raw = p.Value.GetRawText();
                 if (raw.Length > 1024) continue;
-                if (!IsCleanText(p.Value, 0)) continue;
                 w.Flush();
                 if (ms.Length + name.Length + raw.Length + 8 > maxBytes) continue;
                 w.WritePropertyName(name);
@@ -295,8 +296,8 @@ public static class JsonRead
         return System.Text.Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    /// <summary>True when every string and property name in <paramref name="e"/> is valid UTF-16 (no lone surrogates),
-    /// so the value can be stored in a MySQL JSON column.</summary>
+    /// <summary>True when every string and property name in <paramref name="e"/> is valid UTF-8 in the document and
+    /// valid UTF-16 once read (no lone surrogates), so the value can be copied raw and stored in a MySQL JSON column.</summary>
     private static bool IsCleanText(JsonElement e, int depth)
     {
         if (depth > 16) return false;

@@ -75,6 +75,33 @@ public class FuzzTests
     }
 
     [Theory]
+    [MemberData(nameof(Seeds))]
+    public void Invalid_utf8_bytes_never_throw_unexpected_exceptions(int seed)
+    {
+        // Ingestion parses raw bytes, so invalid UTF-8 can reach JsonDocument (it rejects most at parse time).
+        var rng = new Random(seed);
+        foreach (var (folder, file) in Fixtures)
+        {
+            var original = Encoding.UTF8.GetBytes(AdapterFixtures.Text(folder, file));
+            for (var i = 0; i < 150; i++)
+            {
+                var bytes = (byte[])original.Clone();
+                var edits = rng.Next(1, 4);
+                for (var e = 0; e < edits; e++)
+                {
+                    // Prefer positions inside string tokens: just after a quote.
+                    var pos = rng.Next(bytes.Length);
+                    var quote = Array.IndexOf(bytes, (byte)'"', pos);
+                    if (quote >= 0 && quote + 1 < bytes.Length) pos = quote + 1;
+                    bytes[pos] = (byte)(rng.Next(4) switch { 0 => 0xFF, 1 => 0xC0, 2 => 0xED, _ => rng.Next(0x80, 0x100) });
+                }
+
+                RunAllBytes(bytes, $"{folder}/{file} utf8 seed {seed} iteration {i}");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("""{"apps":[{"name":"\ud800","bundleIdentifier":"org.example.a","version":"\udfff","downloadURL":"https://x.example.org/\ud800.ipa"}]}""")]
     [InlineData("""{"apps":[{"\ud800":1,"name":"A","bundleIdentifier":"org.example.a","version":"1","down":"https://x.example.org/a.ipa","versionDate":99999999999999999}]}""")]
     [InlineData("""{"apps":[{"name":"A","bundleIdentifier":"org.example.a","version":"1","down":"https://x.example.org/a.ipa","versionDate":-99999999999999999,"size":-1e308}]}""")]
@@ -83,12 +110,17 @@ public class FuzzTests
     [InlineData("""{"apps":[{"name":"A","bundleIdentifier":"org.example.a","versions":[{"version":"1","downloadURL":"https://x.example.org/a.ipa","date":"2026-01-01T00:00:00+99:00"}]}]}""")]
     public void Known_edge_seeds(string json) => RunAll(json, json);
 
-    private static void RunAll(string text, string label)
+    private static readonly JsonDocumentOptions IngestionOptions =
+        new() { MaxDepth = 64, AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
+
+    private static void RunAll(string text, string label) => RunAllBytes(Encoding.UTF8.GetBytes(text), label);
+
+    private static void RunAllBytes(byte[] bytes, string label)
     {
         JsonDocument doc;
         try
         {
-            doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 64, AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            doc = JsonDocument.Parse(bytes, IngestionOptions);
         }
         catch (JsonException)
         {
@@ -153,7 +185,7 @@ public class FuzzTests
         }
         catch (Exception ex)
         {
-            Assert.Fail($"{ex.GetType().Name} on {label}: {ex.Message}");
+            Assert.Fail($"{ex.GetType().Name} on {label}: {ex}");
             return default;
         }
     }

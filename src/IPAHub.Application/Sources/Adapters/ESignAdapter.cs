@@ -15,7 +15,12 @@ public sealed class ESignAdapter : ISourceAdapter
     public SourceFormat Format => SourceFormat.ESign;
     public string Version => "esign/1";
 
-    private static readonly string[] RawKeep = ["tintColor", "type", "category", "lock", "isLanZouCloud", "versionType", "appType"];
+    // A superset of AltStoreAdapter's RawKeep, so reading an AltStore legacy document as ESign loses nothing.
+    private static readonly string[] RawKeep =
+    [
+        "tintColor", "category", "beta", "patreon", "appPermissions", "headerURL", "marketplaceID",
+        "type", "lock", "isLanZouCloud", "versionType", "appType",
+    ];
     private static readonly string[] DownloadKeys = ["downloadURL", "down", "download"];
     private static readonly string[] DateKeys = ["versionDate", "date", "updated", "updateDate"];
 

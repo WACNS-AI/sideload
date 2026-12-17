@@ -45,17 +45,26 @@ public class DetectionMatrixTests
     [Fact]
     public void Flat_document_with_source_url_is_esign_bare_flat_is_altstore_legacy()
     {
-        const string app = """{"name":"A","bundleIdentifier":"org.example.a","version":"1","versionDate":"2026-01-01","downloadURL":"https://x.example.org/a.ipa","size":5}""";
+        const string app = """
+            {"name":"A","bundleIdentifier":"org.example.a","developerName":"D","subtitle":"S","localizedDescription":"L",
+             "iconURL":"https://x.example.org/i.png","category":"Tweaked","beta":true,"tintColor":"ff0000","patreon":{"pledge":1},
+             "screenshotURLs":["https://x.example.org/s.png"],"version":"1","versionDate":"2026-01-01","versionDescription":"C",
+             "downloadURL":"https://x.example.org/a.ipa","size":5,"minOSVersion":"15.0","sha256":"ABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABAB"}
+            """;
         using var esign = AdapterFixtures.Json($$"""{"name":"R","identifier":"org.example.r","sourceURL":"https://x.example.org/r.json","apps":[{{app}}]}""");
         using var legacy = AdapterFixtures.Json($$"""{"name":"R","identifier":"org.example.r","apps":[{{app}}]}""");
         var reg = AdapterFixtures.Registry();
         Assert.Equal(SourceFormat.ESign, reg.Detect(esign.RootElement)?.Format);
         Assert.Equal(SourceFormat.AltStore, reg.Detect(legacy.RootElement)?.Format);
 
-        // Either way the flat fields are read the same: a mis-detection loses nothing.
-        var a = new AltStoreAdapter().Parse(esign.RootElement, ParseLimits.Default).Entries.Single().Versions.Single();
-        var e = new ESignAdapter().Parse(esign.RootElement, ParseLimits.Default).Entries.Single().Versions.Single();
-        Assert.Equal(a, e);
+        // Either way the entry is read the same: a mis-detection loses nothing.
+        var a = new AltStoreAdapter().Parse(esign.RootElement, ParseLimits.Default).Entries.Single();
+        var e = new ESignAdapter().Parse(esign.RootElement, ParseLimits.Default).Entries.Single();
+        Assert.Equal(JsonSerializer.Serialize(a), JsonSerializer.Serialize(e));
+        Assert.Equal(ModificationType.Modified, a.ModificationHint);
+        Assert.Equal("beta", a.VariantHint);
+        Assert.Contains("patreon", a.RawJson);
+        Assert.NotNull(a.Versions.Single().Sha256Claimed);
     }
 
     [Fact]

@@ -45,12 +45,14 @@ The `apps` and `META` keys are matched case-sensitively for detection, because a
 an AltStore `apps` array. A root `META` object caps AltStore and ESign at 20. In a document with `META`, a section
 literally named `apps` is still read as a Scarlet section.
 
-ESign markers (not verified, see below): app keys `down`, `lock`, `isLanZouCloud` and `versionType`; root keys
+ESign markers (unverified, see Research sources): app keys `down`, `lock`, `isLanZouCloud` and `versionType`; root keys
 `sourceicon`, `payURL` and `unlockURL`.
 
-A flat document can be read as either AltStore legacy or ESign. The ESign parser accepts every field the AltStore flat
-mapping reads, so the version data comes out the same either way (this is tested). Only `ParsedSource.Format` and the
-schema label differ.
+A flat document can be read as either AltStore legacy or ESign. The ESign parser accepts every app and version field
+the AltStore flat mapping reads, and keeps every raw key it keeps, so the parsed entries come out identical either way
+(this is tested). What differs is `ParsedSource.Format`, the schema label (`v1` versus `esign-flat`) and the root icon
+keys. ESign reads `sourceicon` as well as `iconURL`. Note that IPAHub's own AltStore export carries `sourceURL`, so a
+flat AltStore document with `sourceURL` is labelled ESign; this is harmless because the entries are the same.
 
 ## AltStore (`AltStoreAdapter`, `altstore/2`)
 
@@ -59,6 +61,7 @@ schema label differ.
 | root `name`, `identifier`, `description`/`subtitle`, `iconURL`, `website` | `Meta`; schema `v2` if any app has `versions[]`, else `v1` |
 | `name`, `bundleIdentifier`/`bundleID` | `Name`, `BundleId`, `ExternalEntryId` |
 | `developerName`, `subtitle`, `localizedDescription`/`description`, `iconURL`, `category` | `Developer`, `Subtitle`, `Description`, `IconUrl`, `CategoryHint` |
+| modification label in `category` (not part of AltStore's own category set, so normally absent) | `ModificationHint = Modified` |
 | `beta: true` | `VariantHint = "beta"` |
 | `screenshots` (array of strings or `{imageURL}`, or `{iphone:[], ipad:[]}`), `screenshotURLs` | `Screenshots` |
 | `versions[].version`, `buildVersion`, `date`/`versionDate`, `downloadURL`, `size`, `minOSVersion`, `sha256`, `localizedDescription` | `ParsedVersion` |
@@ -81,7 +84,7 @@ schema label differ.
 | `version`/`versionString`, `buildVersion`/`build`, `versionDate`/`date`/`updated`/`updateDate`, `downloadURL`/`down`/`download`, `size` (number or numeric string), `minOSVersion`/`minOS`, `sha256`, `versionDescription`/`changelog` | one flat `ParsedVersion` |
 | `versions[]` (same keys; changelog also `localizedDescription`) | `ParsedVersion`s; the flat fields are used only when no nested version is usable |
 | `screenshots`, `screenshotURLs` | `Screenshots` |
-| `tintColor`, `type`, `category`, `lock`, `isLanZouCloud`, `versionType`, `appType` | `RawJson` |
+| the AltStore raw keys plus `type`, `lock`, `isLanZouCloud`, `versionType`, `appType` | `RawJson` |
 
 ## Scarlet (`ScarletAdapter`, `scarlet/1`)
 
@@ -148,17 +151,28 @@ Infrastructure, as a `SELECT SettingsJson FROM Sources WHERE Id = @id`. Until th
 ingestion still works, and a GitHub releases source is rejected with `unsupported_format` and the message
 "GitHub releases source needs a bundle ID in its settings …".
 
-## Research sources (checked 2026-12-17)
+## Research sources (consulted 2026-12-17)
 
-| Format | Source | What it established |
-|---|---|---|
-| AltStore | https://faq.altstore.io/developers/make-a-source (linked from spec §20) | `apps[].versions[]` schema; the legacy flat fields |
-| ESign | One public ESign repository file (`apps_esign.json` in a public GitHub repository listing IPAs for ESign) | Its keys are exactly the AltStore legacy flat set (`name`, `identifier`, `sourceURL`, `apps[].name/bundleIdentifier/version/versionDate/size/downloadURL/developerName/localizedDescription/iconURL`), with no `versions` array |
-| ESign | Web searches for an ESign schema document | **None found.** The `down`, `lock`, `isLanZouCloud`, `type`, `sourceicon`, `payURL` and `unlockURL` keys, and the `versions` array, are accepted defensively from community descriptions of ESign-style repositories. They are **unverified**, and none of them is required. |
-| Scarlet | A public Scarlet repository file (`scarlet_repo.json` in a public GitHub "repo" project) and its README template | `META.repoName`/`META.repoIcon`; top-level section arrays (for example `Tweaked`); item keys `name`, `version`, `icon`, `down`, `dev`, `category`, `description`, `bundleID`, `screenshots`, `contact{web,…}`, `appstore`, `enableBackup` |
-| Scarlet | Community templates found by web search | Some Scarlet-style items carry a `versions` array (`version`, `date`, description, download link). It is accepted, but not verified against official Scarlet documentation. `banner` is accepted from the task brief and is unverified. |
-| GitHub | https://docs.github.com/en/rest/releases/releases and https://docs.github.com/en/rest/releases/assets | Release fields `tag_name`, `draft`, `prerelease`, `created_at`, `published_at`, `body`, `html_url`, `assets[]`; asset fields `name`, `state`, `size`, `browser_download_url` |
-| GitHub | https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/ | Asset `digest` in the form `sha256:<hex>` |
+The Status column says how each claim was checked.
+- **Opened:** the page was fetched and read.
+- **File inspected:** one real repository file was fetched to read its key names. Its contents were not copied into the fixtures.
+- **Not verified:** nothing primary was found.
+
+| Format | Source | Status | What it established |
+|---|---|---|---|
+| AltStore | https://faq.altstore.io/developers/make-a-source | Opened | Source keys `name`, `subtitle`, `description`, `iconURL`, `headerURL`, `website`, `tintColor`, `featuredApps`, `apps`, `news`. App keys `name`, `bundleIdentifier`, `marketplaceID`, `developerName`, `subtitle`, `localizedDescription`, `iconURL`, `tintColor`, `category`, `screenshots`, `versions`, `appPermissions`, `patreon`. Version keys `version`, `buildVersion`, `marketingVersion`, `date`, `localizedDescription`, `downloadURL`, `size`, `assetURLs`, `minOSVersion`, `maxOSVersion`. The page does **not** document the legacy flat app fields (`versionDate`, `versionDescription`, app-level `downloadURL`) or the root `identifier`/`sourceURL`. The adapter accepts those from the foundation code and from the ESign file below. |
+| ESign | `apps_esign.json` in one public GitHub repository that lists IPAs for ESign | File inspected | Its keys are exactly the AltStore legacy flat set: `name`, `identifier`, `sourceURL`, and `apps[].name/bundleIdentifier/version/versionDate/size/downloadURL/developerName/localizedDescription/iconURL`. It has no `versions` array. |
+| ESign | Web searches for an ESign repository schema, and for the keys `sourceicon`, `payURL`, `unlockURL`, `isLanZouCloud` and `lock` | Not verified | **Nothing found.** `down` and the per-app `versions` array come from the task brief. `lock`, `isLanZouCloud`, `versionType`, `sourceicon`, `payURL`, `unlockURL` and a textual `type` come from the author's recollection of ESign-style repositories, which no source confirmed. All of them are optional extras: no ESign document needs any of them to parse, and they only raise the ESign detection score. |
+| Scarlet | `scarlet_repo.json` in one public GitHub "repo" project, and its README template | File inspected | `META.repoName` and `META.repoIcon`; top-level section arrays (for example `Tweaked`); item keys `name`, `version`, `icon`, `down`, `dev`, `category`, `description`, `bundleID`, `screenshots`, `contact{web,…}`, `appstore`, `enableBackup`. |
+| Scarlet | A web-search summary of community templates | Not verified | The summary reported Scarlet-style items with a `versions` array (`version`, `date`, description, download link). No such file was inspected. `banner` comes from the task brief. Both are accepted but optional. |
+| GitHub | https://docs.github.com/en/rest/releases/releases | Opened | Release fields `tag_name`, `draft`, `prerelease`, `created_at`, `published_at` (nullable), `body` (nullable), `html_url`, `assets[]`. Asset fields `name`, `state` (`uploaded` or `open`), `size`, `browser_download_url`, `content_type`, `digest` (nullable). List pagination: `per_page` defaults to 30, maximum 100. |
+| GitHub | https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/ (from a search summary) | Search summary only | Asset `digest` in the form `sha256:<hex>`. |
 
 No schema documents are published by the ESign or Scarlet projects, as far as this research found. Recheck these
-mappings against real repositories during source onboarding, and add a fixture for any new variant that turns up.
+mappings against real repositories during source onboarding, and add a synthetic fixture for any new variant that
+turns up.
+
+## Known limitations
+
+- **GitHub pagination:** only the first page of a GitHub releases listing is read, because the adapter parses the one document it is given. Register the source URL with `?per_page=100` to cover up to 100 releases. Following `Link` pagination would need multi-request fetching in ingestion.
+- **ESign:** the ESign-specific keys are unverified (see above).

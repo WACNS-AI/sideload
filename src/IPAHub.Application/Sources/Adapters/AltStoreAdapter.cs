@@ -129,6 +129,7 @@ public sealed class AltStoreAdapter : ISourceAdapter
         }
 
         var beta = JsonRead.Bool(app, "beta");
+        var category = JsonRead.Str(app, AdapterSupport.Cap(limits, 64), "category");
         return new ParsedEntry
         {
             Name = name,
@@ -138,7 +139,9 @@ public sealed class AltStoreAdapter : ISourceAdapter
             Subtitle = JsonRead.Str(app, AdapterSupport.Cap(limits, 300), "subtitle"),
             Description = JsonRead.Str(app, limits.MaxStringLength, "localizedDescription", "description"),
             IconUrl = JsonRead.Url(app, "iconURL"),
-            CategoryHint = JsonRead.Str(app, AdapterSupport.Cap(limits, 64), "category"),
+            CategoryHint = category,
+            // Only an explicit upstream label ("Tweaked") marks a modified build; AltStore's own category enum has none.
+            ModificationHint = AdapterSupport.IsModifiedLabel(category) ? ModificationType.Modified : ModificationType.Unknown,
             VariantHint = beta == true ? "beta" : null,
             Screenshots = AdapterSupport.Screenshots(app, limits.MaxScreenshotsPerEntry, "screenshotURLs"),
             Versions = versions,
