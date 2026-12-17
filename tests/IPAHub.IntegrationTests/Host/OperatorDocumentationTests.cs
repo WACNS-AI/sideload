@@ -92,6 +92,9 @@ public sealed partial class OperatorDocumentationTests
         var contract = Read("docs", "api-contract.md");
         Assert.Contains("| POST | /admin/publications/unpin | admin.publish | ReasonRequest → 202 QueuedView", contract, StringComparison.Ordinal);
         Assert.Contains("`republishQueued` is always false", contract, StringComparison.Ordinal);
+        Assert.Contains("| GET | /admin/publications/pin | admin.read | PublicationPinDto", contract, StringComparison.Ordinal);
+        Assert.Contains("RollbackView `{ publication, republishQueued, pin }`", contract, StringComparison.Ordinal);
+        Assert.Contains("MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes }`", contract, StringComparison.Ordinal);
         Assert.Contains("**ends a rollback pin**", contract, StringComparison.Ordinal);
         Assert.Contains("`" + MySqlPublicationControl.PinKey + "`", contract, StringComparison.Ordinal);
         Assert.Contains("### Publication rollback and pin", contract, StringComparison.Ordinal);

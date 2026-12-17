@@ -205,7 +205,7 @@ jobs:
           [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
           [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
           [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
-          # Optional; the same shapes NotificationSender accepts (src/IPAHub.Infrastructure/Operations/NotificationDelivery.cs).
+          # Optional; shapes NotificationSender accepts (src/IPAHub.Infrastructure/Operations/NotificationDelivery.cs), the Discord URL without a query string.
           [ -z "$TELEGRAM_BOT_TOKEN" ] || [[ "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$ ]] || fail "TELEGRAM_BOT_TOKEN does not look like a Telegram bot token (123456:ABC...)"
           [ -z "$DISCORD_WEBHOOK_URL" ] || [[ "$DISCORD_WEBHOOK_URL" =~ ^https://(discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$ ]] || fail "DISCORD_WEBHOOK_URL must be https://discord.com/api/webhooks/<id>/<token>"
           [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://sideload.wacns.com (no trailing slash)"

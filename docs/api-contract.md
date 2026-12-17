@@ -87,7 +87,7 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | GET | /auth/csrf | → CsrfTokenDto `{ token }` | also sets the antiforgery cookie; 400 over plain HTTP when that cookie is configured HTTPS-only |
 | POST | /auth/login | LoginRequest `{ userName, password, totpCode? }` → LoginResponse `{ success, mfaRequired, error }` | **200** with `success: true` and the session cookie; **401** with `success: false` and `error` from LoginErrors on any refused sign-in; 400 problem details for a malformed body; 429 when rate-limited (policy `login`); lockout after repeated failures |
 | POST | /auth/logout | → 204 | ends the session server-side: rotates the user's security stamp, so every session of that user, including a copied cookie, is refused at its next re-validation (`Security:RevalidateSeconds`, default 60 s). Signs the user out everywhere. 204 also for API keys and anonymous callers (nothing rotated). Cookie sessions also end `Security:MaxSessionHours` (default 24) after sign-in however actively they are used |
-| GET | /auth/me | → MeResponse `{ id, userName, roles, mfaEnabled, csrfToken, scopes }` (MeDto plus `scopes`; record in `IPAHub.Host.Security` until MeDto gains it) | 401 when signed out; for API keys `id` is 0, `roles` is empty, `scopes` lists the key's scopes and `csrfToken` is empty; for users `scopes` is empty |
+| GET | /auth/me | → MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes }` | 401 when signed out; for API keys `id` is 0, `roles` is empty, `scopes` lists the key's scopes and `csrfToken` is empty; for users `scopes` is empty |
 | POST | /auth/mfa/setup | MfaSetupRequest `{ password }` → MfaSetupDto `{ secret, otpAuthUri }` | signed-in users only; 409 when MFA is already on; 400 when the password is missing or wrong (a wrong password counts toward the sign-in lockout); audited `auth.mfa.setup` (no secret). Issuer: `Security:TotpIssuer` (default "Sideload by WACNS") |
 | POST | /auth/mfa/enable | MfaEnableWithPasswordRequest `{ password, code }` → 204 | 409 when MFA is already on or no setup is in progress; 400 when the password or code is missing, the password is wrong (counts toward the lockout) or the code is wrong; other sessions of the user end |
 | POST | /auth/mfa/disable | MfaDisableRequest `{ password, code }` → 204 | 400 when the password or code is wrong, 409 when MFA is off |
@@ -119,8 +119,9 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | GET | /admin/downloads | admin.read | Page&lt;DownloadHealthDto&gt; `state` |
 | GET | /admin/publications | admin.read | PublicationDto[] |
 | GET | /admin/publications/{id}/files | admin.read | PublicationFileDto[] |
+| GET | /admin/publications/pin | admin.read | PublicationPinDto `{ pinned, publicationId, generation, pinnedAt, pinnedBy }`: the rollback pin; when not pinned only `pinned` (false) is set, the rest null |
 | POST | /admin/publications/generate | admin.publish | ReasonRequest → 202 QueuedView. Marks the catalog dirty and queues a publication even when nothing changed; also **ends a rollback pin** (audited `publication.generate` with the pinned id): fix forward, then generate |
-| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest → RollbackView `{ publication, republishQueued }`: restores that generation and **pins** it; `republishQueued` is always false (a rollback never queues a publication). 404 unknown publication; 409 problem details when the rollback is refused (see "Publication rollback and pin") |
+| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest → RollbackView `{ publication, republishQueued, pin }`: restores that generation and **pins** it (`pin` is the PublicationPinDto of the new pin); `republishQueued` is always false (a rollback never queues a publication). 404 unknown publication; 409 problem details when the rollback is refused (see "Publication rollback and pin") |
 | POST | /admin/publications/unpin | admin.publish | ReasonRequest → 202 QueuedView: removes the rollback pin, marks the catalog dirty and queues a publication now, so the live catalog is published again. Audited `publication.unpin` (before: pinned id, time, actor). 400 without a reason; 409 when publication is not pinned |
 | GET | /admin/jobs | admin.read | Page&lt;JobDto&gt; `state, type` |
 | POST | /admin/jobs/{id}/retry, /admin/jobs/{id}/cancel | admin.operate | ReasonRequest |
@@ -173,9 +174,10 @@ Incident kinds are produced by the operations checks and are informational: `sou
 A rollback switches the live pointer back to an earlier generation and pins it, so the scheduler does not rebuild the
 catalog that produced the bad export a minute later (`PublicationService.RollbackAsync`, `MySqlPublicationControl`).
 
-- **The pin field.** The pin is the system setting `Publication:PinnedGeneration`: its `value` is the pinned
-  publication's id, `updatedAt` and `updatedBy` say when and by whom. It is listed by `GET /admin/settings`. While it
-  exists, the pinned publication is the `Current` one in `GET /admin/publications`, newer generations stay `Superseded`
+- **The pin field.** `GET /admin/publications/pin` and `RollbackView.pin` report it as PublicationPinDto: `pinned`,
+  and while pinned the `publicationId`, its `generation`, `pinnedAt` and `pinnedBy` (the admin who rolled back). It is
+  stored as the system setting `Publication:PinnedGeneration` (value: the pinned publication id; also listed by
+  `GET /admin/settings`). While it exists, the pinned publication is the `Current` one in `GET /admin/publications`, newer generations stay `Superseded`
   or `RolledBack`, and automatic publishing is held. A hand-edited value that is not a publication id pins nothing and
   is removed.
 - **Ending the pin.** `POST /admin/publications/unpin` or `POST /admin/publications/generate` (both queue a

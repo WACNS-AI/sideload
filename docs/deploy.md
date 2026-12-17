@@ -100,7 +100,7 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `TUNNEL_TOKEN` | secret | yes | From step 1. |
 | `BACKUP_PASSPHRASE` | secret | no, but strongly advised | When set, backups (dumps and key ring archives) are encrypted (AES-256-CBC, PBKDF2), and the key ring archive is copied off-site too. Keep a copy in your password manager. |
 | `TELEGRAM_BOT_TOKEN` | secret | no | Telegram bot token (`123456789:AA...` from @BotFather). Written into `.env` and passed to the app as `Notifications__TelegramBotToken`: notification channels (and database outage alerts) whose `SecretRef` is `Notifications:TelegramBotToken` deliver with it ([operations.md](operations.md#monitoring)). Empty when unset. |
-| `DISCORD_WEBHOOK_URL` | secret | no | Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`). Passed to the app as `Notifications__DiscordWebhookUrl` for channels whose `SecretRef` is `Notifications:DiscordWebhookUrl`. Empty when unset. |
+| `DISCORD_WEBHOOK_URL` | secret | no | Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, without a query string). Passed to the app as `Notifications__DiscordWebhookUrl` for channels whose `SecretRef` is `Notifications:DiscordWebhookUrl`. Empty when unset. |
 | `PUBLIC_BASE_URL` | variable | yes | `https://sideload.wacns.com` (no trailing slash). Written into every export. |
 | `RCLONE_REMOTE` | variable | no | Off-site backup target such as `r2:sideload-backups` (rclone must be installed and configured for root on the server). |
 | `SIDELOAD_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
