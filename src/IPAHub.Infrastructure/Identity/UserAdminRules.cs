@@ -27,7 +27,9 @@ public static class UserAdminRules
         return others == 0 ? UserUpdateStatus.LastOwner : UserUpdateStatus.Updated;
     }
 
-    /// <summary>Parses role names (case-insensitive). Returns false with the offending name on an unknown role.</summary>
+    /// <summary>Parses role names (case-insensitive, one exact name per entry). Returns false with the offending name
+    /// on an unknown role. <see cref="Enum.TryParse{TEnum}(string, bool, out TEnum)"/> is deliberately not used: it
+    /// accepts numbers and ORs comma-joined names ("Operator,Moderator" would become Auditor).</summary>
     public static bool TryParseRoles(IEnumerable<string>? names, out IReadOnlyList<Role> roles, out string? invalid)
     {
         var list = new List<Role>();
@@ -35,13 +37,15 @@ public static class UserAdminRules
         foreach (var raw in names ?? [])
         {
             var name = raw?.Trim() ?? "";
-            if (!Enum.TryParse<Role>(name, ignoreCase: true, out var role) || !Enum.IsDefined(role) || int.TryParse(name, out _))
+            var match = Enum.GetNames<Role>().FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
             {
                 invalid = name;
                 roles = [];
                 return false;
             }
 
+            var role = Enum.Parse<Role>(match);
             if (!list.Contains(role)) list.Add(role);
         }
 

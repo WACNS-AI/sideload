@@ -156,12 +156,47 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         Assert.Equal("invalid_credentials", (await refused.Content.ReadFromJsonAsync<LoginResponse>())!.Error);
 
+        // The lock is on this client's network (TestServer has no address: the "unknown" network), not the account.
         await using var conn = await db.Db.OpenAsync(default);
-        var (failed, lockedUntil) = await conn.QuerySingleAsync<(int, DateTime?)>(
-            "SELECT FailedLogins, LockedUntil FROM Users WHERE UserName = 'flow-locked'");
+        var (network, failed, lockedUntil) = await conn.QuerySingleAsync<(string, int, DateTime?)>("""
+            SELECT t.Network, t.FailedLogins, t.LockedUntil FROM LoginThrottles t JOIN Users u ON u.Id = t.UserId
+            WHERE u.UserName = 'flow-locked'
+            """);
+        Assert.Equal(LoginNetwork.Unknown, network);
         Assert.Equal(5, failed);
         Assert.NotNull(lockedUntil);
         Assert.InRange(lockedUntil!.Value - DateTime.UtcNow, TimeSpan.FromMinutes(13), TimeSpan.FromMinutes(16));
+        Assert.Null(await conn.ExecuteScalarAsync<DateTime?>("SELECT LockedUntil FROM Users WHERE UserName = 'flow-locked'"));
+    }
+
+    [MySqlFact]
+    public async Task An_attacker_locking_the_owner_from_one_network_does_not_lock_out_the_owner_elsewhere()
+    {
+        using var f = new SecurityHostFactory(db);
+        using (var setup = f.NewClient())
+        {
+            await setup.SignInAsync(Owner, OwnerPw);
+            await CreateUserAsync(setup, "flow-target", "Owner");
+        }
+
+        using var attacker = f.NewClientFrom("198.51.100.23");
+        for (var i = 0; i < 6; i++) Assert.Equal(HttpStatusCode.Unauthorized, (await attacker.LoginAsync("flow-target", "wrong-password-xyz")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await attacker.LoginAsync("flow-target", UserPw)).StatusCode);
+        // Another address in the attacker's /24 shares the lock.
+        using var neighbour = f.NewClientFrom("198.51.100.99");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await neighbour.LoginAsync("flow-target", UserPw)).StatusCode);
+
+        using var real = f.NewClientFrom("203.0.113.7");
+        var me = await real.SignInAsync("flow-target", UserPw);
+        Assert.Contains("Owner", me.Roles);
+        using var real6 = f.NewClientFrom("2001:db8:1:2::5");
+        Assert.Equal(HttpStatusCode.OK, (await real6.LoginAsync("flow-target", UserPw)).StatusCode);
+
+        await using var conn = await db.Db.OpenAsync(default);
+        var networks = (await conn.QueryAsync<string>("""
+            SELECT t.Network FROM LoginThrottles t JOIN Users u ON u.Id = t.UserId WHERE u.UserName = 'flow-target' ORDER BY t.Network
+            """)).ToList();
+        Assert.Equal(["198.51.100.0/24", "2001:db8:1:2::/64", "203.0.113.0/24"], networks);
     }
 
     [MySqlFact]
@@ -241,7 +276,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
     }
 
     [MySqlFact]
-    public async Task Api_keys_authenticate_by_header_map_scopes_and_are_exempt_from_csrf()
+    public async Task Api_keys_authenticate_by_header_and_are_exempt_from_csrf()
     {
         using var f = new SecurityHostFactory(db);
         using var owner = f.NewClient();
@@ -259,7 +294,8 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         using var bearer = f.NewClient();
         bearer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", created.Secret);
         var me = (await bearer.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
-        Assert.Equal(["Auditor"], me.Roles);
+        // Keys are authorized by scope, not by role claims.
+        Assert.Empty(me.Roles);
         Assert.Equal("", me.CsrfToken);
         Assert.Equal("apikey:" + prefix, me.UserName);
         // admin.read is not Owner.

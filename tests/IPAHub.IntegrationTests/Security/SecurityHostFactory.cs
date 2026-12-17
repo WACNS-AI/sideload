@@ -2,8 +2,11 @@ using System.Net;
 using System.Net.Http.Json;
 using IPAHub.Contracts.Admin;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace IPAHub.IntegrationTests.Security;
 
@@ -29,6 +32,32 @@ public sealed class SecurityHostFactory(MySqlFixture db, IReadOnlyDictionary<str
         builder.UseSetting("Publication:BaseUrl", "https://hub.test");
         builder.UseSetting("Admin:InitialPassword", OwnerPassword);
         foreach (var (k, v) in settings ?? new Dictionary<string, string>()) builder.UseSetting(k, v);
+        builder.ConfigureServices(s => s.AddSingleton<IStartupFilter, ClientIpFromHeader>());
+    }
+
+    /// <summary>Test-only request header that sets the connection's remote address (TestServer has none), as Kestrel would.</summary>
+    public const string ClientIpHeader = "X-Test-Client-IP";
+
+    /// <summary>A client with its own cookie jar whose requests come from <paramref name="clientIp"/>.</summary>
+    public HttpClient NewClientFrom(string clientIp)
+    {
+        var c = NewClient();
+        c.DefaultRequestHeaders.Add(ClientIpHeader, clientIp);
+        return c;
+    }
+
+    private sealed class ClientIpFromHeader : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use((HttpContext ctx, RequestDelegate n) =>
+            {
+                if (ctx.Request.Headers.TryGetValue(ClientIpHeader, out var v) && IPAddress.TryParse(v.ToString(), out var ip))
+                    ctx.Connection.RemoteIpAddress = ip;
+                return n(ctx);
+            });
+            next(app);
+        };
     }
 
     /// <summary>A client with its own cookie jar.</summary>

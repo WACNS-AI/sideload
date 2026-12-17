@@ -44,14 +44,36 @@ public sealed class ApiKeyFormatTests
     }
 
     [Fact]
-    public void Scopes_map_to_roles_and_never_to_owner()
+    public void Keys_carry_no_role_claims()
     {
-        Assert.Equal([Role.Auditor], ApiKeyScopes.RolesFor(["admin.read"]));
-        Assert.Equal([Role.Operator], ApiKeyScopes.RolesFor(["admin.operate"]));
-        Assert.Equal([Role.Moderator], ApiKeyScopes.RolesFor(["admin.moderate"]));
-        Assert.Equal([Role.Operator], ApiKeyScopes.RolesFor(["admin.publish", "admin.operate"]));
-        Assert.Empty(ApiKeyScopes.RolesFor(["quota.high"]));
-        Assert.DoesNotContain(Role.Owner, ApiKeyScopes.RolesFor(ApiKeyScopes.All));
+        // Roles overlap (Operator also moderates and publishes), so a narrow key must not be widened through a role.
+        Assert.Empty(ApiKeyScopes.RolesFor(ApiKeyScopes.All));
+        Assert.Empty(ApiKeyScopes.RolesFor(["admin.publish"]));
+    }
+
+    [Theory]
+    // policy, scopes held (space-separated), granted
+    [InlineData("admin.read", "admin.read", true)]
+    [InlineData("admin.read", "admin.operate", true)]
+    [InlineData("admin.read", "admin.moderate", true)]
+    [InlineData("admin.read", "admin.publish", true)]
+    [InlineData("admin.read", "quota.high", false)]
+    [InlineData("admin.read", "", false)]
+    [InlineData("admin.operate", "admin.operate", true)]
+    [InlineData("admin.operate", "admin.publish", false)]
+    [InlineData("admin.operate", "admin.moderate admin.read", false)]
+    [InlineData("admin.moderate", "admin.moderate", true)]
+    [InlineData("admin.moderate", "admin.operate", false)]
+    [InlineData("admin.moderate", "admin.publish", false)]
+    [InlineData("admin.publish", "admin.publish", true)]
+    [InlineData("admin.publish", "admin.operate", false)]
+    [InlineData("admin.publish", "admin.moderate", false)]
+    [InlineData("admin.owner", "quota.high admin.read admin.operate admin.moderate admin.publish", false)]
+    [InlineData("admin.owner", "admin.owner", false)]
+    [InlineData("something.else", "admin.publish", false)]
+    public void Each_scope_grants_only_its_own_capability(string policy, string scopes, bool granted)
+    {
+        Assert.Equal(granted, ApiKeyScopes.Grants(scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries), policy));
     }
 
     [Fact]
@@ -122,5 +144,20 @@ public sealed class UserAdminRulesTests
         Assert.False(UserAdminRules.TryParseRoles(["Admin"], out _, out var invalid));
         Assert.Equal("Admin", invalid);
         Assert.False(UserAdminRules.TryParseRoles(["0"], out _, out _));
+    }
+
+    [Theory]
+    [InlineData("Operator,Moderator")]
+    [InlineData("Owner, Auditor")]
+    [InlineData("Operator,Owner")]
+    [InlineData("Owner|Operator")]
+    [InlineData(" 3 ")]
+    [InlineData("")]
+    public void Comma_joined_or_numeric_role_names_are_rejected_not_ored(string name)
+    {
+        // Enum.TryParse would OR "Operator,Moderator" into Auditor (1|2 = 3) and accept it.
+        Assert.False(UserAdminRules.TryParseRoles(["Operator", name], out var roles, out var invalid));
+        Assert.Empty(roles);
+        Assert.Equal(name.Trim(), invalid);
     }
 }

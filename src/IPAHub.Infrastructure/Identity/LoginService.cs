@@ -16,10 +16,17 @@ public enum LoginStatus
 public sealed record LoginResult(LoginStatus Status, UserRecord? User);
 
 /// <summary>
-/// Password + optional TOTP verification with per-account exponential lockout (<see cref="LockoutPolicy"/>).
-/// Unknown users cost the same hashing work as real ones. Never logs passwords, codes or secrets.
+/// Password + optional TOTP verification with login throttling per (account, client network) and an account-wide soft
+/// limit (<see cref="LockoutPolicy"/> explains the design and why it resists lockout denial of service).
+/// Unknown users cost the same hashing work as real ones. Never logs passwords, codes, secrets or client addresses.
 /// </summary>
-public sealed class LoginService(IUserStore users, PasswordService passwords, TotpSecretProtector secrets, TimeProvider clock, ILogger<LoginService> log)
+public sealed class LoginService(
+    IUserStore users,
+    PasswordService passwords,
+    TotpSecretProtector secrets,
+    ILoginClientAddress client,
+    TimeProvider clock,
+    ILogger<LoginService> log)
 {
     public async Task<LoginResult> LoginAsync(string userName, string password, string? totpCode, CancellationToken ct)
     {
@@ -32,10 +39,23 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
         }
 
         var now = clock.GetUtcNow();
-        if (user.IsLockedAt(now))
+        var network = LoginNetwork.Of(client.RemoteAddress);
+        var throttle = await users.GetLoginThrottleAsync(user.Id, network, ct);
+        if (throttle.IsLockedAt(now))
         {
             passwords.VerifyDummy(password);
-            log.LogWarning("Login refused for locked user {UserId} (locked until {LockedUntil:o})", user.Id, user.LockedUntil);
+            log.LogWarning("Login refused for user {UserId}: the client network is locked until {LockedUntil:o}", user.Id, throttle.LockedUntil);
+            return new LoginResult(LoginStatus.InvalidCredentials, null);
+        }
+
+        // Account-wide soft limit: a network that already failed recently and is not known only gets through with a
+        // correct password plus a valid TOTP code. Known networks and networks without recent failures are evaluated.
+        var restricted = user.IsLockedAt(now) && !throttle.IsKnownAt(now) && throttle.HasRecentFailureAt(now);
+        if (restricted && (!user.MfaEnabled || string.IsNullOrWhiteSpace(totpCode)))
+        {
+            passwords.VerifyDummy(password);
+            log.LogWarning("Login refused for user {UserId}: sign-in from networks with recent failures needs MFA until {LockedUntil:o}",
+                user.Id, user.LockedUntil);
             return new LoginResult(LoginStatus.InvalidCredentials, null);
         }
 
@@ -48,7 +68,7 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
 
         if (check == PasswordCheck.Failed)
         {
-            await RecordFailureAsync(user, now, ct);
+            await RecordFailureAsync(user, network, now, ct);
             return new LoginResult(LoginStatus.InvalidCredentials, null);
         }
 
@@ -57,13 +77,14 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
             if (string.IsNullOrWhiteSpace(totpCode)) return new LoginResult(LoginStatus.MfaRequired, null);
             if (!await VerifyTotpAsync(user, totpCode, now, ct))
             {
-                await RecordFailureAsync(user, now, ct);
-                return new LoginResult(LoginStatus.InvalidCode, null);
+                await RecordFailureAsync(user, network, now, ct);
+                // While restricted, do not tell a guesser from a fresh network that the password was right.
+                return new LoginResult(restricted ? LoginStatus.InvalidCredentials : LoginStatus.InvalidCode, null);
             }
         }
 
         var rehash = check == PasswordCheck.OkRehash ? passwords.Hash(password) : null;
-        await users.RecordSuccessfulLoginAsync(user.Id, now, rehash, ct);
+        await users.RecordSuccessfulLoginAsync(user.Id, network, now, rehash, ct);
         if (rehash is not null) log.LogInformation("Upgraded the password hash of user {UserId}", user.Id);
         log.LogInformation("User {UserId} signed in", user.Id);
         return new LoginResult(LoginStatus.Success, user with { FailedLogins = 0, LockedUntil = null, LastLoginAt = now });
@@ -71,12 +92,15 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
 
     /// <summary>
     /// Re-authentication for sensitive changes by a signed-in user (e.g. turning MFA off): password and, when MFA is
-    /// on, a fresh TOTP code. Failures count toward the lockout like a failed login.
+    /// on, a fresh TOTP code. Refused while the client network is locked; the account-wide soft limit does not apply
+    /// (the caller already holds a valid session). Failures count toward the lockout like a failed login.
     /// </summary>
     public async Task<bool> ReauthenticateAsync(UserRecord user, string? password, string? totpCode, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        if (user.IsLockedAt(now) || user.IsDisabled)
+        var network = LoginNetwork.Of(client.RemoteAddress);
+        var throttle = await users.GetLoginThrottleAsync(user.Id, network, ct);
+        if (throttle.IsLockedAt(now) || user.IsDisabled)
         {
             passwords.VerifyDummy(password);
             return false;
@@ -84,7 +108,7 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
 
         var ok = passwords.Verify(user.PasswordHash, password ?? "") != PasswordCheck.Failed
                  && (!user.MfaEnabled || await VerifyTotpAsync(user, totpCode, now, ct));
-        if (!ok) await RecordFailureAsync(user, now, ct);
+        if (!ok) await RecordFailureAsync(user, network, now, ct);
         return ok;
     }
 
@@ -101,17 +125,26 @@ public sealed class LoginService(IUserStore users, PasswordService passwords, To
         return step is { } s && await users.TryConsumeTotpStepAsync(user.Id, s, ct);
     }
 
-    private async Task RecordFailureAsync(UserRecord user, DateTimeOffset now, CancellationToken ct)
+    private async Task RecordFailureAsync(UserRecord user, string network, DateTimeOffset now, CancellationToken ct)
     {
-        var failures = await users.IncrementFailedLoginsAsync(user.Id, ct);
-        if (LockoutPolicy.LockoutFor(failures) is { } d)
+        var counts = await users.RecordLoginFailureAsync(user.Id, network, now, ct);
+        if (LockoutPolicy.LockoutFor(counts.Network) is { } d)
         {
-            await users.LockAsync(user.Id, now + d, ct);
-            log.LogWarning("User {UserId} locked for {Minutes} minutes after {Failures} consecutive failed sign-ins", user.Id, d.TotalMinutes, failures);
+            await users.LockNetworkAsync(user.Id, network, now + d, ct);
+            log.LogWarning("User {UserId}: client network locked for {Minutes} minutes after {Failures} consecutive failed sign-ins from it",
+                user.Id, d.TotalMinutes, counts.Network);
         }
         else
         {
-            log.LogInformation("Failed sign-in for user {UserId} ({Failures} consecutive)", user.Id, failures);
+            log.LogInformation("Failed sign-in for user {UserId} ({Failures} consecutive from this network, {AccountFailures} in all)",
+                user.Id, counts.Network, counts.Account);
+        }
+
+        if (LockoutPolicy.AccountRestrictionFor(counts.Account) is { } r)
+        {
+            await users.LockAsync(user.Id, now + r, ct);
+            log.LogWarning("User {UserId}: {Failures} failed sign-ins across networks; networks with recent failures need MFA until {Until:o}",
+                user.Id, counts.Account, now + r);
         }
     }
 }

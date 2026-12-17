@@ -40,7 +40,12 @@ public static partial class ApiKeyFormat
     public static string Hash(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
 }
 
-/// <summary>The API key scope allowlist and how scopes map to role claims.</summary>
+/// <summary>
+/// The API key scope allowlist and what each scope authorizes. Admin scopes are capabilities named exactly like the
+/// admin authorization policies (api-contract "Policies"); a key is authorized by its scopes, never by roles, so
+/// <c>admin.publish</c> does not grant <c>admin.operate</c> or <c>admin.moderate</c> and vice versa (spec §12:
+/// separate permissions for source approval, deployment and publication). Keys never satisfy the owner policy.
+/// </summary>
 public static class ApiKeyScopes
 {
     public const string QuotaHigh = "quota.high";
@@ -51,24 +56,29 @@ public static class ApiKeyScopes
 
     public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish];
 
-    /// <summary>Role claims an API key with these scopes carries. Keys never carry Owner.</summary>
-    public static IReadOnlyList<Role> RolesFor(IEnumerable<string> scopes)
-    {
-        var roles = new List<Role>();
-        foreach (var s in scopes)
-        {
-            Role? r = s switch
-            {
-                AdminRead => Role.Auditor,
-                AdminOperate => Role.Operator,
-                AdminModerate => Role.Moderator,
-                AdminPublish => Role.Operator,
-                _ => null,
-            };
-            if (r is { } role && !roles.Contains(role)) roles.Add(role);
-        }
+    /// <summary>The scopes that open the admin API. Each one also allows read-only admin access.</summary>
+    public static readonly IReadOnlyList<string> Admin = [AdminRead, AdminOperate, AdminModerate, AdminPublish];
 
-        return roles;
+    /// <summary>
+    /// Role claims an API key carries: none. Roles overlap by design (an Operator may also moderate and publish), so
+    /// mapping scopes onto roles would widen a narrow key; authorization uses <see cref="Grants"/> instead.
+    /// </summary>
+    public static IReadOnlyList<Role> RolesFor(IEnumerable<string> scopes) => [];
+
+    /// <summary>
+    /// Whether a key with <paramref name="scopes"/> satisfies the admin policy named <paramref name="policy"/>:
+    /// <c>admin.read</c> by any admin scope, <c>admin.operate</c>/<c>admin.moderate</c>/<c>admin.publish</c> only by the
+    /// scope of the same name, anything else (including <c>admin.owner</c>) never.
+    /// </summary>
+    public static bool Grants(IEnumerable<string> scopes, string policy)
+    {
+        var held = scopes.Where(s => Admin.Contains(s, StringComparer.Ordinal)).ToList();
+        return policy switch
+        {
+            AdminRead => held.Count > 0,
+            AdminOperate or AdminModerate or AdminPublish => held.Contains(policy, StringComparer.Ordinal),
+            _ => false,
+        };
     }
 
     /// <summary>Validates against the allowlist (exact, lower-case names), de-duplicates and orders as <see cref="All"/>.</summary>

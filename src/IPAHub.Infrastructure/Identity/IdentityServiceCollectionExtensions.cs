@@ -13,6 +13,8 @@ public static class IdentityServiceCollectionExtensions
         services.AddSingleton<IApiKeyStore, ApiKeyStore>();
         services.AddSingleton(_ => new PasswordService());
         services.AddSingleton<TotpSecretProtector>();
+        services.AddHttpContextAccessor();
+        services.TryAddSingleton<ILoginClientAddress, HttpLoginClientAddress>();
         services.AddSingleton<LoginService>();
         return services;
     }
