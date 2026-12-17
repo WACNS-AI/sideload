@@ -6,6 +6,8 @@ using IPAHub.Contracts.Admin;
 using IPAHub.Host.Security;
 using IPAHub.Infrastructure.Identity;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -25,6 +27,14 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         var resp = await ownerClient.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest(name, UserPw, roles, "integration test"));
         Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
         return (await resp.Content.ReadFromJsonAsync<UserDto>())!;
+    }
+
+    /// <summary>The session ticket from the cookie a response sets.</summary>
+    private static AuthenticationTicket SessionTicket(SecurityHostFactory f, HttpResponseMessage response)
+    {
+        var value = response.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("ipahub=", StringComparison.Ordinal)).Split(';')[0]["ipahub=".Length..];
+        var options = f.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(SecuritySchemes.Cookie);
+        return options.TicketDataFormat.Unprotect(value)!;
     }
 
     [MySqlFact]
@@ -290,7 +300,10 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         await CreateUserAsync(owner, "flow-mfa-reauth", "Operator");
 
         using var c = f.NewClient();
-        await c.SignInAsync("flow-mfa-reauth", UserPw);
+        var login = await c.LoginAsync("flow-mfa-reauth", UserPw);
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var firstTicket = SessionTicket(f, login);
+        c.DefaultRequestHeaders.Add("X-CSRF-Token", (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.CsrfToken);
         // A hijacked session without the password can neither obtain a secret nor bind an authenticator.
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsync("/api/v1/auth/mfa/setup", null)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await c.PostAsJsonAsync("/api/v1/auth/mfa/setup", new { })).StatusCode);
@@ -311,8 +324,13 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         Assert.Equal(HttpStatusCode.BadRequest,
             (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest("wrong-password-xyz", code))).StatusCode);
         Assert.False((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
-        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, code))).StatusCode);
+        var enabled = await c.PostAsJsonAsync("/api/v1/auth/mfa/enable", new MfaEnableWithPasswordRequest(UserPw, code));
+        Assert.Equal(HttpStatusCode.NoContent, enabled.StatusCode);
         Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MfaEnabled);
+        // The re-issued cookie carries the new stamp but keeps the original sign-in time (absolute lifetime not extended).
+        var reissued = SessionTicket(f, enabled);
+        Assert.NotEqual(firstTicket.Principal.FindFirst(SecurityClaims.Stamp)!.Value, reissued.Principal.FindFirst(SecurityClaims.Stamp)!.Value);
+        Assert.Equal(firstTicket.Properties.Items[SessionCookieEvents.SignedInAtKey], reissued.Properties.Items[SessionCookieEvents.SignedInAtKey]);
 
         await using var audit = await db.Db.OpenAsync(default);
         var actions = (await audit.QueryAsync<(string Action, string? AfterJson)>(
