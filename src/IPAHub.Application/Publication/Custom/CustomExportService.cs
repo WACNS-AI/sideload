@@ -35,9 +35,11 @@ public sealed record CustomExport(CustomExportStatus Status, string? Generation,
 }
 
 /// <summary>
-/// Builds /custom/{installer}.json (spec §11) from the shared catalog snapshot with the same filter semantics as the
-/// static editions (<see cref="ExportFilter.Apply"/>), and keeps the output in a bounded in-memory cache keyed by
-/// (current publication generation, canonical query). A new publication therefore starts a fresh cache generation.
+/// Builds /custom/{installer}.json (spec §11) from the catalog snapshot the current generation was published from
+/// (<see cref="CatalogSnapshotCache.GetForGenerationAsync"/>), with the same filter semantics as the static editions
+/// (<see cref="ExportFilter.Apply"/>), and keeps the output in a bounded in-memory cache keyed by (current publication
+/// generation, canonical query). A new publication or a rollback therefore starts a fresh cache generation, and the
+/// output follows the generation named in X-Generation, not unpublished catalog changes.
 /// </summary>
 public sealed class CustomExportService : IDisposable
 {
@@ -104,10 +106,11 @@ public sealed class CustomExportService : IDisposable
             throw new InvalidOperationException($"No exporter is registered for installer '{query.Installer}'.");
 
         var started = _clock.GetTimestamp();
-        var snapshot = await _snapshots.GetAsync(ct);
+        var (snapshot, published) = await _snapshots.GetForGenerationAsync(generation, ct);
         var now = _clock.GetUtcNow();
-        // The snapshot is reused across requests; "updatedWithin" is relative to the time of this build.
-        var view = snapshot with { GeneratedAt = now };
+        // The generation's own snapshot is used as published, so "updatedWithin" is relative to the publication time and
+        // agrees with the static files of the same X-Generation. The live fallback is relative to the time of this build.
+        var view = published ? snapshot : snapshot with { GeneratedAt = now };
         var apps = query.ToFilter().Apply(view);
         var identity = Identity(query);
         var sourceUrl = SourceUrl(query);
@@ -124,10 +127,10 @@ public sealed class CustomExportService : IDisposable
         var tag = SHA256.HashData(Encoding.UTF8.GetBytes(generation + "\n" + query.CacheKey + "\n" + contentHash));
         var etag = "\"" + Convert.ToHexStringLower(tag)[..32] + "\"";
         Interlocked.Increment(ref _builtCount);
-        _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} (revision {Revision}): {Listings} listings, {Bytes} bytes, {Ms} ms",
-            query.Installer, query.CanonicalQuery, generation, snapshot.CatalogRevision, apps.Count, body.Length,
+        _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} from the {Origin} catalog (revision {Revision}): {Listings} listings, {Bytes} bytes, {Ms} ms",
+            query.Installer, query.CanonicalQuery, generation, published ? "published" : "live", snapshot.CatalogRevision, apps.Count, body.Length,
             (int)_clock.GetElapsedTime(started).TotalMilliseconds);
-        return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, now);
+        return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
     }
 
     /// <summary>The URL this output is served from: {base}/custom/{installer}.json?{canonical query}.</summary>

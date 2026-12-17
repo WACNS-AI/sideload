@@ -19,16 +19,22 @@ the same filesystem (`src/IPAHub.Infrastructure/Storage/FilePublicationStore.cs`
 /data/publications/staging/{gen}/      being written
 /data/publications/generations/{gen}/  sealed, immutable
 /data/publications/current             names the live generation (atomic rename)
+/data/publications/previous            the last switch: replaced generation, new generation, time
 ```
 
-`PublicationEndpoints` serves the current generation at `/repo*.json` and every generation at `/g/{gen}/...`
-(immutable URLs). `Publication:KeepGenerations` (10) bounds how many stay on disk. A failed build never moves the
-pointer, so the last good generation stays live.
+`PublicationEndpoints` serves the current generation at `/repo*.json` and versioned copies at `/g/{gen}/...`. Only the
+current generation and, for `Publication:PreviousGenerationGraceSeconds` (300) after a switch, the one it replaced are
+served there, and never a generation created before the latest unreversed takedown or exclusion (spec §10, §11). The
+store records each switch in `/data/publications/previous`. `/g/` responses are `immutable` but their max-age never
+outlives that window. `Publication:KeepGenerations` (10) bounds how many stay on disk for rollback. A failed build never
+moves the pointer, so the last good generation stays live.
 
 ## Consequences
 
 - Rollback is a pointer switch (admin API), effectively instant.
-- Requests cost a file read; ETags come from the generation, so 304s need no read.
+- Requests cost a file read. ETags are the SHA-256 of the file content (from the generation's manifest, plus a
+  `-br`/`-gz` suffix per content coding), so a 304 needs no read and a file unchanged by a new publication still
+  revalidates.
 - `/data` must be one filesystem (it is a single bind mount, `/opt/ipahub/data`).
 - Takedowns must regenerate rather than roll back past the takedown, and old generations may need deleting
   (runbooks, "Emergency takedown").

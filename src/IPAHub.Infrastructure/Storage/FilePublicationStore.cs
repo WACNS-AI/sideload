@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -20,16 +21,20 @@ public sealed class StorageOptions
 ///   {root}/publications/staging/{gen}/…   being written
 ///   {root}/publications/generations/{gen}/… sealed, immutable
 ///   {root}/publications/current            text file naming the live generation, replaced atomically by rename
+///   {root}/publications/previous           the last switch: the generation it replaced and when (see <see cref="LastSwitch"/>)
 /// Every file is written with .gz and .br siblings so the host can serve pre-compressed bytes.
 /// </summary>
-public sealed partial class FilePublicationStore : IPublicationStore
+public sealed partial class FilePublicationStore : IPublicationStore, IGenerationSwitchLog
 {
     private readonly string _root;
     private readonly string _staging;
     private readonly string _generations;
     private readonly string _pointer;
+    private readonly string _previous;
+    private readonly TimeProvider _clock;
     private readonly Lock _lock = new();
     private (DateTime Stamp, string? Generation) _cached;
+    private (DateTime Stamp, GenerationSwitch? Switch) _cachedSwitch;
 
     [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]{0,120}(/[a-z0-9][a-z0-9._-]{0,120}){0,3}$", RegexOptions.CultureInvariant)]
     internal static partial Regex SafePath();
@@ -37,12 +42,14 @@ public sealed partial class FilePublicationStore : IPublicationStore
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeGeneration();
 
-    public FilePublicationStore(IOptions<StorageOptions> options)
+    public FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _root = Path.GetFullPath(Path.Combine(options.Value.Root, "publications"));
         _staging = Path.Combine(_root, "staging");
         _generations = Path.Combine(_root, "generations");
         _pointer = Path.Combine(_root, "current");
+        _previous = Path.Combine(_root, "previous");
         Directory.CreateDirectory(_staging);
         Directory.CreateDirectory(_generations);
     }
@@ -75,10 +82,50 @@ public sealed partial class FilePublicationStore : IPublicationStore
         Guard(generation);
         if (!Directory.Exists(Path.Combine(_generations, generation)))
             throw new InvalidOperationException($"Generation {generation} does not exist.");
-        var tmp = _pointer + ".tmp-" + Guid.NewGuid().ToString("N");
-        File.WriteAllText(tmp, generation);
-        File.Move(tmp, _pointer, overwrite: true); // rename(2): atomic on the same filesystem
-        lock (_lock) _cached = default;
+        lock (_lock)
+        {
+            // Record which generation this switch replaces, before the switch: a reader that sees the new pointer also
+            // sees the record. /g/{previous}/ is served only for a short grace window after this moment.
+            var replaced = File.Exists(_pointer) ? File.ReadAllText(_pointer).Trim() : null;
+            if (replaced is not null && replaced != generation && SafeGeneration().IsMatch(replaced))
+                WriteAtomically(_previous, replaced + "\n" + generation + "\n" +
+                    _clock.GetUtcNow().UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+            WriteAtomically(_pointer, generation); // rename(2): atomic on the same filesystem
+            _cached = default;
+            _cachedSwitch = default;
+        }
+    }
+
+    /// <summary>The most recent switch between two different generations, or null if there has been none. A record
+    /// that does not describe the switch to the generation now current is ignored.</summary>
+    public GenerationSwitch? LastSwitch()
+    {
+        var current = CurrentGeneration();
+        lock (_lock)
+        {
+            if (current is null || !File.Exists(_previous)) return null;
+            var stamp = File.GetLastWriteTimeUtc(_previous);
+            if (stamp != _cachedSwitch.Stamp || _cachedSwitch.Switch is null)
+                _cachedSwitch = (stamp, ParseSwitch(File.ReadAllText(_previous)));
+            var sw = _cachedSwitch.Switch;
+            return sw is not null && sw.Current == current ? sw : null;
+        }
+    }
+
+    private static GenerationSwitch? ParseSwitch(string text)
+    {
+        var parts = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 3 || !SafeGeneration().IsMatch(parts[0]) || !SafeGeneration().IsMatch(parts[1])) return null;
+        if (!DateTime.TryParse(parts[2], CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
+            return null;
+        return new GenerationSwitch(parts[0], parts[1], new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)));
+    }
+
+    private static void WriteAtomically(string path, string content)
+    {
+        var tmp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(tmp, content);
+        File.Move(tmp, path, overwrite: true);
     }
 
     public bool Exists(string generation) => SafeGeneration().IsMatch(generation) && Directory.Exists(Path.Combine(_generations, generation));

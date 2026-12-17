@@ -168,9 +168,11 @@ A rights holder, the publisher or the owner asks for an entry or a source to be 
    (`POST /api/v1/admin/catalog/moderate`). For a whole source: set its rights state to `Revoked` and quarantine it.
 2. Publish immediately: `POST /api/v1/admin/publications/generate`. Takedowns override grace periods and rollback
    eligibility: never roll back to a generation that still contains the entry.
-3. Old generations on disk still contain the entry under `/g/{generation}/...`. Remove those generation folders
-   (`/opt/ipahub/data/publications/generations/<gen>`, never the current one) if the request covers them.
-4. Cloudflare may cache public JSON: purge the affected URLs (Cloudflare dashboard -> Caching -> Purge by URL).
+3. Once the new generation is live, `/g/{generation}/...` refuses every generation created before the takedown (404).
+   Older generation folders stay on disk for rollback only; delete them
+   (`/opt/ipahub/data/publications/generations/<gen>`, never the current one) if the request requires the data gone.
+4. Cloudflare may cache public JSON for up to the `/g/` max-age (5 minutes by default): purge the affected URLs
+   (Cloudflare dashboard -> Caching -> Purge by URL) if that is too long.
 5. Record the request, the action and the time (the audit log records the admin action); answer the requester.
 
 IPAHub never hosted the binary, so there is no file to delete on our side; the upstream link simply disappears from
