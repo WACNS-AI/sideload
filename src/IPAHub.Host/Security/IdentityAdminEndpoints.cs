@@ -1,0 +1,161 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using IPAHub.Application.Ports;
+using IPAHub.Contracts.Admin;
+using IPAHub.Host.Shared;
+using IPAHub.Infrastructure.Identity;
+
+namespace IPAHub.Host.Security;
+
+/// <summary>
+/// /api/v1/admin/users and /api/v1/admin/apikeys (policy admin.owner). Every mutation needs a reason and is audited
+/// without secrets: no password, hash, TOTP secret or API key ever enters the audit trail or the logs.
+/// </summary>
+public static partial class IdentityAdminEndpoints
+{
+    public const int MaxReasonLength = 1000;
+
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{2,99}$", RegexOptions.CultureInvariant)]
+    private static partial Regex UserNameShape();
+
+    public static IEndpointRouteBuilder MapIdentityAdminEndpoints(this IEndpointRouteBuilder app)
+    {
+        var g = app.MapGroup("/api/v1/admin").WithTags("Admin: users and API keys").RequireAuthorization(Policies.Owner);
+
+        g.MapGet("/users", async (IUserStore users, CancellationToken ct) => Results.Ok((await users.ListAsync(ct)).Select(ToDto).ToList()));
+        g.MapGet("/users/{id:long}", async (long id, IUserStore users, CancellationToken ct) =>
+            await users.FindByIdAsync(id, ct) is { } u ? Results.Ok(ToDto(u)) : NotFound("User"));
+        g.MapPost("/users", CreateUserAsync);
+        g.MapPatch("/users/{id:long}", UpdateUserAsync);
+
+        g.MapGet("/apikeys", async (IApiKeyStore keys, CancellationToken ct) => Results.Ok((await keys.ListAsync(ct)).Select(ToDto).ToList()));
+        g.MapPost("/apikeys", CreateApiKeyAsync);
+        g.MapPost("/apikeys/{id:long}/revoke", RevokeApiKeyAsync);
+        return app;
+    }
+
+    private static async Task<IResult> CreateUserAsync(CreateUserRequest? req, HttpContext ctx, IUserStore users, PasswordService passwords,
+        IAuditLog audit, TimeProvider clock, CancellationToken ct)
+    {
+        if (req is null) return Invalid("Request body is required.");
+        if (ReasonProblem(req.Reason) is { } bad) return bad;
+        var name = req.UserName?.Trim() ?? "";
+        if (!UserNameShape().IsMatch(name))
+            return Invalid("User name must be 3–100 characters: letters, digits, '.', '_' or '-', starting with a letter or digit.");
+        if (PasswordService.Validate(req.Password) is { } pw) return Invalid(pw);
+        if (!UserAdminRules.TryParseRoles(req.Roles, out var roles, out var invalidRole))
+            return Invalid($"Unknown role '{invalidRole}'. Roles: Owner, Operator, Moderator, Auditor.");
+
+        var now = clock.GetUtcNow();
+        var id = await users.CreateAsync(name, passwords.Hash(req.Password), roles, now, ct);
+        if (id is null) return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "User name is taken");
+
+        var created = (await users.FindByIdAsync(id.Value, ct))!;
+        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
+        await audit.WriteAsync(new AuditEntry(actor, actorId, "user.create", "User", Id(created.Id), req.Reason.Trim(), null, AuditView(created),
+            ctx.TraceIdentifier), now, ct);
+        return Results.Created($"/api/v1/admin/users/{created.Id}", ToDto(created));
+    }
+
+    private static async Task<IResult> UpdateUserAsync(long id, UpdateUserRequest? req, HttpContext ctx, IUserStore users, PasswordService passwords,
+        IAuditLog audit, TimeProvider clock, CancellationToken ct)
+    {
+        if (req is null) return Invalid("Request body is required.");
+        if (ReasonProblem(req.Reason) is { } bad) return bad;
+        IReadOnlyList<IPAHub.Domain.Role>? roles = null;
+        if (req.Roles is not null)
+        {
+            if (!UserAdminRules.TryParseRoles(req.Roles, out var parsed, out var invalidRole))
+                return Invalid($"Unknown role '{invalidRole}'. Roles: Owner, Operator, Moderator, Auditor.");
+            roles = parsed;
+        }
+
+        string? hash = null;
+        if (req.NewPassword is not null)
+        {
+            if (PasswordService.Validate(req.NewPassword) is { } pw) return Invalid(pw);
+            hash = passwords.Hash(req.NewPassword);
+        }
+
+        if (roles is null && req.Disabled is null && hash is null) return Invalid("Nothing to change.");
+
+        var now = clock.GetUtcNow();
+        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
+        var result = await users.UpdateAsync(id, new UserChange(roles, req.Disabled, hash), actorId, now, ct);
+        switch (result.Status)
+        {
+            case UserUpdateStatus.NotFound:
+                return NotFound("User");
+            case UserUpdateStatus.LastOwner:
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "At least one enabled Owner must remain",
+                    detail: "Grant Owner to another enabled user first.");
+            case UserUpdateStatus.SelfDisable:
+                return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "You cannot disable your own account");
+        }
+
+        var after = result.After!;
+        await audit.WriteAsync(new AuditEntry(actor, actorId, "user.update", "User", Id(after.Id), req.Reason.Trim(), AuditView(result.Before!),
+            new { after.UserName, Roles = SecurityPrincipals.RoleNames(after.Roles), Disabled = after.IsDisabled, PasswordChanged = hash is not null },
+            ctx.TraceIdentifier), now, ct);
+        return Results.Ok(ToDto(after));
+    }
+
+    private static async Task<IResult> CreateApiKeyAsync(CreateApiKeyRequest? req, HttpContext ctx, IApiKeyStore keys, IAuditLog audit,
+        TimeProvider clock, CancellationToken ct)
+    {
+        if (req is null) return Invalid("Request body is required.");
+        if (ReasonProblem(req.Reason) is { } bad) return bad;
+        var name = req.Name?.Trim() ?? "";
+        if (name.Length is 0 or > 100) return Invalid("Name must be 1–100 characters.");
+        if (!ApiKeyScopes.TryNormalize(req.Scopes, out var scopes, out var invalidScope))
+            return Invalid(invalidScope is null
+                ? "At least one scope is required."
+                : $"Unknown scope '{invalidScope}'. Scopes: {string.Join(", ", ApiKeyScopes.All)}.");
+        if (req.ExpiresInDays is < 1 or > 3650) return Invalid("ExpiresInDays must be between 1 and 3650, or omitted for no expiry.");
+
+        var now = clock.GetUtcNow();
+        var generated = ApiKeyFormat.Generate();
+        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
+        DateTimeOffset? expires = req.ExpiresInDays is { } days ? now.AddDays(days) : null;
+        var id = await keys.CreateAsync(name, generated.Prefix, generated.Hash, scopes, actorId, expires, now, ct);
+        var key = (await keys.GetAsync(id, ct))!;
+        await audit.WriteAsync(new AuditEntry(actor, actorId, "apikey.create", "ApiKey", Id(id), req.Reason.Trim(), null,
+            new { key.Name, key.Prefix, key.Scopes, key.ExpiresAt }, ctx.TraceIdentifier), now, ct);
+        return Results.Created($"/api/v1/admin/apikeys/{id}", new CreatedApiKeyDto(ToDto(key), generated.Secret));
+    }
+
+    private static async Task<IResult> RevokeApiKeyAsync(long id, ReasonRequest? req, HttpContext ctx, IApiKeyStore keys, IAuditLog audit,
+        TimeProvider clock, CancellationToken ct)
+    {
+        if (ReasonProblem(req?.Reason) is { } bad) return bad;
+        if (await keys.GetAsync(id, ct) is null) return NotFound("API key");
+        var now = clock.GetUtcNow();
+        if (await keys.RevokeAsync(id, now, ct))
+        {
+            var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
+            await audit.WriteAsync(new AuditEntry(actor, actorId, "apikey.revoke", "ApiKey", Id(id), req!.Reason.Trim(), new { revoked = false },
+                new { revoked = true }, ctx.TraceIdentifier), now, ct);
+        }
+
+        return Results.Ok(ToDto((await keys.GetAsync(id, ct))!));
+    }
+
+    internal static UserDto ToDto(UserRecord u) =>
+        new(u.Id, u.UserName, SecurityPrincipals.RoleNames(u.Roles), u.IsDisabled, u.MfaEnabled, u.LastLoginAt, u.CreatedAt);
+
+    internal static ApiKeyDto ToDto(ApiKeyRecord k) => new(k.Id, k.Name, k.Prefix, k.Scopes, k.ExpiresAt, k.RevokedAt, k.LastUsedAt, k.CreatedAt);
+
+    private static object AuditView(UserRecord u) => new { u.UserName, Roles = SecurityPrincipals.RoleNames(u.Roles), Disabled = u.IsDisabled };
+
+    private static string Id(long id) => id.ToString(CultureInfo.InvariantCulture);
+
+    private static IResult? ReasonProblem(string? reason) =>
+        string.IsNullOrWhiteSpace(reason) ? Invalid("A reason is required.")
+        : reason.Trim().Length > MaxReasonLength ? Invalid($"Reason must be at most {MaxReasonLength} characters.")
+        : null;
+
+    private static IResult Invalid(string detail) =>
+        Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid request", detail: detail);
+
+    private static IResult NotFound(string what) => Results.Problem(statusCode: StatusCodes.Status404NotFound, title: what + " not found");
+}
