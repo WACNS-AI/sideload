@@ -1,0 +1,362 @@
+/* Admin sources (spec §13): search, filters, badges, bulk actions with a previewed count, per-source panel. */
+(function (IH, $, window) {
+  'use strict';
+  var h = IH.h;
+  var C = IH.C;
+
+  IH.page({
+    id: 'sources',
+    policy: 'read',
+    init: function () {
+      var canOperate = IH.can('operate');
+      var form = IH.byId('source-filters');
+      var listHost = IH.byId('source-list');
+      var selected = {};
+      var current = [];
+      var params = new window.URLSearchParams(window.location.search);
+
+      IH.fillSelect(IH.byId('f-status'), C.sourceStatuses, { anyLabel: 'Any status', selected: params.get('status') || '' });
+      IH.fillSelect(IH.byId('f-trust'), C.trustStates, { anyLabel: 'Any trust', selected: params.get('trust') || '' });
+      IH.fillSelect(IH.byId('f-rights'), C.rightsStates, { anyLabel: 'Any rights', selected: params.get('rights') || '' });
+      IH.byId('f-q').value = params.get('q') || '';
+
+      var bulkBar = IH.byId('bulk-bar');
+      var bulkAction = IH.byId('bulk-action');
+      var bulkBtn = IH.byId('btn-bulk');
+      var bulkClear = IH.byId('btn-bulk-clear');
+      IH.fillSelect(bulkAction, C.bulkActions);
+      bulkBar.hidden = !canOperate;
+      IH.byId('btn-add-source').hidden = !canOperate;
+
+      function selectedIds() { return Object.keys(selected).map(Number); }
+
+      function updateBulk() {
+        var n = selectedIds().length;
+        IH.byId('bulk-count').textContent = n + ' selected';
+        bulkBtn.disabled = n === 0;
+        bulkClear.disabled = n === 0;
+      }
+
+      function filters() {
+        var v = IH.formValues(form);
+        return { q: v.q, status: v.status, trust: v.trust, rights: v.rights };
+      }
+
+      function renderTable(items) {
+        current = items;
+        var allBox = canOperate ? h('input', { type: 'checkbox', 'class': 'form-check-input', 'aria-label': 'Select every source on this page' }) : null;
+        if (allBox) {
+          allBox.checked = items.length > 0 && items.every(function (s) { return selected[s.id]; });
+          $(allBox).on('change', function () {
+            items.forEach(function (s) { if (allBox.checked) selected[s.id] = true; else delete selected[s.id]; });
+            $(listHost).find('input[data-source-id]').prop('checked', allBox.checked);
+            updateBulk();
+          });
+        }
+        var columns = [];
+        if (canOperate) {
+          columns.push({ header: 'Select', headerNode: allBox, className: 'ih-col-check', render: function (s) {
+            var cb = h('input', { type: 'checkbox', 'class': 'form-check-input', 'aria-label': 'Select ' + s.name, dataset: { sourceId: s.id } });
+            cb.checked = !!selected[s.id];
+            $(cb).on('change', function () { if (cb.checked) selected[s.id] = true; else delete selected[s.id]; updateBulk(); });
+            return cb;
+          } });
+        }
+        columns.push(
+          { header: 'Source', rowHeader: true, className: 'ih-cell-wrap', render: function (s) {
+            var open = h('button', { type: 'button', 'class': 'btn btn-link p-0 text-start fw-semibold', text: s.name || ('Source #' + s.id), 'aria-haspopup': 'dialog' });
+            $(open).on('click', function () { openPanel(s.id); });
+            return h('div', null, open, h('div', null, IH.urlText(s.url)));
+          } },
+          { header: 'Status', render: function (s) { return IH.badge(s.status); } },
+          { header: 'Trust', render: function (s) { return IH.badge(s.trust); } },
+          { header: 'Rights', render: function (s) { return IH.badge(s.rights); } },
+          { header: 'Format', render: function (s) { return IH.humanize(s.format); } },
+          { header: 'Entries', className: 'ih-num', render: function (s) { return IH.fmtNumber(s.entryCount); } },
+          { header: 'Score', className: 'ih-num', render: function (s) { return IH.fmtScore(s.qualityScore); } },
+          { header: 'Last success', render: function (s) { return IH.fmtDate(s.lastSuccessAt); } },
+          { header: 'Failures', className: 'ih-num', render: function (s) { return IH.fmtNumber(s.consecutiveFailures); } }
+        );
+        return IH.dataTable({ caption: 'Sources', columns: columns, rows: items });
+      }
+
+      var list = IH.pagedView({
+        container: listHost,
+        noun: 'Sources',
+        emptyText: 'No sources match these filters.',
+        fetch: function (cursor) {
+          var q = filters();
+          q.cursor = cursor;
+          q.limit = C.pageLimit;
+          return IH.api('GET', '/admin/sources', { query: q });
+        },
+        render: renderTable
+      });
+
+      function resetSelection() { selected = {}; updateBulk(); }
+
+      $(form).on('submit', function (ev) { ev.preventDefault(); resetSelection(); list.reload(); });
+      $(form).on('reset', function () { window.setTimeout(function () { resetSelection(); list.reload(); }, 0); });
+      $(form).find('select').on('change', function () { resetSelection(); list.reload(); });
+      $('#btn-refresh').on('click', function () { list.refresh(); });
+      $(bulkClear).on('click', function () { resetSelection(); $(listHost).find('input[type=checkbox]').prop('checked', false); });
+
+      // ------------------------------------------------ bulk with preview (spec §13: bulk changes preview affected count)
+      $(bulkBtn).on('click', function () {
+        var ids = selectedIds();
+        if (!ids.length) return;
+        var action = null;
+        C.bulkActions.forEach(function (a) { if (a.value === bulkAction.value) action = a; });
+        if (!action) return;
+        var previewed = null;
+        IH.formDialog({
+          title: action.label + ': ' + ids.length + ' selected source' + (ids.length === 1 ? '' : 's'),
+          intro: [h('p', { 'class': 'fw-semibold', text: action.effect }),
+            h('p', { text: 'First preview how many of the ' + ids.length + ' selected sources this would change. Nothing changes until you apply.' })],
+          submitLabel: 'Preview',
+          danger: !!action.destructive,
+          onShown: function (ctx) {
+            $(ctx.field('reason').control).on('input', function () {
+              if (previewed !== null) { previewed = null; ctx.lockSubmit(false); ctx.setSubmitLabel('Preview'); ctx.clearProblem(); }
+            });
+          },
+          onSubmit: function (vals, ctx) {
+            if (previewed === null) {
+              return IH.api('POST', '/admin/sources/bulk', { body: { ids: ids, action: action.value, reason: vals.reason, preview: true } }).then(function (r) {
+                previewed = r.affected;
+                ctx.showNote(h('div', { 'class': 'alert ' + (r.affected > 0 ? 'alert-warning' : 'alert-info') + ' ih-preview', role: 'status' },
+                  h('strong', { text: r.affected + ' of ' + ids.length + ' selected sources will change. ' }),
+                  r.affected > 0 ? 'Select "Apply" to make the change.' : 'Nothing would change, so there is nothing to apply.'));
+                if (r.affected > 0) ctx.setSubmitLabel(action.label + ' ' + r.affected + ' source' + (r.affected === 1 ? '' : 's'));
+                else ctx.lockSubmit(true);
+                return { keepOpen: true };
+              });
+            }
+            return IH.api('POST', '/admin/sources/bulk', { body: { ids: ids, action: action.value, reason: vals.reason, preview: false } });
+          }
+        }).then(function (r) {
+          if (!r) return;
+          IH.flash(action.label + ': ' + r.affected + ' source' + (r.affected === 1 ? '' : 's') + ' changed.');
+          resetSelection();
+          list.refresh();
+        });
+      });
+
+      // ------------------------------------------------ add source
+      $('#btn-add-source').on('click', function () {
+        IH.formDialog({
+          title: 'Add a source',
+          intro: 'The source enters review (Pending approval) and is not published until its rights are set to Permitted and it is approved.',
+          fields: [
+            { name: 'url', label: 'Repository URL', type: 'url', required: true, placeholder: 'https://', autocomplete: 'off', spellcheck: false,
+              validate: function (v) { return /^https:\/\/[^\s]+$/i.test(v) ? null : 'Enter an https:// URL.'; } },
+            { name: 'name', label: 'Name', maxLength: 200 },
+            { name: 'format', label: 'Format', type: 'select', options: C.sourceFormats, placeholderOption: 'Detect automatically' }
+          ],
+          submitLabel: 'Add source',
+          onSubmit: function (v) {
+            return IH.api('POST', '/admin/sources', { body: { url: v.url, name: v.name || null, format: v.format || null, reason: v.reason } });
+          }
+        }).then(function (s) {
+          if (!s) return;
+          IH.flash('Source "' + (s.name || s.url) + '" added.');
+          list.reload();
+          if (s.id) openPanel(s.id);
+        });
+      });
+
+      // ------------------------------------------------ per-source panel
+      var panelEl = IH.byId('source-panel');
+      var panelBody = IH.byId('source-panel-body');
+      var panelTitle = IH.byId('source-panel-title');
+      var panel = new window.bootstrap.Offcanvas(panelEl);
+      var panelSeq = 0;
+
+      function openPanel(id) {
+        var my = ++panelSeq;
+        panelTitle.textContent = 'Source #' + id;
+        IH.replace(panelBody, IH.loadingNode('Loading source…'));
+        panel.show();
+        IH.api('GET', '/admin/sources/' + id).then(function (s) {
+          if (my !== panelSeq) return;
+          renderPanel(s);
+        }, function (err) {
+          if (my !== panelSeq) return;
+          IH.replace(panelBody, IH.errorNode(err, function () { openPanel(id); }));
+        });
+      }
+
+      function renderPanel(s) {
+        panelTitle.textContent = s.name || ('Source #' + s.id);
+        var actions = h('div', { 'class': 'ih-actions mb-3' });
+        if (canOperate) {
+          actions.appendChild(IH.button('Refresh now', { icon: 'RefreshCw', variant: 'btn-outline-primary', onClick: function () { refreshSource(s); } }));
+        }
+        var history = h('div');
+        IH.replace(panelBody,
+          actions,
+          IH.definitionList([
+            ['ID', String(s.id)],
+            ['URL', IH.urlText(s.url)],
+            ['Status', IH.badge(s.status)],
+            ['Trust', IH.badge(s.trust)],
+            ['Rights', IH.badge(s.rights)],
+            ['Rights evidence', IH.isBlank(s.rightsEvidence) ? null : IH.preText(s.rightsEvidence)],
+            ['Format', IH.humanize(s.format)],
+            ['Activity tier', IH.humanize(s.activityTier)],
+            ['Poll override', IH.isBlank(s.pollOverrideMinutes) ? 'None (adaptive polling)' : s.pollOverrideMinutes + ' minutes'],
+            ['Next run', IH.fmtDate(s.nextRunAt)],
+            ['Last fetch', IH.fmtDate(s.lastFetchAt)],
+            ['Last success', IH.fmtDate(s.lastSuccessAt)],
+            ['Last changed', IH.fmtDate(s.lastChangedAt)],
+            ['Consecutive failures', IH.fmtNumber(s.consecutiveFailures)],
+            ['Entries', IH.fmtNumber(s.entryCount)],
+            ['Quality score', IH.fmtScore(s.qualityScore)],
+            ['Added', IH.fmtDate(s.createdAt)]
+          ]),
+          canOperate ? editForm(s) : null,
+          h('h3', { text: 'Fetch history' }),
+          history);
+        loadHistory(s.id, history);
+      }
+
+      function loadHistory(id, host) {
+        IH.replace(host, IH.loadingNode('Loading fetch history…'));
+        IH.api('GET', '/admin/sources/' + id + '/history').then(function (rows) {
+          rows = Array.isArray(rows) ? rows : [];
+          if (!rows.length) { IH.replace(host, IH.emptyNode('No fetches recorded yet.')); return; }
+          IH.replace(host, IH.dataTable({
+            caption: 'Fetch history',
+            compact: true,
+            columns: [
+              { header: 'Started', render: function (r) { return IH.fmtDate(r.startedAt); } },
+              { header: 'Result', render: function (r) { return IH.badge(r.result); } },
+              { header: 'HTTP', className: 'ih-num', render: function (r) { return IH.isBlank(r.httpStatus) ? null : String(r.httpStatus); } },
+              { header: 'Duration', className: 'ih-num', render: function (r) { return IH.isBlank(r.durationMs) ? null : Number(r.durationMs).toLocaleString() + ' ms'; } },
+              { header: 'Size', className: 'ih-num', render: function (r) { return IH.fmtBytes(r.bytes); } },
+              { header: 'Entries', className: 'ih-num', render: function (r) { return IH.fmtNumber(r.entryCount); } },
+              { header: 'Error', render: function (r) { return IH.isBlank(r.errorCode) ? null : h('code', { text: r.errorCode }); } }
+            ],
+            rows: rows
+          }));
+        }, function (err) {
+          IH.replace(host, IH.errorNode(err, function () { loadHistory(id, host); }));
+        });
+      }
+
+      function refreshSource(s) {
+        IH.formDialog({
+          title: 'Refresh ' + (s.name || 'source #' + s.id),
+          intro: 'A fetch job is queued now instead of waiting for the next scheduled poll.',
+          submitLabel: 'Queue refresh',
+          onSubmit: function (v) { return IH.api('POST', '/admin/sources/' + s.id + '/refresh', { body: { reason: v.reason } }); }
+        }).then(function (r) { if (r) IH.flash('Refresh queued for ' + (s.name || 'source #' + s.id) + '.'); });
+      }
+
+      function editForm(s) {
+        var base = 'src-edit-' + s.id;
+        function field(name, label, control, help) {
+          control.id = base + '-' + name;
+          control.name = name;
+          if (help) control.setAttribute('aria-describedby', control.id + '-help');
+          return h('div', { 'class': 'mb-3' }, h('label', { 'class': 'form-label', 'for': control.id, text: label }), control,
+            help ? h('div', { 'class': 'form-text', id: control.id + '-help', text: help }) : null);
+        }
+        var name = h('input', { 'class': 'form-control', maxlength: '200', value: s.name || '' });
+        var status = IH.fillSelect(h('select', { 'class': 'form-select' }), C.sourceStatuses, { selected: s.status });
+        var trust = IH.fillSelect(h('select', { 'class': 'form-select' }), C.trustStates, { selected: s.trust });
+        var rights = IH.fillSelect(h('select', { 'class': 'form-select' }), C.rightsStates, { selected: s.rights });
+        var evidence = h('textarea', { 'class': 'form-control', rows: '3', maxlength: '2000' });
+        evidence.value = s.rightsEvidence || '';
+        var format = IH.fillSelect(h('select', { 'class': 'form-select' }), C.sourceFormats, { selected: s.format });
+        var poll = h('input', { 'class': 'form-control', type: 'number', min: '1', max: '10080', step: '1', inputmode: 'numeric', value: IH.isBlank(s.pollOverrideMinutes) ? '' : String(s.pollOverrideMinutes) });
+        var clearPoll = h('input', { 'class': 'form-check-input', type: 'checkbox', id: base + '-clearpoll', name: 'clearPollOverride' });
+        var reason = h('textarea', { 'class': 'form-control', rows: '2', maxlength: '1000', required: true });
+        var problem = h('div');
+        var save = h('button', { type: 'submit', 'class': 'btn btn-primary' }, 'Save changes');
+        $(clearPoll).on('change', function () { poll.disabled = clearPoll.checked; });
+
+        var formEl = h('form', { 'class': 'ih-card mb-3', novalidate: true, 'aria-labelledby': base + '-title' },
+          h('h3', { id: base + '-title', 'class': 'mt-0', text: 'Edit source' }),
+          problem,
+          field('name', 'Name', name),
+          h('div', { 'class': 'row g-2' },
+            h('div', { 'class': 'col-sm-4' }, field('status', 'Status', status)),
+            h('div', { 'class': 'col-sm-4' }, field('trust', 'Trust', trust)),
+            h('div', { 'class': 'col-sm-4' }, field('rights', 'Rights', rights))),
+          field('rightsEvidence', 'Rights evidence', evidence, 'Where permission to list this source comes from (a link, a message, a license). Required in practice for Permitted.'),
+          field('format', 'Format', format),
+          field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. 1 to 10080 minutes.'),
+          h('div', { 'class': 'form-check mb-3' }, clearPoll, h('label', { 'class': 'form-check-label', 'for': clearPoll.id, text: 'Remove the override and use adaptive polling' })),
+          field('reason', 'Reason', reason, 'Recorded in the audit log. At least ' + C.reasonMinLength + ' characters.'),
+          save);
+
+        $(formEl).on('submit', function (ev) {
+          ev.preventDefault();
+          IH.clear(problem);
+          var body = {
+            name: null, status: null, trust: null, rights: null, rightsEvidence: null, format: null,
+            pollOverrideMinutes: null, clearPollOverride: null, reason: String(reason.value).trim()
+          };
+          var changes = [];
+          var nameV = String(name.value).trim();
+          if (nameV && nameV !== (s.name || '')) { body.name = nameV; changes.push('name'); }
+          if (status.value !== s.status) { body.status = status.value; changes.push('status ' + s.status + ' → ' + status.value); }
+          if (trust.value !== s.trust) { body.trust = trust.value; changes.push('trust ' + s.trust + ' → ' + trust.value); }
+          if (rights.value !== s.rights) { body.rights = rights.value; changes.push('rights ' + s.rights + ' → ' + rights.value); }
+          var ev2 = String(evidence.value).trim();
+          if (ev2 !== (s.rightsEvidence || '')) { body.rightsEvidence = ev2; changes.push('rights evidence'); }
+          if (format.value !== s.format) { body.format = format.value; changes.push('format'); }
+          if (clearPoll.checked) {
+            if (!IH.isBlank(s.pollOverrideMinutes)) { body.clearPollOverride = true; changes.push('poll override removed'); }
+          } else if (String(poll.value).trim() !== '') {
+            var minutes = Number(poll.value);
+            if (!isFinite(minutes) || Math.floor(minutes) !== minutes || minutes < 1 || minutes > 10080) {
+              IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: 'Poll interval override must be a whole number from 1 to 10080.' }));
+              poll.focus();
+              return;
+            }
+            if (minutes !== s.pollOverrideMinutes) { body.pollOverrideMinutes = minutes; changes.push('poll override ' + minutes + ' min'); }
+          }
+          if (!changes.length) {
+            IH.replace(problem, h('div', { 'class': 'alert alert-info', role: 'status', text: 'Nothing has changed.' }));
+            return;
+          }
+          if (body.reason.length < C.reasonMinLength) {
+            IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: 'Enter a reason of at least ' + C.reasonMinLength + ' characters.' }));
+            reason.focus();
+            return;
+          }
+          var destructive = (body.status && C.destructiveSourceStatuses.indexOf(body.status) >= 0) ||
+            body.rights === 'Revoked' || body.rights === 'Restricted' || body.trust === 'Blocked' || body.trust === 'Quarantined';
+
+          function send() {
+            return IH.api('PATCH', '/admin/sources/' + s.id, { body: body });
+          }
+          function done(updated) {
+            IH.flash('Saved ' + (updated.name || 'source #' + updated.id) + ': ' + changes.join(', ') + '.');
+            renderPanel(updated);
+            list.refresh();
+          }
+          if (destructive) {
+            IH.confirmAction({
+              title: 'Confirm changes to ' + (s.name || 'source #' + s.id),
+              what: 'You are changing: ' + changes.join('; ') + '.',
+              consequence: 'Listings from this source stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted.',
+              confirmLabel: 'Save changes',
+              reasonValue: body.reason,
+              onConfirm: function (v) { body.reason = v.reason; return send(); }
+            }).then(function (updated) { if (updated) done(updated); });
+            return;
+          }
+          save.disabled = true;
+          send().then(done, function (err) { IH.replace(problem, IH.problemNode(err)); }).then(function () { save.disabled = false; });
+        });
+        return formEl;
+      }
+
+      updateBulk();
+      list.reload();
+    }
+  });
+})(window.IH, window.jQuery, window);

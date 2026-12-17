@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Sources &middot; IPAHub admin</title>
+  <script src="/admin/js/theme.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body data-page="sources">
+  <a class="ih-skip-link" href="#main">Skip to main content</a>
+  <header class="ih-topbar">
+    <div class="container-fluid d-flex align-items-center gap-2 py-2">
+      <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="offcanvas" data-bs-target="#ih-sidebar" aria-controls="ih-sidebar" aria-label="Open navigation"><i data-lucide="menu"></i></button>
+      <a class="ih-brand" href="/admin/index.html">IPAHub<span class="ih-brand-tag">admin</span></a>
+      <div class="ms-auto d-flex align-items-center gap-2">
+        <label class="visually-hidden" for="ih-theme">Color theme</label>
+        <select id="ih-theme" class="form-select form-select-sm ih-theme-select">
+          <option value="system">System theme</option>
+          <option value="light">Light theme</option>
+          <option value="dark">Dark theme</option>
+        </select>
+        <div id="ih-user"></div>
+      </div>
+    </div>
+  </header>
+  <div class="ih-layout">
+    <div class="offcanvas-lg offcanvas-start ih-sidebar" tabindex="-1" id="ih-sidebar" aria-labelledby="ih-sidebar-title">
+      <div class="offcanvas-header">
+        <h2 class="offcanvas-title h6" id="ih-sidebar-title">Admin sections</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#ih-sidebar" aria-label="Close navigation"></button>
+      </div>
+      <div class="offcanvas-body">
+        <nav id="ih-nav" class="w-100" aria-label="Admin sections"></nav>
+      </div>
+    </div>
+    <main id="main" class="ih-main" tabindex="-1">
+      <div id="ih-flash" class="ih-flash" role="status" aria-live="polite"></div>
+      <div id="ih-gate"></div>
+      <div id="ih-page" hidden>
+      <div class="ih-page-head">
+        <h1>Sources</h1>
+        <div class="ih-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-source" hidden><i data-lucide="plus"></i> Add source</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
+        </div>
+      </div>
+      <p class="ih-page-lead">Every repository IPAHub reads. Listings are published only from approved sources whose rights are Permitted.</p>
+      <form id="source-filters" class="ih-filters" role="search" aria-label="Filter sources">
+        <div class="ih-filter ih-filter-wide">
+          <label for="f-q">Search</label>
+          <input id="f-q" name="q" type="search" class="form-control" autocomplete="off" placeholder="Name or URL">
+        </div>
+        <div class="ih-filter">
+          <label for="f-status">Status</label>
+          <select id="f-status" name="status" class="form-select"></select>
+        </div>
+        <div class="ih-filter">
+          <label for="f-trust">Trust</label>
+          <select id="f-trust" name="trust" class="form-select"></select>
+        </div>
+        <div class="ih-filter">
+          <label for="f-rights">Rights</label>
+          <select id="f-rights" name="rights" class="form-select"></select>
+        </div>
+        <div class="ih-filter-actions">
+          <button type="submit" class="btn btn-primary"><i data-lucide="search"></i> Apply</button>
+          <button type="reset" class="btn btn-outline-secondary">Clear</button>
+        </div>
+      </form>
+      <div id="bulk-bar" class="ih-bulkbar" hidden>
+        <span id="bulk-count" class="fw-semibold" aria-live="polite">0 selected</span>
+        <label for="bulk-action" class="visually-hidden">Bulk action</label>
+        <select id="bulk-action" class="form-select form-select-sm"></select>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-bulk" disabled>Preview and apply&hellip;</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="btn-bulk-clear" disabled>Clear selection</button>
+      </div>
+      <div id="source-list"></div>
+      <div class="offcanvas offcanvas-end ih-panel" tabindex="-1" id="source-panel" aria-labelledby="source-panel-title">
+        <div class="offcanvas-header">
+          <h2 class="offcanvas-title h5" id="source-panel-title">Source</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close source panel"></button>
+        </div>
+        <div class="offcanvas-body" id="source-panel-body"></div>
+      </div>
+      </div>
+    </main>
+  </div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/admin/js/contract.js"></script>
+  <script src="/admin/js/admin.js"></script>
+  <script src="/admin/js/pages/sources.js"></script>
+</body>
+</html>

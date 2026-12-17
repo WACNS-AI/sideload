@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Notifications &middot; IPAHub admin</title>
+  <script src="/admin/js/theme.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body data-page="notifications">
+  <a class="ih-skip-link" href="#main">Skip to main content</a>
+  <header class="ih-topbar">
+    <div class="container-fluid d-flex align-items-center gap-2 py-2">
+      <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="offcanvas" data-bs-target="#ih-sidebar" aria-controls="ih-sidebar" aria-label="Open navigation"><i data-lucide="menu"></i></button>
+      <a class="ih-brand" href="/admin/index.html">IPAHub<span class="ih-brand-tag">admin</span></a>
+      <div class="ms-auto d-flex align-items-center gap-2">
+        <label class="visually-hidden" for="ih-theme">Color theme</label>
+        <select id="ih-theme" class="form-select form-select-sm ih-theme-select">
+          <option value="system">System theme</option>
+          <option value="light">Light theme</option>
+          <option value="dark">Dark theme</option>
+        </select>
+        <div id="ih-user"></div>
+      </div>
+    </div>
+  </header>
+  <div class="ih-layout">
+    <div class="offcanvas-lg offcanvas-start ih-sidebar" tabindex="-1" id="ih-sidebar" aria-labelledby="ih-sidebar-title">
+      <div class="offcanvas-header">
+        <h2 class="offcanvas-title h6" id="ih-sidebar-title">Admin sections</h2>
+        <button type="button" class="btn-close" data-bs-dismiss="offcanvas" data-bs-target="#ih-sidebar" aria-label="Close navigation"></button>
+      </div>
+      <div class="offcanvas-body">
+        <nav id="ih-nav" class="w-100" aria-label="Admin sections"></nav>
+      </div>
+    </div>
+    <main id="main" class="ih-main" tabindex="-1">
+      <div id="ih-flash" class="ih-flash" role="status" aria-live="polite"></div>
+      <div id="ih-gate"></div>
+      <div id="ih-page" hidden>
+      <div class="ih-page-head">
+        <h1>Notifications</h1>
+        <div class="ih-actions">
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
+        </div>
+      </div>
+      <p class="ih-page-lead">Configured notification channels. Channel secrets are stored outside the database; only their reference names are shown.</p>
+      <div id="channel-list"></div>
+      </div>
+    </main>
+  </div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/admin/js/contract.js"></script>
+  <script src="/admin/js/admin.js"></script>
+  <script src="/admin/js/pages/notifications.js"></script>
+</body>
+</html>
