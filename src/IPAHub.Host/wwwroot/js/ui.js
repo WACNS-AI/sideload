@@ -1,0 +1,541 @@
+/* IPAHub shared UI: theme toggle, navigation state, toasts and live announcements, formatters, safe DOM builders,
+   loading/empty/error states, app cards and the report dialog.
+   Rule: API data is only ever inserted with textContent / setAttribute after validation, never parsed as markup. */
+(function (window, document, $) {
+  'use strict';
+
+  var IH = window.IPAHub = window.IPAHub || {};
+  var FALLBACK_ICON = '/img/app-fallback.svg';
+
+  /* ---------- DOM builders ---------- */
+
+  /** Returns an absolute http(s) URL string, or null for anything else (javascript:, data:, malformed...). */
+  function safeUrl(value) {
+    if (typeof value !== 'string' || !value.trim()) return null;
+    try {
+      var u = new URL(value.trim(), window.location.origin);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** Display form of a URL without query string or fragment (they may carry tokens). */
+  function displayUrl(value) {
+    var s = safeUrl(value);
+    if (!s) return '';
+    var u = new URL(s);
+    return u.origin + u.pathname;
+  }
+
+  function hostOf(value) {
+    var s = safeUrl(value);
+    return s ? new URL(s).host : '';
+  }
+
+  /**
+   * el('a', { cls: 'x', text: 'y', attrs: { href: '/z' } }, [children])
+   * href/src are dropped unless they resolve to http(s). Children: nodes or strings (as text).
+   */
+  function el(tag, opts, children) {
+    var node = document.createElement(tag);
+    opts = opts || {};
+    if (opts.cls) node.className = opts.cls;
+    if (opts.text !== undefined && opts.text !== null) node.textContent = String(opts.text);
+    if (opts.attrs) {
+      Object.keys(opts.attrs).forEach(function (name) {
+        var v = opts.attrs[name];
+        if (v === undefined || v === null || v === false) return;
+        if (/^on/i.test(name) || name.toLowerCase() === 'style') return;
+        if (name === 'href' || name === 'src') {
+          v = safeUrl(String(v));
+          if (!v) return;
+        }
+        node.setAttribute(name, v === true ? '' : String(v));
+      });
+    }
+    (children || []).forEach(function (c) {
+      if (c === null || c === undefined || c === false) return;
+      node.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+    });
+    return node;
+  }
+
+  function icon(name, cls) {
+    return el('i', { cls: cls || '', attrs: { 'data-lucide': name, 'aria-hidden': 'true' } });
+  }
+
+  function refreshIcons() {
+    if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+  }
+
+  function srOnly(text) {
+    return el('span', { cls: 'visually-hidden', text: text });
+  }
+
+  function externalLink(url, text, cls) {
+    var href = safeUrl(url);
+    if (!href) return el('span', { cls: cls || '', text: text });
+    return el('a', {
+      cls: (cls || '') + ' external-link',
+      attrs: { href: href, target: '_blank', rel: 'noopener noreferrer nofollow' }
+    }, [text, ' ', icon('external-link', 'icon-inline'), srOnly('(opens in a new tab)')]);
+  }
+
+  function appIcon(url, size) {
+    var img = el('img', {
+      cls: 'app-icon',
+      attrs: { alt: '', width: size || 56, height: size || 56, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' }
+    });
+    var src = safeUrl(url);
+    img.addEventListener('error', function onError() {
+      img.removeEventListener('error', onError);
+      img.setAttribute('src', FALLBACK_ICON);
+    });
+    img.setAttribute('src', src || FALLBACK_ICON);
+    return img;
+  }
+
+  /* ---------- formatters ---------- */
+
+  var locale = undefined; // the browser's locale
+  var nf = new Intl.NumberFormat(locale);
+  var dateFmt = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
+  var dateTimeFmt = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  var rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+
+  function toDate(value) {
+    if (value === null || value === undefined || value === '') return null;
+    var d = value instanceof Date ? value : new Date(value);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  var fmt = {
+    number: function (n) {
+      return typeof n === 'number' && isFinite(n) ? nf.format(n) : 'Unknown';
+    },
+    bytes: function (n) {
+      if (typeof n !== 'number' || !isFinite(n) || n < 0) return 'Unknown';
+      var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      var i = 0;
+      while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+      return new Intl.NumberFormat(locale, { maximumFractionDigits: i === 0 ? 0 : 1 }).format(n) + ' ' + units[i];
+    },
+    date: function (value) {
+      var d = toDate(value);
+      return d ? dateFmt.format(d) : 'Unknown';
+    },
+    dateTime: function (value) {
+      var d = toDate(value);
+      return d ? dateTimeFmt.format(d) : 'Unknown';
+    },
+    relative: function (value) {
+      var d = toDate(value);
+      if (!d) return 'Unknown';
+      var seconds = Math.round((d.getTime() - Date.now()) / 1000);
+      var abs = Math.abs(seconds);
+      if (abs < 45) return rtf.format(0, 'second');
+      if (abs < 2700) return rtf.format(Math.round(seconds / 60), 'minute');
+      if (abs < 79200) return rtf.format(Math.round(seconds / 3600), 'hour');
+      if (abs < 2160000) return rtf.format(Math.round(seconds / 86400), 'day');
+      if (abs < 26000000) return rtf.format(Math.round(seconds / 2592000), 'month');
+      return rtf.format(Math.round(seconds / 31536000), 'year');
+    },
+    duration: function (seconds) {
+      if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 0) return 'Unknown';
+      if (seconds < 60) return Math.round(seconds) + ' s';
+      if (seconds < 3600) return Math.round(seconds / 60) + ' min';
+      if (seconds < 86400) return (Math.round(seconds / 360) / 10) + ' h';
+      return (Math.round(seconds / 8640) / 10) + ' d';
+    },
+    percent: function (n) {
+      return typeof n === 'number' && isFinite(n)
+        ? new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(n) + '%'
+        : 'Unknown';
+    },
+    category: function (value) {
+      var map = { Games: 'Games', Apps: 'Apps', Emulators: 'Emulators', Utilities: 'Utilities', DeveloperTools: 'Developer tools', Unknown: 'Uncategorized' };
+      return map[value] || value || 'Uncategorized';
+    },
+    /** Splits PascalCase enum names for display: "PublisherVerified" -> "Publisher verified". */
+    words: function (value) {
+      if (!value) return 'Unknown';
+      var s = String(value).replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
+      return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+    }
+  };
+
+  /** <time> with a relative label and the full local date/time as its accessible title. */
+  function time(value, prefix) {
+    var d = toDate(value);
+    if (!d) return el('span', { text: prefix ? prefix + ' unknown' : 'Unknown' });
+    return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + fmt.relative(d) });
+  }
+
+  /* ---------- announcements, toasts ---------- */
+
+  function announce(message) {
+    var region = document.getElementById('live-region');
+    if (!region) return;
+    region.textContent = '';
+    window.setTimeout(function () { region.textContent = message; }, 50);
+  }
+
+  function toast(message, kind) {
+    var region = document.getElementById('toast-region');
+    if (!region) return;
+    var close = el('button', { cls: 'btn-close btn-close-sm', attrs: { type: 'button', 'aria-label': 'Dismiss notification' } });
+    var item = el('div', { cls: 'ih-toast ih-toast-' + (kind || 'info') }, [
+      icon(kind === 'error' ? 'circle-alert' : kind === 'success' ? 'circle-check' : 'info'),
+      el('span', { cls: 'ih-toast-text', text: message }),
+      close
+    ]);
+    var remove = function () { if (item.parentNode) item.parentNode.removeChild(item); };
+    close.addEventListener('click', remove);
+    region.appendChild(item);
+    refreshIcons();
+    window.setTimeout(remove, kind === 'error' ? 10000 : 5000);
+  }
+
+  /* ---------- states ---------- */
+
+  function busy(container, on) {
+    $(container).attr('aria-busy', on ? 'true' : 'false');
+  }
+
+  function skeletonCards(container, count) {
+    var $c = $(container).empty();
+    busy(container, true);
+    for (var i = 0; i < (count || 6); i++) {
+      $c.append(el('div', { cls: 'app-card skeleton-card', attrs: { 'aria-hidden': 'true' } }, [
+        el('div', { cls: 'skeleton sk-icon' }),
+        el('div', { cls: 'flex-grow-1' }, [el('div', { cls: 'skeleton sk-line w-75' }), el('div', { cls: 'skeleton sk-line w-50' }), el('div', { cls: 'skeleton sk-line w-25' })])
+      ]));
+    }
+    $c.append(srOnly('Loading…'));
+  }
+
+  function skeletonLines(container, count) {
+    var $c = $(container).empty();
+    busy(container, true);
+    for (var i = 0; i < (count || 4); i++) {
+      $c.append(el('div', { cls: 'skeleton sk-line' + (i % 3 === 2 ? ' w-50' : ''), attrs: { 'aria-hidden': 'true' } }));
+    }
+    $c.append(srOnly('Loading…'));
+  }
+
+  function errorMessage(err) {
+    if (!err) return 'Something went wrong.';
+    var msg = err.detail || err.message || '';
+    if (err.status === 429) {
+      msg = 'Too many requests right now.' + (err.retryAfter ? ' Try again in ' + err.retryAfter + ' seconds.' : ' Try again shortly.');
+    }
+    return msg || 'Something went wrong.';
+  }
+
+  function errorState(container, err, onRetry) {
+    var $c = $(container).empty();
+    busy(container, false);
+    var box = el('div', { cls: 'state-box state-error', attrs: { role: 'alert' } }, [
+      icon('triangle-alert', 'state-icon'),
+      el('p', { cls: 'state-title', text: (err && err.title) || 'Could not load this' }),
+      el('p', { cls: 'state-text', text: errorMessage(err) })
+    ]);
+    if (onRetry) {
+      var btn = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' } }, [icon('rotate-cw', 'icon-inline'), ' Try again']);
+      btn.addEventListener('click', onRetry);
+      box.appendChild(btn);
+    }
+    $c.append(box);
+    refreshIcons();
+  }
+
+  function emptyState(container, title, text, action) {
+    var $c = $(container).empty();
+    busy(container, false);
+    $c.append(el('div', { cls: 'state-box' }, [
+      icon('inbox', 'state-icon'),
+      el('p', { cls: 'state-title', text: title }),
+      text ? el('p', { cls: 'state-text', text: text }) : null,
+      action || null
+    ]));
+    refreshIcons();
+  }
+
+  /* ---------- badges and cards ---------- */
+
+  function badge(text, kind, iconName) {
+    return el('span', { cls: 'ih-badge ih-badge-' + (kind || 'neutral') }, [iconName ? icon(iconName, 'icon-inline') : null, text]);
+  }
+
+  function verifiedBadge() {
+    var b = badge('Publisher verified', 'verified', 'badge-check');
+    b.setAttribute('title', 'The publisher’s provenance was confirmed. This is not a security review of the app.');
+    return b;
+  }
+
+  var STATUS_KIND = { Active: 'success', Degraded: 'warning', Offline: 'error' };
+  function statusBadge(status) {
+    var iconName = status === 'Active' ? 'circle-check' : status === 'Degraded' ? 'circle-alert' : status === 'Offline' ? 'circle-x' : 'circle-help';
+    return badge(fmt.words(status), STATUS_KIND[status] || 'neutral', iconName);
+  }
+
+  function trustBadge(trust) {
+    if (trust === 'PublisherVerified') return verifiedBadge();
+    return badge(fmt.words(trust), trust === 'CommunityReviewed' ? 'info' : 'neutral', trust === 'CommunityReviewed' ? 'users' : 'circle-help');
+  }
+
+  /** "Good (82) · 37 samples" or "Unknown · 3 samples". The band comes from the API; nothing is estimated here. */
+  function qualityText(score, band, samples) {
+    var label = !band || band === 'Unknown' || score === null || score === undefined
+      ? 'Unknown'
+      : fmt.words(band) + ' (' + Math.round(score) + ')';
+    return label + ' · ' + fmt.number(samples || 0) + ' sample' + (samples === 1 ? '' : 's');
+  }
+
+  function appCard(app) {
+    var href = '/app/' + encodeURIComponent(String(app.id));
+    var released = app.latestReleaseDate ? time(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
+    var meta = el('ul', { cls: 'app-meta' }, [
+      el('li', { text: fmt.category(app.category) }),
+      app.latestVersion ? el('li', { text: 'v' + app.latestVersion }) : null,
+      el('li', {}, [released]),
+      el('li', { text: fmt.number(app.sourceCount) + ' source' + (app.sourceCount === 1 ? '' : 's') }),
+      app.variantCount > 1 ? el('li', { text: fmt.number(app.variantCount) + ' variants' }) : null
+    ]);
+    return el('article', { cls: 'app-card' }, [
+      appIcon(app.iconUrl, 56),
+      el('div', { cls: 'app-card-body' }, [
+        el('h3', { cls: 'app-card-title' }, [el('a', { cls: 'stretched-link', attrs: { href: href }, text: app.name })]),
+        el('p', { cls: 'app-card-sub', text: app.developer || app.bundleId }),
+        app.subtitle ? el('p', { cls: 'app-card-desc', text: app.subtitle }) : null,
+        meta,
+        app.verified ? verifiedBadge() : null
+      ])
+    ]);
+  }
+
+  /* ---------- URL state ---------- */
+
+  function params() {
+    return new URLSearchParams(window.location.search);
+  }
+
+  function setParams(values, push) {
+    var p = new URLSearchParams();
+    Object.keys(values).forEach(function (k) {
+      var v = values[k];
+      if (v === undefined || v === null || v === '' || v === false) return;
+      p.set(k, String(v));
+    });
+    var qs = p.toString();
+    var url = window.location.pathname + (qs ? '?' + qs : '');
+    if (url === window.location.pathname + window.location.search) return;
+    if (push) window.history.pushState(null, '', url);
+    else window.history.replaceState(null, '', url);
+  }
+
+  /** Numeric id from a clean URL such as /app/42. */
+  function idFromPath(prefix) {
+    var m = new RegExp('^/' + prefix + '/(\\d{1,18})/?$').exec(window.location.pathname);
+    return m ? m[1] : null;
+  }
+
+  /* ---------- clipboard ---------- */
+
+  function copy(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(function () { toast('Copied to clipboard', 'success'); });
+    }
+    return new Promise(function (resolve, reject) {
+      var ta = el('textarea', { cls: 'visually-hidden', attrs: { readonly: true } });
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) { toast('Copied to clipboard', 'success'); resolve(); } else { toast('Copy failed. Select the text and copy it manually.', 'error'); reject(new Error('copy failed')); }
+    });
+  }
+
+  /** A read-only URL field with a copy button. */
+  function copyField(id, label, value) {
+    var input = el('input', { cls: 'form-control font-monospace', attrs: { id: id, type: 'text', readonly: true, value: value, 'aria-label': label } });
+    var btn = el('button', { cls: 'btn btn-primary', attrs: { type: 'button' } }, [icon('copy', 'icon-inline'), ' Copy', srOnly(' ' + label)]);
+    btn.addEventListener('click', function () { copy(input.value); });
+    input.addEventListener('focus', function () { input.select(); });
+    return el('div', { cls: 'input-group' }, [input, btn]);
+  }
+
+  /* ---------- report dialog (POST /api/v1/reports) ---------- */
+
+  var REPORT_KINDS = [
+    ['correction', 'Wrong or outdated information'],
+    ['broken_link', 'Broken download link'],
+    ['takedown', 'Rights or takedown request'],
+    ['abuse', 'Abuse or harmful content'],
+    ['other', 'Something else']
+  ];
+
+  function reportDialog(targetType, targetId, targetLabel, defaultKind) {
+    var uid = 'report-' + Date.now();
+    var alertBox = el('div', { cls: 'alert alert-danger d-none', attrs: { role: 'alert' } });
+    var kind = el('select', { cls: 'form-select', attrs: { id: uid + '-kind', required: true } },
+      REPORT_KINDS.map(function (k) { return el('option', { attrs: { value: k[0], selected: k[0] === defaultKind }, text: k[1] }); }));
+    var message = el('textarea', { cls: 'form-control', attrs: { id: uid + '-msg', rows: 5, required: true, maxlength: 4000, minlength: 10, 'aria-describedby': uid + '-msg-help' } });
+    var contact = el('input', { cls: 'form-control', attrs: { id: uid + '-contact', type: 'text', maxlength: 200, autocomplete: 'email', 'aria-describedby': uid + '-contact-help' } });
+    var submit = el('button', { cls: 'btn btn-primary', attrs: { type: 'submit' }, text: 'Send report' });
+    var form = el('form', { attrs: { novalidate: true } }, [
+      el('div', { cls: 'modal-body' }, [
+        el('p', { cls: 'text-body-secondary', text: 'Reporting: ' + targetLabel }),
+        alertBox,
+        el('div', { cls: 'mb-3' }, [el('label', { cls: 'form-label', attrs: { for: uid + '-kind' }, text: 'What is wrong?' }), kind]),
+        el('div', { cls: 'mb-3' }, [
+          el('label', { cls: 'form-label', attrs: { for: uid + '-msg' }, text: 'Details (required)' }), message,
+          el('div', { cls: 'form-text', attrs: { id: uid + '-msg-help' }, text: 'At least 10 characters. For takedowns, say which rights you hold and what should be removed.' })
+        ]),
+        el('div', { cls: 'mb-1' }, [
+          el('label', { cls: 'form-label', attrs: { for: uid + '-contact' }, text: 'Contact (optional)' }), contact,
+          el('div', { cls: 'form-text', attrs: { id: uid + '-contact-help' }, text: 'Only if you want a reply. Moderators see it; it is never published.' })
+        ])
+      ]),
+      el('div', { cls: 'modal-footer' }, [
+        el('button', { cls: 'btn btn-outline-secondary', attrs: { type: 'button', 'data-bs-dismiss': 'modal' }, text: 'Cancel' }),
+        submit
+      ])
+    ]);
+    var titleId = uid + '-title';
+    var modal = el('div', { cls: 'modal fade', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
+      el('div', { cls: 'modal-dialog modal-dialog-centered modal-fullscreen-sm-down' }, [
+        el('div', { cls: 'modal-content' }, [
+          el('div', { cls: 'modal-header' }, [
+            el('h2', { cls: 'modal-title h5', attrs: { id: titleId }, text: 'Report a problem' }),
+            el('button', { cls: 'btn-close', attrs: { type: 'button', 'data-bs-dismiss': 'modal', 'aria-label': 'Close' } })
+          ]),
+          form
+        ])
+      ])
+    ]);
+    document.body.appendChild(modal);
+    var bsModal = new window.bootstrap.Modal(modal);
+
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      alertBox.classList.add('d-none');
+      var text = message.value.trim();
+      if (text.length < 10) {
+        message.classList.add('is-invalid');
+        alertBox.textContent = 'Please describe the problem in at least 10 characters.';
+        alertBox.classList.remove('d-none');
+        message.focus();
+        return;
+      }
+      message.classList.remove('is-invalid');
+      submit.disabled = true;
+      submit.textContent = 'Sending…';
+      IH.api.post('/reports', {
+        kind: kind.value,
+        targetType: targetType,
+        targetId: targetId === null || targetId === undefined ? null : Number(targetId),
+        message: text,
+        contact: contact.value.trim() || null
+      }).then(function (res) {
+        bsModal.hide();
+        form.reset();
+        toast('Report #' + res.id + ' received. A moderator will review it.', 'success');
+      }, function (err) {
+        alertBox.textContent = errorMessage(err);
+        alertBox.classList.remove('d-none');
+      }).then(function () {
+        submit.disabled = false;
+        submit.textContent = 'Send report';
+      });
+    });
+
+    return { show: function () { bsModal.show(); } };
+  }
+
+  /* ---------- theme toggle and navigation ---------- */
+
+  var THEME_NEXT = { system: 'light', light: 'dark', dark: 'system' };
+  var THEME_LABEL = { system: 'system (follows your device)', light: 'light', dark: 'dark' };
+  var THEME_ICON = { system: 'monitor', light: 'sun', dark: 'moon' };
+
+  function renderThemeToggle(btn, pref) {
+    btn.setAttribute('aria-label', 'Theme: ' + THEME_LABEL[pref] + '. Switch to ' + THEME_LABEL[THEME_NEXT[pref]] + ' theme');
+    btn.setAttribute('title', 'Theme: ' + THEME_LABEL[pref]);
+    $(btn).empty().append(icon(THEME_ICON[pref]));
+  }
+
+  function initTheme() {
+    var theme = window.IPAHubTheme;
+    if (!theme) return;
+    $('.theme-toggle').each(function () {
+      var btn = this;
+      renderThemeToggle(btn, theme.read());
+      btn.addEventListener('click', function () {
+        var next = THEME_NEXT[theme.read()] || 'system';
+        theme.save(next);
+        theme.apply(next);
+        $('.theme-toggle').each(function () { renderThemeToggle(this, next); });
+        refreshIcons();
+        announce('Theme: ' + THEME_LABEL[next]);
+      });
+    });
+  }
+
+  function initNav() {
+    var path = window.location.pathname.replace(/\/+$/, '') || '/';
+    $('[data-nav]').each(function () {
+      var target = this.getAttribute('data-nav');
+      var active = target === '/' ? path === '/' : path === target || path.indexOf(target + '/') === 0;
+      if (target === '/sources' && path.indexOf('/source/') === 0) active = true;
+      if (target === '/explore' && (path.indexOf('/app/') === 0 || ['/games', '/apps', '/emulators', '/utilities'].indexOf(path) >= 0)) active = true;
+      if (active) {
+        this.classList.add('active');
+        this.setAttribute('aria-current', 'page');
+      }
+    });
+  }
+
+  IH.ui = {
+    el: el,
+    icon: icon,
+    icons: refreshIcons,
+    srOnly: srOnly,
+    safeUrl: safeUrl,
+    displayUrl: displayUrl,
+    hostOf: hostOf,
+    externalLink: externalLink,
+    appIcon: appIcon,
+    time: time,
+    announce: announce,
+    toast: toast,
+    busy: busy,
+    skeletonCards: skeletonCards,
+    skeletonLines: skeletonLines,
+    errorState: errorState,
+    errorMessage: errorMessage,
+    emptyState: emptyState,
+    badge: badge,
+    verifiedBadge: verifiedBadge,
+    statusBadge: statusBadge,
+    trustBadge: trustBadge,
+    qualityText: qualityText,
+    appCard: appCard,
+    params: params,
+    setParams: setParams,
+    idFromPath: idFromPath,
+    copy: copy,
+    copyField: copyField,
+    reportDialog: reportDialog
+  };
+  IH.fmt = fmt;
+
+  $(function () {
+    initTheme();
+    initNav();
+    refreshIcons();
+  });
+})(window, document, window.jQuery);

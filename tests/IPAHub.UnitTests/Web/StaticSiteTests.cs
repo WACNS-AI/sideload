@@ -1,0 +1,272 @@
+using System.Text.RegularExpressions;
+using IPAHub.Contracts;
+
+namespace IPAHub.UnitTests.Web;
+
+/// <summary>
+/// Static checks of the public site in src/IPAHub.Host/wwwroot (spec §13/§14): CSP-compatible markup (no inline
+/// scripts, handlers or styles), accessibility landmarks on every page, no unsafe DOM sinks in the scripts, every local
+/// asset reference resolves, and the builder/install pages stay in sync with <see cref="InstallerKeys"/>.
+/// The vendored libraries (lib/) and the admin UI (admin/) are owned elsewhere and not scanned.
+/// </summary>
+public sealed partial class StaticSiteTests
+{
+    private static readonly string WebRoot = FindWebRoot();
+
+    public static readonly string[] Pages =
+    [
+        "index", "explore", "games", "apps", "emulators", "utilities", "app", "sources", "source", "updates", "builder",
+        "install", "status", "api-docs", "submit", "about", "transparency", "404",
+    ];
+
+    public static TheoryData<string> PageNames() => new(Pages);
+
+    private static string FindWebRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "IPAHub.slnx"))) dir = dir.Parent;
+        if (dir is null) throw new InvalidOperationException("IPAHub.slnx not found above " + AppContext.BaseDirectory);
+        return Path.Combine(dir.FullName, "src", "IPAHub.Host", "wwwroot");
+    }
+
+    private static IEnumerable<string> OwnFiles(string pattern) =>
+        Directory.EnumerateFiles(WebRoot, pattern, SearchOption.AllDirectories).Where(f =>
+        {
+            var rel = Path.GetRelativePath(WebRoot, f).Replace('\\', '/');
+            return !rel.StartsWith("lib/", StringComparison.Ordinal) && !rel.StartsWith("admin/", StringComparison.Ordinal);
+        });
+
+    private static string Page(string name) => File.ReadAllText(Path.Combine(WebRoot, name + ".html"));
+
+    [GeneratedRegex(@"<script\b(?<attrs>[^>]*)>(?<body>.*?)</script>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex ScriptTag();
+
+    [GeneratedRegex(@"<[a-z][^>]*\son[a-z]+\s*=", RegexOptions.IgnoreCase)]
+    private static partial Regex InlineHandler();
+
+    [GeneratedRegex(@"<[a-z][^>]*\sstyle\s*=", RegexOptions.IgnoreCase)]
+    private static partial Regex StyleAttribute();
+
+    [GeneratedRegex(@"<style\b", RegexOptions.IgnoreCase)]
+    private static partial Regex StyleBlock();
+
+    [GeneratedRegex(@"\s(?:src|href)\s*=\s*""(?<url>[^""]*)""", RegexOptions.IgnoreCase)]
+    private static partial Regex UrlAttribute();
+
+    [GeneratedRegex(@"<a\b[^>]*target\s*=\s*""_blank""[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex BlankTargetLink();
+
+    [GeneratedRegex(@"<button\b[^>]*class\s*=\s*""[^""]*\btheme-toggle\b[^""]*""[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex ThemeToggle();
+
+    [Fact]
+    public void Every_page_exists()
+    {
+        foreach (var p in Pages) Assert.True(File.Exists(Path.Combine(WebRoot, p + ".html")), p + ".html is missing");
+    }
+
+    [Fact]
+    public void Html_has_no_inline_scripts_handlers_or_styles()
+    {
+        var files = OwnFiles("*.html").ToList();
+        Assert.NotEmpty(files);
+        foreach (var file in files)
+        {
+            var html = File.ReadAllText(file);
+            var name = Path.GetFileName(file);
+            foreach (Match m in ScriptTag().Matches(html))
+            {
+                Assert.Contains("src=", m.Groups["attrs"].Value, StringComparison.OrdinalIgnoreCase);
+                Assert.True(string.IsNullOrWhiteSpace(m.Groups["body"].Value), $"{name}: inline script body");
+            }
+
+            Assert.False(InlineHandler().IsMatch(html), $"{name}: inline event handler attribute");
+            Assert.False(StyleAttribute().IsMatch(html), $"{name}: style attribute");
+            Assert.False(StyleBlock().IsMatch(html), $"{name}: <style> block");
+            Assert.DoesNotContain("javascript:", html, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(PageNames))]
+    public void Page_has_landmarks_skip_link_lang_title_and_theme_toggle(string name)
+    {
+        var html = Page(name);
+        Assert.Matches(@"<html\b[^>]*\slang=""en""", html);
+        Assert.Matches(@"<title>[^<]*\S[^<]*</title>", html);
+        Assert.Matches(@"<main\b[^>]*\sid=""main""", html);
+        Assert.Matches(@"<a\b[^>]*class=""skip-link""[^>]*href=""#main""|<a\b[^>]*href=""#main""[^>]*class=""skip-link""", html);
+        Assert.Matches(@"<header\b", html);
+        Assert.Matches(@"<footer\b", html);
+        Assert.Matches(@"<nav\b[^>]*aria-label=", html);
+        Assert.Contains(@"name=""viewport""", html, StringComparison.Ordinal);
+        Assert.Contains(@"role=""status""", html, StringComparison.Ordinal); // live region for async results
+        var toggle = ThemeToggle().Match(html);
+        Assert.True(toggle.Success, $"{name}: theme toggle missing");
+        Assert.Matches(@"aria-label=""[^""]+""", toggle.Value);
+        Assert.Contains(@"type=""button""", toggle.Value, StringComparison.Ordinal);
+        // The theme must be applied before first paint, from an external script.
+        Assert.Contains(@"<script src=""/js/theme-init.js""></script>", html[..html.IndexOf("</head>", StringComparison.Ordinal)], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [MemberData(nameof(PageNames))]
+    public void Every_local_reference_resolves_and_nothing_loads_from_other_origins(string name)
+    {
+        var html = Page(name);
+        foreach (Match m in UrlAttribute().Matches(html))
+        {
+            var url = m.Groups["url"].Value;
+            if (url.StartsWith('#')) continue;
+            if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                url.StartsWith("//", StringComparison.Ordinal))
+                Assert.Fail($"{name}: external reference {url} (no CDNs or external fonts)");
+            var path = url.Split('?', '#')[0];
+            if (!Path.HasExtension(path)) continue; // clean page URLs (/explore, /app/1) are routes, checked by the host tests
+            if (path.StartsWith("/custom/", StringComparison.Ordinal) || path.StartsWith("/api/", StringComparison.Ordinal) || path == "/status.json") continue;
+            Assert.True(File.Exists(Path.Combine(WebRoot, path.TrimStart('/'))), $"{name}: {url} does not exist in wwwroot");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(PageNames))]
+    public void Page_scripts_exist_and_load_in_dependency_order(string name)
+    {
+        var html = Page(name);
+        var scripts = ScriptTag().Matches(html).Select(m => Regex.Match(m.Groups["attrs"].Value, @"src=""([^""]+)""").Groups[1].Value).ToList();
+        string[] shared = ["/js/theme-init.js", "/lib/jquery/jquery.min.js", "/lib/bootstrap/bootstrap.bundle.min.js", "/lib/lucide/lucide.min.js", "/js/api.js", "/js/ui.js"];
+        Assert.Equal(shared, scripts.Take(shared.Length));
+        Assert.True(scripts.Count <= shared.Length + 1, $"{name}: at most one page script");
+        foreach (var s in scripts) Assert.True(File.Exists(Path.Combine(WebRoot, s.TrimStart('/'))), s);
+    }
+
+    [Fact]
+    public void External_links_in_markup_are_isolated()
+    {
+        foreach (var file in OwnFiles("*.html"))
+        foreach (Match m in BlankTargetLink().Matches(File.ReadAllText(file)))
+            Assert.Contains(@"rel=""noopener noreferrer nofollow""", m.Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Scripts_never_use_html_sinks_or_removed_jquery_apis()
+    {
+        var files = OwnFiles("*.js").ToList();
+        Assert.Contains(files, f => f.EndsWith("api.js", StringComparison.Ordinal));
+        string[] forbidden =
+        [
+            ".html(", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function(", "$.parseHTML",
+            ".append('<", ".append(\"<", "$.trim(", "$.isArray(", "$.parseJSON(", "$.isFunction(", "$.type(", "$.now(", ".andSelf(",
+            ".size()", "setAttribute('style'", "setAttribute(\"style\"", "localStorage.getItem('token",
+        ];
+        foreach (var file in files)
+        {
+            var js = File.ReadAllText(file);
+            foreach (var f in forbidden)
+                Assert.False(js.Contains(f, StringComparison.Ordinal), $"{Path.GetFileName(file)} uses {f}");
+            Assert.StartsWith("/*", js.TrimStart(), StringComparison.Ordinal);
+            Assert.Contains("'use strict';", js, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void External_links_built_by_scripts_are_isolated()
+    {
+        foreach (var file in OwnFiles("*.js"))
+        {
+            var js = File.ReadAllText(file);
+            var index = 0;
+            while ((index = js.IndexOf("target: '_blank'", index, StringComparison.Ordinal)) >= 0)
+            {
+                var window = js.Substring(index, Math.Min(120, js.Length - index));
+                Assert.Contains("rel: 'noopener noreferrer nofollow'", window, StringComparison.Ordinal);
+                index++;
+            }
+        }
+    }
+
+    [Fact]
+    public void Css_loads_nothing_from_other_origins()
+    {
+        foreach (var file in OwnFiles("*.css"))
+        {
+            var css = File.ReadAllText(file);
+            Assert.DoesNotContain("@import", css, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotMatch(@"url\(\s*['""]?(https?:)?//", css);
+        }
+    }
+
+    [Fact]
+    public void Builder_offers_exactly_the_installer_keys()
+    {
+        var html = Page("builder");
+        var select = Regex.Match(html, @"<select[^>]*id=""b-installer""[^>]*>(?<opts>.*?)</select>", RegexOptions.Singleline);
+        Assert.True(select.Success);
+        var values = Regex.Matches(select.Groups["opts"].Value, @"<option value=""([^""]+)""").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(InstallerKeys.All, values);
+    }
+
+    [Fact]
+    public void Install_page_covers_every_installer_and_says_untested()
+    {
+        var html = Page("install");
+        foreach (var key in InstallerKeys.All) Assert.Contains($@"data-installer=""{key}""", html, StringComparison.Ordinal);
+        Assert.Contains("Not yet tested on real devices", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Category_pages_preset_their_category()
+    {
+        foreach (var slug in new[] { "games", "apps", "emulators", "utilities" })
+            Assert.Contains($@"<body data-preset-category=""{slug}"">", Page(slug), StringComparison.Ordinal);
+        Assert.DoesNotContain("data-preset-category", Page("explore"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Copy_never_calls_anything_safe_and_explains_verified()
+    {
+        foreach (var file in OwnFiles("*.html").Concat(OwnFiles("*.js")))
+        {
+            var text = File.ReadAllText(file);
+            Assert.DoesNotMatch(@"(?i)\b(is|are|100%|guaranteed)\s+safe\b|\bsafe to (install|download|use)\b|\bmalware[- ]free\b|\bvirus[- ]free\b", text);
+        }
+
+        Assert.Contains("not a security review", Page("app"), StringComparison.Ordinal);
+        Assert.Contains("claimed by source", Page("app"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Submit_form_requires_rights_confirmation_and_explains_review()
+    {
+        var html = Page("submit");
+        Assert.Matches(@"<input[^>]*name=""rightsConfirmed""[^>]*required", html);
+        Assert.Contains("Quarantine", html, StringComparison.Ordinal);
+        Assert.Contains("Human review", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Transparency_page_has_privacy_and_takedown_sections()
+    {
+        var html = Page("transparency");
+        foreach (var id in new[] { "approval", "rights", "reports", "privacy", "contact" })
+            Assert.Contains($@"id=""{id}""", html, StringComparison.Ordinal);
+        Assert.Contains("No tracking cookies", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Fallback_icon_and_logo_exist()
+    {
+        Assert.True(File.Exists(Path.Combine(WebRoot, "img", "app-fallback.svg")));
+        Assert.True(File.Exists(Path.Combine(WebRoot, "img", "logo.svg")));
+        Assert.Contains("/img/app-fallback.svg", File.ReadAllText(Path.Combine(WebRoot, "js", "ui.js")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void No_static_file_shadows_a_machine_endpoint()
+    {
+        string[] reserved = ["manifest.json", "status.json", "sources.json", "metrics"];
+        foreach (var r in reserved) Assert.False(File.Exists(Path.Combine(WebRoot, r)) || Directory.Exists(Path.Combine(WebRoot, r)), r);
+        Assert.Empty(Directory.EnumerateFiles(WebRoot, "repo*.json", SearchOption.TopDirectoryOnly));
+        foreach (var d in new[] { "api", "g", "custom", "health" }) Assert.False(Directory.Exists(Path.Combine(WebRoot, d)), d);
+    }
+}

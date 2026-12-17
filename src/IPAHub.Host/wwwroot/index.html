@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Search apps, games, emulators and utilities listed by approved iOS repository sources, and build a repository URL for your installer.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>IPAHub · iOS app repository catalog</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">Find iOS apps across approved repositories</h1>
+        <p>IPAHub collects the metadata that approved sources publish (names, versions, download links and where they came from) into one searchable catalog. App files stay on the publishers' servers.</p>
+        <form class="search-box mt-3" action="/explore" method="get" role="search">
+          <label for="home-q" class="visually-hidden">Search apps by name or bundle ID</label>
+          <input id="home-q" class="form-control" type="search" name="q" placeholder="Search by name or bundle ID" autocomplete="off" maxlength="200">
+          <button class="btn btn-primary" type="submit"><i data-lucide="search" aria-hidden="true"></i><span class="visually-hidden">Search</span></button>
+        </form>
+        <div class="d-flex flex-wrap gap-2 mt-3">
+          <a class="btn btn-outline-primary btn-sm" href="/builder">Build a repository URL</a>
+          <a class="btn btn-outline-secondary btn-sm" href="/install">How to add a source</a>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="stats-title">
+        <h2 id="stats-title">Catalog at a glance</h2>
+        <div id="stats" class="stat-grid" aria-busy="true"></div>
+        <p id="last-publication" class="small text-body-secondary mt-2"></p>
+      </section>
+
+      <section class="section" aria-labelledby="categories-title">
+        <h2 id="categories-title">Browse by category</h2>
+        <ul id="category-list" class="category-grid" aria-busy="true"></ul>
+      </section>
+
+      <section class="section" aria-labelledby="recent-title">
+        <div class="d-flex justify-content-between align-items-baseline">
+          <h2 id="recent-title">Recent releases</h2>
+          <a href="/updates">All updates</a>
+        </div>
+        <div id="recent" aria-busy="true"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/home.js"></script>
+</body>
+</html>

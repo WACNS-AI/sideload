@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Source details: freshness, fetch health, quality and the apps it lists.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Source · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <nav aria-label="Breadcrumb" class="mb-3"><a href="/sources">&larr; Sources</a></nav>
+      <div id="source-header" class="app-header" aria-busy="true"></div>
+      <div id="source-content" class="d-none">
+        <div class="row g-3 section">
+          <section class="col-12 col-lg-7" aria-labelledby="fresh-title">
+            <div class="panel h-100">
+              <h2 id="fresh-title" class="section-title">Freshness</h2>
+              <div id="freshness" aria-busy="true"></div>
+            </div>
+          </section>
+          <section class="col-12 col-lg-5" aria-labelledby="quality-title">
+            <div class="panel h-100">
+              <h2 id="quality-title" class="section-title">Quality</h2>
+              <div id="quality" aria-busy="true"></div>
+              <p class="small text-body-secondary mb-0">Score = availability, freshness, metadata validity, link availability and provenance completeness. It describes how reliably the source works, not the apps it lists.</p>
+            </div>
+          </section>
+        </div>
+        <section class="section" aria-labelledby="health-title">
+          <div class="panel">
+            <h2 id="health-title" class="section-title">Fetch health</h2>
+            <div id="health" aria-busy="true"></div>
+          </div>
+        </section>
+        <section class="section" aria-labelledby="source-apps-title">
+          <h2 id="source-apps-title">Apps from this source</h2>
+          <div id="source-apps" class="card-grid" aria-busy="true"></div>
+          <div class="load-more-wrap"><button id="apps-more" class="btn btn-outline-primary d-none" type="button">Load more</button></div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/source.js"></script>
+</body>
+</html>

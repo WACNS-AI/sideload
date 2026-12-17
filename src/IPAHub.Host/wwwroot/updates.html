@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Newest app releases seen across approved sources.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Updates · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <div class="page-head">
+        <h1>Updates</h1>
+        <p>New versions as approved sources publish them, newest first. When a source gives no release date, the date IPAHub first saw the version is shown instead.</p>
+      </div>
+      <form id="update-filters" class="panel mb-3" aria-label="Filter updates" novalidate>
+        <div class="row g-3 align-items-end">
+          <div class="col-12 col-md-5">
+            <label class="form-label" for="u-category">Category</label>
+            <select class="form-select" id="u-category" name="category"><option value="">All categories</option></select>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="form-label" for="u-days">Period</label>
+            <select class="form-select" id="u-days" name="days">
+              <option value="">Any time</option>
+              <option value="1">Last day</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+              <option value="90">Last 90 days</option>
+            </select>
+          </div>
+        </div>
+      </form>
+      <p id="result-summary" class="result-summary"></p>
+      <div id="feed" aria-busy="true"></div>
+      <div class="load-more-wrap"><button id="load-more" class="btn btn-outline-primary d-none" type="button">Load more</button></div>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/updates.js"></script>
+</body>
+</html>

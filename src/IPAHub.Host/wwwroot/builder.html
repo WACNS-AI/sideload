@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Build a custom repository URL for your installer with the categories, sources and filters you want.">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Repository builder · IPAHub</title>
+  <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+  <script src="/js/theme-init.js"></script>
+  <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
+  <link rel="stylesheet" href="/shared/css/tokens.css">
+  <link rel="stylesheet" href="/css/site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="site-header">
+    <div class="container-xxl header-inner">
+      <a class="brand" href="/"><img src="/img/logo.svg" alt="" width="30" height="30"><span>IPAHub</span></a>
+      <nav class="d-none d-lg-block ms-auto" aria-label="Main">
+        <ul class="nav-links d-flex">
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+        <li><a href="/install" data-nav="/install"><i data-lucide="download" aria-hidden="true"></i><span>Install</span></a></li>
+        <li><a href="/status" data-nav="/status"><i data-lucide="activity" aria-hidden="true"></i><span>Status</span></a></li>
+        </ul>
+      </nav>
+      <button type="button" class="theme-toggle" aria-label="Change colour theme"><i data-lucide="monitor" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="container-xxl">
+      <div class="page-head">
+        <h1>Repository builder</h1>
+        <p>Choose an installer and filters to get a repository URL that only contains what you want. The URL is generated live from the current catalog.</p>
+      </div>
+      <div class="alert alert-warning small" role="note">
+        <strong>Not yet tested on real devices.</strong> These exports follow each installer's documented format, but import into each installer has not been verified on real devices yet.
+      </div>
+      <div class="row g-4">
+        <div class="col-12 col-lg-7">
+          <form id="builder-form" class="panel" novalidate aria-label="Repository options">
+            <div class="mb-3">
+              <label class="form-label fw-semibold" for="b-installer">Installer</label>
+              <select class="form-select" id="b-installer" name="installer">
+                  <option value="altstore">AltStore</option>
+                  <option value="sidestore">SideStore</option>
+                  <option value="livecontainer">LiveContainer</option>
+                  <option value="feather">Feather</option>
+                  <option value="esign">ESign</option>
+                  <option value="ksign">KSign</option>
+                  <option value="scarlet">Scarlet</option>
+              </select>
+            </div>
+            <fieldset class="mb-3">
+              <legend class="form-label fw-semibold fs-6">Categories</legend>
+              <p class="form-text mt-0">None selected means all categories.</p>
+              <div id="category-options" class="option-box" aria-busy="true"></div>
+            </fieldset>
+            <fieldset class="mb-3">
+              <legend class="form-label fw-semibold fs-6">Sources <span id="source-count" class="fw-normal text-body-secondary small"></span></legend>
+              <div class="d-flex gap-2 mb-2">
+                <label class="visually-hidden" for="source-filter">Filter the source list</label>
+                <input id="source-filter" class="form-control form-control-sm" type="search" placeholder="Filter sources" autocomplete="off">
+                <button id="clear-sources" class="btn btn-outline-secondary btn-sm text-nowrap" type="button">Clear</button>
+              </div>
+              <div id="source-options" class="option-box" aria-busy="true"></div>
+            </fieldset>
+            <div class="row g-3">
+              <div class="col-12 col-md-4">
+                <label class="form-label fw-semibold" for="b-limit">Maximum apps</label>
+                <input class="form-control" id="b-limit" name="limit" type="number" min="1" max="1000" step="1" inputmode="numeric" placeholder="Default" aria-describedby="b-limit-help b-limit-error">
+                <div id="b-limit-help" class="form-text">1 to 1000.</div>
+                <div id="b-limit-error" class="invalid-feedback">Enter a whole number from 1 to 1000.</div>
+              </div>
+              <div class="col-12 col-md-4">
+                <label class="form-label fw-semibold" for="b-updated">Updated within</label>
+                <select class="form-select" id="b-updated" name="updatedWithin">
+                  <option value="">Any time</option>
+                  <option value="7">Last 7 days</option>
+                  <option value="30">Last 30 days</option>
+                  <option value="90">Last 90 days</option>
+                  <option value="365">Last year</option>
+                </select>
+              </div>
+              <div class="col-12 col-md-4">
+                <label class="form-label fw-semibold" for="b-score">Source quality</label>
+                <select class="form-select" id="b-score" name="minScore">
+                  <option value="">Any</option>
+                  <option value="60">60+</option>
+                  <option value="70">70+</option>
+                  <option value="80">80+</option>
+                  <option value="90">90+</option>
+                </select>
+              </div>
+              <div class="col-12">
+                <div class="form-check">
+                  <input class="form-check-input" type="checkbox" id="b-verified" name="verified" value="true">
+                  <label class="form-check-label" for="b-verified">Publisher verified only (provenance, not a security check)</label>
+                </div>
+              </div>
+            </div>
+          </form>
+        </div>
+        <div class="col-12 col-lg-5">
+          <section class="panel output-panel" aria-labelledby="output-title">
+            <h2 id="output-title" class="section-title">Your repository URL</h2>
+            <div id="custom-url-slot"></div>
+            <p class="form-text">Add this URL as a source in your installer. It updates as the catalog changes.</p>
+            <a id="custom-open" class="btn btn-outline-secondary btn-sm" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Preview JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
+          </section>
+        </div>
+      </div>
+      <section class="section" aria-labelledby="static-title">
+        <h2 id="static-title">Ready-made repositories</h2>
+        <p class="text-body-secondary">Static files from the current publication. They are cached and change only when a new catalog is published.</p>
+        <div id="repositories" class="repo-list" aria-busy="true"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container-xxl">
+      <nav aria-label="Site">
+        <ul>
+        <li><a href="/games">Games</a></li>
+        <li><a href="/apps">Apps</a></li>
+        <li><a href="/emulators">Emulators</a></li>
+        <li><a href="/utilities">Utilities</a></li>
+        <li><a href="/install">Install instructions</a></li>
+        <li><a href="/status">Status</a></li>
+        <li><a href="/api-docs">API</a></li>
+        <li><a href="/submit">Submit a source</a></li>
+        <li><a href="/about">About</a></li>
+        <li><a href="/transparency">Transparency and rights</a></li>
+        </ul>
+      </nav>
+      <p class="mb-0">IPAHub lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+    </div>
+  </footer>
+  <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">
+    <ul>
+        <li><a href="/" data-nav="/"><i data-lucide="house" aria-hidden="true"></i><span>Home</span></a></li>
+        <li><a href="/explore" data-nav="/explore"><i data-lucide="compass" aria-hidden="true"></i><span>Explore</span></a></li>
+        <li><a href="/updates" data-nav="/updates"><i data-lucide="history" aria-hidden="true"></i><span>Updates</span></a></li>
+        <li><a href="/sources" data-nav="/sources"><i data-lucide="database" aria-hidden="true"></i><span>Sources</span></a></li>
+        <li><a href="/builder" data-nav="/builder"><i data-lucide="blocks" aria-hidden="true"></i><span>Builder</span></a></li>
+    </ul>
+  </nav>
+  <div id="live-region" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-relevant="additions"></div>
+  <script src="/lib/jquery/jquery.min.js"></script>
+  <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
+  <script src="/lib/lucide/lucide.min.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/ui.js"></script>
+  <script src="/js/pages/builder.js"></script>
+</body>
+</html>
