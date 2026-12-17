@@ -1,0 +1,209 @@
+using System.Net;
+using System.Text.Json;
+using Dapper;
+using IPAHub.Application.Publication;
+using IPAHub.Domain;
+using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using static IPAHub.IntegrationTests.Admin.AdminTestData;
+
+namespace IPAHub.IntegrationTests.Admin;
+
+/// <summary>Publications and rollback, jobs, settings, incidents, overview and read-only lists.</summary>
+public sealed class AdminOperationsApiTests(MySqlFixture db) : IClassFixture<MySqlFixture>
+{
+    /// <summary>Only the exporters the foundation registers, so publishing does not depend on other modules.</summary>
+    private sealed class TestEditions : IEditionCatalog
+    {
+        public IReadOnlyList<EditionDefinition> Editions { get; } =
+        [
+            new("repo.json", "altstore", new ExportFilter { Key = "all" }),
+            new("repo.full.json", "altstore-full", new ExportFilter { Key = "all" }),
+        ];
+    }
+
+    private static async Task<PublicationOutcome> PublishAsync(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> factory, bool force = false)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<PublicationService>().PublishAsync(CancellationToken.None, force);
+    }
+
+    private static async Task<List<string>> PublishedBundlesAsync(HttpClient client)
+    {
+        using var repo = JsonDocument.Parse(await client.GetStringAsync("/repo.json"));
+        return repo.RootElement.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("bundleIdentifier").GetString()!).ToList();
+    }
+
+    [MySqlFact]
+    public async Task Rollback_restores_files_but_takedowns_win_at_the_next_publication()
+    {
+        using var host = new HostFactory(db);
+        using var factory = host.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IEditionCatalog>(new TestEditions())));
+        using var op = Client(factory, "op", "Operator");
+        using var mod = Client(factory, "mo", "Moderator");
+        var bundle = Unique("com.rollback.");
+        var (_, appId, _, _, _) = await ListingAsync(db.Db, bundle);
+
+        var first = await PublishAsync(factory, force: true);
+        Assert.True(first.Published, first.Error);
+        Assert.Contains(bundle, await PublishedBundlesAsync(op));
+
+        await (await mod.PostJson("/catalog/moderate", new { targetType = "application", targetId = appId, action = "takedown", reason = "rights holder request" }))
+            .JsonAsync(HttpStatusCode.OK);
+        var second = await PublishAsync(factory); // what the queued Publish job runs
+        Assert.True(second.Published, second.Error);
+        Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+
+        await ClearDirtyAsync(db.Db);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE ScheduledJobs SET State = 'Succeeded' WHERE IdempotencyKey = 'publish'");
+        var rolled = await (await op.PostJson($"/publications/{first.PublicationId}/rollback", new { reason = "second export looked broken" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(first.PublicationId, rolled.GetProperty("publication").GetProperty("id").GetInt64());
+        Assert.Equal("Current", rolled.GetProperty("publication").GetProperty("state").GetString());
+        // The restored generation predates the takedown: it is served for now, but a publication is queued at once.
+        Assert.True(rolled.GetProperty("republishQueued").GetBoolean());
+        Assert.Contains(bundle, await PublishedBundlesAsync(op));
+        Assert.NotNull(await DirtySinceAsync(db.Db));
+        Assert.Equal("Pending", (await JobByKeyAsync(db.Db, "publish"))!.Value.State);
+
+        var third = await PublishAsync(factory);
+        Assert.True(third.Published, third.Error);
+        Assert.DoesNotContain(bundle, await PublishedBundlesAsync(op));
+
+        var list = await (await op.Get("/publications")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(list.GetArrayLength() >= 3);
+        var files = await (await op.Get($"/publications/{third.PublicationId}/files")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(files.EnumerateArray(), f => f.GetProperty("path").GetString() == "repo.json");
+        await (await op.Get("/publications/999999999/files")).AssertProblemAsync(HttpStatusCode.NotFound);
+        await (await op.PostJson("/publications/999999999/rollback", new { reason = "missing" })).AssertProblemAsync(HttpStatusCode.NotFound);
+        Assert.Equal(1, await AuditCountAsync(db.Db, "publication.rollback", first.PublicationId!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    [MySqlFact]
+    public async Task Generate_marks_dirty_and_queues_a_publish_job()
+    {
+        using var factory = new HostFactory(db);
+        using var op = factory.ClientAs("op", "Operator");
+        await ClearDirtyAsync(db.Db);
+        var body = await (await op.PostJson("/publications/generate", new { reason = "after config change" })).JsonAsync(HttpStatusCode.Accepted);
+        Assert.Equal("Publish", body.GetProperty("job").GetString());
+        Assert.NotNull(await DirtySinceAsync(db.Db));
+        var job = await JobByKeyAsync(db.Db, "publish");
+        Assert.Equal("Pending", job!.Value.State);
+        Assert.Equal(0, job.Value.Priority);
+        Assert.Equal(1, await ScalarAsync<int>(db.Db, "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'publication.generate' AND Reason = 'after config change'"));
+    }
+
+    [MySqlFact]
+    public async Task Settings_use_optimistic_concurrency()
+    {
+        using var factory = new HostFactory(db);
+        using var owner = factory.ClientAs("olivia", "Owner");
+        var key = Unique("test.setting.");
+        var created = await (await owner.PatchJson("/settings", new { key, value = "30", expectedVersion = 0, reason = "initial value" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(1, created.GetProperty("version").GetInt32());
+        Assert.Equal("olivia", created.GetProperty("updatedBy").GetString());
+
+        var updated = await (await owner.PatchJson("/settings", new { key, value = "60", expectedVersion = 1, reason = "slower" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(2, updated.GetProperty("version").GetInt32());
+        Assert.Equal("60", updated.GetProperty("value").GetString());
+
+        await (await owner.PatchJson("/settings", new { key, value = "90", expectedVersion = 1, reason = "stale write" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        await (await owner.PatchJson("/settings", new { key, value = "90", expectedVersion = 0, reason = "re-create" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        await (await owner.PatchJson("/settings", new { key = "bad key!", value = "1", expectedVersion = 0, reason = "bad key" }))
+            .AssertProblemAsync(HttpStatusCode.BadRequest);
+        Assert.Equal("60", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @key", new { key }));
+
+        // Secret-looking keys are never shown or audited in clear text.
+        var secretKey = Unique("notify.token.");
+        var secret = await (await owner.PatchJson("/settings", new { key = secretKey, value = "s3cr3t-value", expectedVersion = 0, reason = "store ref" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("(hidden)", secret.GetProperty("value").GetString());
+        var all = await (await owner.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(all.EnumerateArray(), s => s.GetProperty("key").GetString() == key && s.GetProperty("value").GetString() == "60");
+        Assert.DoesNotContain("s3cr3t-value", all.GetRawText(), StringComparison.Ordinal);
+        Assert.Equal(0, await ScalarAsync<int>(db.Db, "SELECT COUNT(*) FROM AuditLogs WHERE AfterJson LIKE '%s3cr3t%'"));
+        Assert.Equal(2, await AuditCountAsync(db.Db, "settings.update", key));
+    }
+
+    [MySqlFact]
+    public async Task Jobs_cancel_and_retry_respect_leases()
+    {
+        using var factory = new HostFactory(db);
+        using var op = factory.ClientAs("op", "Operator");
+        var leased = await JobAsync(db.Db, JobState.Leased, Unique("leased:"), attempts: 1);
+        var pending = await JobAsync(db.Db, JobState.Pending, Unique("pending:"));
+        var dead = await JobAsync(db.Db, JobState.Dead, Unique("dead:"), attempts: 5);
+
+        await (await op.PostJson($"/jobs/{leased}/cancel", new { reason = "stop it" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        await (await op.PostJson($"/jobs/{leased}/retry", new { reason = "again" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        Assert.Equal("Leased", await ScalarAsync<string>(db.Db, "SELECT State FROM ScheduledJobs WHERE Id = @leased", new { leased }));
+
+        var cancelled = await (await op.PostJson($"/jobs/{pending}/cancel", new { reason = "not needed" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("Cancelled", cancelled.GetProperty("state").GetString());
+        await (await op.PostJson($"/jobs/{pending}/cancel", new { reason = "twice" })).AssertProblemAsync(HttpStatusCode.Conflict);
+
+        var retried = await (await op.PostJson($"/jobs/{dead}/retry", new { reason = "upstream fixed" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("Pending", retried.GetProperty("state").GetString());
+        Assert.Equal(0, retried.GetProperty("attempts").GetInt32());
+        Assert.True(retried.GetProperty("dueAt").GetDateTimeOffset() <= DateTimeOffset.UtcNow.AddSeconds(5));
+        await (await op.PostJson("/jobs/999999999/retry", new { reason = "missing" })).AssertProblemAsync(HttpStatusCode.NotFound);
+
+        var list = await (await op.Get("/jobs?state=Leased&type=FetchSource&limit=200")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(list.GetProperty("items").EnumerateArray(), j => j.GetProperty("id").GetInt64() == leased);
+        Assert.All(list.GetProperty("items").EnumerateArray(), j => Assert.Equal("Leased", j.GetProperty("state").GetString()));
+        await (await op.Get("/jobs?state=Sleeping")).AssertProblemAsync(HttpStatusCode.BadRequest);
+        Assert.Equal(1, await AuditCountAsync(db.Db, "job.cancel", pending.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+    }
+
+    [MySqlFact]
+    public async Task Overview_incidents_and_read_only_lists()
+    {
+        using var factory = new HostFactory(db);
+        using var auditor = factory.ClientAs("audrey", "Auditor");
+        using var op = factory.ClientAs("op", "Operator");
+        long incident;
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            incident = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Incidents (Kind, DedupKey, Severity, State, Title, OpenedAt, LastSeenAt)
+                VALUES ('source_failure', @key, 'warning', 'Open', 'Source keeps failing', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """, new { key = Unique("inc:") });
+            await c.ExecuteAsync("""
+                INSERT INTO NotificationChannels (Kind, Name, SecretRef, Target, IsEnabled, CreatedAt)
+                VALUES ('telegram', 'Ops chat', 'TELEGRAM_BOT_TOKEN', '-100123', 1, UTC_TIMESTAMP(6))
+                """);
+            await c.ExecuteAsync("""
+                INSERT INTO BackupHistory (StartedAt, FinishedAt, State, SizeBytes, Sha256) VALUES (UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'Succeeded', 1234, NULL)
+                """);
+        }
+
+        await SourceAsync(db.Db, SourceStatus.Active);
+        var overview = await (await auditor.Get("/overview")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(overview.GetProperty("sourcesTotal").GetInt32() >= 1);
+        Assert.True(overview.GetProperty("sourcesByStatus").GetProperty("Active").GetInt32() >= 1);
+        Assert.True(overview.GetProperty("incidentsOpen").GetInt32() >= 1);
+        // Measured where possible, null otherwise: memory and disk are always measurable on the test host.
+        Assert.True(overview.GetProperty("memoryUsedBytes").GetInt64() > 0);
+        Assert.True(overview.GetProperty("diskTotalBytes").GetInt64() > 0);
+
+        var incidents = await (await auditor.Get("/incidents")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(incidents.EnumerateArray(), i => i.GetProperty("id").GetInt64() == incident);
+        Assert.Equal(HttpStatusCode.Forbidden, (await auditor.PostJson($"/incidents/{incident}/resolve", new { reason = "fixed" })).StatusCode);
+        var resolved = await (await op.PostJson($"/incidents/{incident}/resolve", new { reason = "host is back" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("Resolved", resolved.GetProperty("state").GetString());
+        await (await op.PostJson($"/incidents/{incident}/resolve", new { reason = "twice" })).AssertProblemAsync(HttpStatusCode.Conflict);
+
+        var channels = await (await auditor.Get("/notifications")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(channels.EnumerateArray(), ch => ch.GetProperty("secretRef").GetString() == "TELEGRAM_BOT_TOKEN");
+        var backups = await (await auditor.Get("/backups")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(backups.GetArrayLength() >= 1);
+
+        var audit = await (await auditor.Get("/audit?action=incident.&actor=op")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(audit.GetProperty("items").EnumerateArray(), a => a.GetProperty("action").GetString() == "incident.resolve");
+        await (await auditor.Get("/audit?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z")).AssertProblemAsync(HttpStatusCode.BadRequest);
+    }
+}
