@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using IPAHub.Application.Normalization;
 using IPAHub.Application.Ports;
@@ -21,6 +23,11 @@ public sealed class IngestionOptions
     /// <summary>A parse that keeps fewer than this share of the previous entry count is treated as suspicious and not
     /// applied (protects against a truncated or broken upstream wiping listings).</summary>
     public double MinRetainedShare { get; set; } = 0.2;
+    /// <summary>A suspicious shrink is accepted automatically once the same document (by content hash) has been seen
+    /// this many times in a row (including the current fetch) over at least <see cref="ShrinkAutoAcceptHours"/>.
+    /// 0 disables automatic acceptance (an administrator can still accept, see <see cref="IIngestionStateStore.AcceptShrinkKey"/>).</summary>
+    public int ShrinkAutoAcceptObservations { get; set; } = 3;
+    public int ShrinkAutoAcceptHours { get; set; } = 24;
     public int DegradedAfterFailures { get; set; } = 2;
     public int OfflineAfterFailures { get; set; } = 6;
 }
@@ -31,7 +38,9 @@ public sealed record IngestionResult(long SourceId, FetchOutcome Outcome, string
 /// <summary>
 /// One fetch of one source (spec §6): conditional GET → bounded parse → adapter → normalize → transactional upsert →
 /// observation record → catalog marked dirty. A 304 updates health but not the content-change time. A malformed
-/// response never replaces the last good data.
+/// response never replaces the last good data, and a rejected document never changes the source's metadata.
+/// Every fetch attempt ends in a fetch-history row and a rescheduled source, even when the fetcher, the adapter or the
+/// normalizer throws unexpectedly (only database errors and caller cancellation escape).
 /// </summary>
 public sealed class IngestionService(
     ISourceRepository sources,
@@ -43,8 +52,12 @@ public sealed class IngestionService(
     IOptions<IngestionOptions> options,
     TimeProvider clock,
     ILogger<IngestionService> log,
-    ISourceSettingsReader? settingsReader = null)
+    ISourceSettingsReader? settingsReader = null,
+    IIngestionStateStore? state = null)
 {
+    public const string SuspiciousShrink = "suspicious_shrink";
+    public const string ShrinkAccepted = "shrink_accepted";
+
     private readonly IngestionOptions _o = options.Value;
 
     public async Task<IngestionResult> RunAsync(long sourceId, string? correlationId, CancellationToken ct, double jitter01 = 0.5)
@@ -58,8 +71,18 @@ public sealed class IngestionService(
             return new IngestionResult(source.Id, FetchOutcome.Rejected, "not_polled", null, started.AddHours(24), []);
         }
 
-        var response = await fetcher.GetAsync(new FetchRequest(source.CanonicalUrl, source.ETag, source.LastModified, _o.MaxResponseBytes,
-            _o.MaxDecompressedBytes, TimeSpan.FromSeconds(_o.FetchDeadlineSeconds)), ct);
+        var settingsJson = settingsReader is null ? null : await settingsReader.GetSettingsJsonAsync(source.Id, ct);
+
+        // When the adapter (or its settings) changed since the current data was produced, the unchanged upstream document
+        // must be parsed again: skip the conditional headers and the content-hash short-circuit.
+        var reparse = false;
+        if (state is not null)
+        {
+            var expected = ExpectedFingerprint(source.Format, settingsJson);
+            reparse = expected is null || !string.Equals(expected, await state.GetParseFingerprintAsync(source.Id, ct), StringComparison.Ordinal);
+        }
+
+        var response = await FetchAsync(source, reparse, ct);
 
         FetchOutcome outcome;
         string? errorCode = response.ErrorCode;
@@ -76,38 +99,49 @@ public sealed class IngestionService(
                 outcome = response.Permanent ? FetchOutcome.PermanentFailure : FetchOutcome.TransientFailure;
                 break;
             default:
-                if (response.ContentHash is not null && response.ContentHash == source.LastContentHash)
+                if (!reparse && response.ContentHash is not null && response.ContentHash == source.LastContentHash)
                 {
                     outcome = FetchOutcome.Unchanged;
                     break;
                 }
 
-                var context = AdapterContext.FromSettings(
-                    settingsReader is null ? null : await settingsReader.GetSettingsJsonAsync(source.Id, ct), source.Name, source.CanonicalUrl);
-                (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!, context);
-                if (outcome == FetchOutcome.Changed && parsed is not null)
+                var context = AdapterContext.FromSettings(settingsJson, source.Name, source.CanonicalUrl);
+                IReadOnlyList<NormalizedListing>? listings;
+                (outcome, parsed, listings, errorCode, errorMessage) = ParseAndNormalize(source, response.Body!, context);
+                if (outcome != FetchOutcome.Changed || parsed is null || listings is null) break;
+
+                if (IsSuspiciousShrink(source, listings.Count))
                 {
-                    var listings = normalizer.Normalize(parsed.Entries);
-                    if (source.EntryCount >= 20 && listings.Count < source.EntryCount * _o.MinRetainedShare)
+                    var acceptedBecause = await ShrinkAcceptanceAsync(source, response.ContentHash!, started, ct);
+                    if (acceptedBecause is null)
                     {
                         outcome = FetchOutcome.Rejected;
-                        errorCode = "suspicious_shrink";
-                        errorMessage = $"Parsed {listings.Count} listings, previously {source.EntryCount}; kept the last good data.";
+                        errorCode = SuspiciousShrink;
+                        errorMessage = $"Parsed {listings.Count} listings, previously {source.EntryCount}; kept the last good data. " +
+                            $"Accepted automatically after {_o.ShrinkAutoAcceptObservations} identical fetches over {_o.ShrinkAutoAcceptHours} h, " +
+                            $"or now by setting {IIngestionStateStore.AcceptShrinkKey(source.Id)} to {response.ContentHash}.";
+                        break;
                     }
-                    else
-                    {
-                        await snapshots.SaveAsync(source.Id, response.ContentHash!, response.Body, ct);
-                        observation = await catalog.ApplyObservationAsync(source, listings, started, ct);
-                    }
+
+                    errorCode = ShrinkAccepted;
+                    errorMessage = $"Accepted a drop from {source.EntryCount} to {listings.Count} listings: {acceptedBecause}.";
+                    log.LogWarning("Source {SourceId}: accepted a drop from {Before} to {After} listings ({Reason})",
+                        source.Id, source.EntryCount, listings.Count, acceptedBecause);
                 }
 
+                await snapshots.SaveAsync(source.Id, response.ContentHash!, response.Body, ct);
+                observation = await catalog.ApplyObservationAsync(source, listings, started, ct);
+                // Re-parsed for a new adapter or settings while the upstream document itself did not change.
+                if (response.ContentHash == source.LastContentHash) outcome = FetchOutcome.Unchanged;
                 break;
         }
 
         var success = outcome is FetchOutcome.Changed or FetchOutcome.Unchanged or FetchOutcome.NotModified;
-        var failures = success ? 0 : source.ConsecutiveFailures + 1;
+        var failures = success ? 0 : CountsAsFailure(errorCode) ? source.ConsecutiveFailures + 1 : source.ConsecutiveFailures;
         var status = SourceLifecycle.AfterFetch(source.Status, outcome, failures, _o.DegradedAfterFailures, _o.OfflineAfterFailures);
-        var contentChanged = outcome == FetchOutcome.Changed && observation is not null;
+        // Document-derived fields are written only when the document was applied; a rejected one changes nothing.
+        var applied = observation is not null ? parsed : null;
+        var contentChanged = outcome == FetchOutcome.Changed && applied is not null;
 
         var changes = await sources.CountChangesAsync(source.Id, TimeSpan.FromDays(7), started, ct) + (contentChanged ? 1 : 0);
         var lastChange = contentChanged ? started : source.LastChangedAt;
@@ -121,25 +155,101 @@ public sealed class IngestionService(
             new SourceFetchUpdate(source.Id, status, started, success, contentChanged, failures, nextRun, tier,
                 success ? response.ETag ?? source.ETag : source.ETag,
                 success ? response.LastModified ?? source.LastModified : source.LastModified,
-                contentChanged || outcome == FetchOutcome.Unchanged ? response.ContentHash : source.LastContentHash,
-                parsed?.Meta.SchemaVersion,
+                success && response.ContentHash is not null ? response.ContentHash : source.LastContentHash,
+                applied?.Meta.SchemaVersion,
                 observation?.Listings,
-                source.Format == SourceFormat.Unknown ? parsed?.Format : null,
-                parsed?.Meta.Name, parsed?.Meta.Description, parsed?.Meta.IconUrl),
+                source.Format == SourceFormat.Unknown ? applied?.Format : null,
+                applied?.Meta.Name, applied?.Meta.Description, applied?.Meta.IconUrl),
             new FetchHistoryRecord(source.Id, started, (int)(finished - started).TotalMilliseconds, response.HttpStatus, outcome,
                 response.BytesRead, errorCode, Truncate(errorMessage, 1000), response.ContentHash, observation?.Listings, correlationId),
             ct);
+
+        if (applied is not null && state is not null)
+            await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson),
+                $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
         log.LogInformation("Fetched source {SourceId}: {Outcome} {ErrorCode} listings={Listings} next={NextRun:o}",
             source.Id, outcome, errorCode, observation?.Listings, nextRun);
         return new IngestionResult(source.Id, outcome, errorCode, observation, nextRun, parsed?.LinkedSources ?? []);
     }
 
+    /// <summary>Errors that say nothing bad about the upstream do not push it towards Degraded/Offline: a local queue
+    /// timeout never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
+    private static bool CountsAsFailure(string? errorCode) => errorCode is not (SuspiciousShrink or FetchErrorCodes.LocalQueueTimeout);
+
+    private async Task<FetchResponse> FetchAsync(SourceRecord source, bool reparse, CancellationToken ct)
+    {
+        var request = new FetchRequest(source.CanonicalUrl, reparse ? null : source.ETag, reparse ? null : source.LastModified, _o.MaxResponseBytes,
+            _o.MaxDecompressedBytes, TimeSpan.FromSeconds(_o.FetchDeadlineSeconds));
+        try
+        {
+            var response = await fetcher.GetAsync(request, ct);
+            if (response.Status == FetchStatus.Ok && (response.Body is null || response.ContentHash is null))
+                return Failed("fetch_error", "The fetcher returned no body.");
+            return response;
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // Never let one odd response escape: the attempt would not be recorded, the source not rescheduled, and the
+            // scheduler would re-enqueue it on every tick.
+            log.LogWarning(ex, "Fetcher threw for source {SourceId}", source.Id);
+            return Failed("fetch_error", $"Unexpected {ex.GetType().Name} while fetching.");
+        }
+
+        static FetchResponse Failed(string code, string message) =>
+            new() { Status = FetchStatus.Failed, ErrorCode = code, ErrorMessage = message };
+    }
+
+    private bool IsSuspiciousShrink(SourceRecord source, int listings) =>
+        source.EntryCount >= 20 && listings < source.EntryCount * _o.MinRetainedShare;
+
+    /// <summary>Why this shrunken document may be applied, or null when it may not (yet).</summary>
+    private async Task<string?> ShrinkAcceptanceAsync(SourceRecord source, string contentHash, DateTimeOffset now, CancellationToken ct)
+    {
+        if (state is null) return null;
+        var acknowledged = await state.GetShrinkAcceptanceAsync(source.Id, ct);
+        if (acknowledged is not null && string.Equals(acknowledged.Trim(), contentHash, StringComparison.OrdinalIgnoreCase))
+            return $"accepted by an administrator ({IIngestionStateStore.AcceptShrinkKey(source.Id)})";
+
+        if (_o.ShrinkAutoAcceptObservations <= 0) return null;
+        var streak = await state.GetShrinkStreakAsync(source.Id, contentHash, ct);
+        var seen = streak.Count + 1;
+        if (seen >= _o.ShrinkAutoAcceptObservations && streak.FirstSeenAt is { } first && now - first >= TimeSpan.FromHours(_o.ShrinkAutoAcceptHours))
+            return $"the same document was seen {seen} times in a row since {first:u}";
+        return null;
+    }
+
+    /// <summary>The fingerprint the current data should have been produced with, or null when it cannot be known before
+    /// parsing (format still Unknown, or no adapter registered for it).</summary>
+    private string? ExpectedFingerprint(SourceFormat format, string? settingsJson) =>
+        format != SourceFormat.Unknown && adapters.For(format) is { } adapter ? Fingerprint(adapter.Format, adapter.Version, settingsJson) : null;
+
+    internal static string Fingerprint(SourceFormat format, string adapterVersion, string? settingsJson) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{format}\n{adapterVersion}\n{settingsJson ?? ""}")));
+
+    private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) ParseAndNormalize(SourceRecord source, byte[] body,
+        AdapterContext context)
+    {
+        var (outcome, parsed, code, message) = Parse(source, body, context);
+        if (outcome != FetchOutcome.Changed || parsed is null) return (outcome, parsed, null, code, message);
+        try
+        {
+            return (outcome, parsed, normalizer.Normalize(parsed.Entries), null, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogWarning(ex, "Normalizer threw for source {SourceId}", source.Id);
+            return (FetchOutcome.Rejected, null, null, "normalize_error", $"Unexpected {ex.GetType().Name} while normalizing: {ex.Message}");
+        }
+    }
+
     private (FetchOutcome, ParsedSource?, string?, string?) Parse(SourceRecord source, byte[] body, AdapterContext context)
     {
         try
         {
-            using var doc = JsonDocument.Parse(body, new JsonDocumentOptions
+            // JsonDocument.Parse over bytes does not skip a UTF-8 BOM (only the Stream overload does).
+            ReadOnlyMemory<byte> json = body.AsSpan().StartsWith(Utf8Bom) ? body.AsMemory(Utf8Bom.Length) : body;
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
             {
                 MaxDepth = _o.MaxJsonDepth,
                 AllowTrailingCommas = true,
@@ -158,7 +268,16 @@ public sealed class IngestionService(
         {
             return (FetchOutcome.Rejected, null, "unsupported_format", ex.Message);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Adapters are pure code over a parsed document; an exception here is an adapter bug on odd input. Record it
+            // against this fetch instead of failing the job (which would leave the source unscheduled).
+            log.LogWarning(ex, "Adapter threw for source {SourceId}", source.Id);
+            return (FetchOutcome.Rejected, null, "adapter_error", $"Unexpected {ex.GetType().Name} while parsing: {ex.Message}");
+        }
     }
+
+    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
     private static string? Truncate(string? s, int max) => s is null || s.Length <= max ? s : s[..max];
 }

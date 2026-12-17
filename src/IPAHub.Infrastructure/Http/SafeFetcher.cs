@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -25,6 +26,10 @@ public sealed class FetcherOptions
     /// <summary>Test-only escape hatch: hosts that may resolve to non-public addresses (e.g. a local mock server).
     /// Never set in production.</summary>
     public string[] AllowPrivateHosts { get; set; } = [];
+    /// <summary>How long a request may wait for a free slot (global and per host) before it gives up with
+    /// <see cref="FetchErrorCodes.LocalQueueTimeout"/>. Queueing is local, so it never counts against the request's own
+    /// deadline or against the upstream's health.</summary>
+    public int QueueTimeoutSeconds { get; set; } = 120;
 }
 
 /// <summary>
@@ -74,18 +79,28 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         var permitted = addresses.Where(a => allowPrivate || NetworkGuard.IsPublic(a)).ToArray();
         if (permitted.Length == 0) throw new BlockedDestinationException(host);
 
+        return await ConnectFirstAsync(permitted, ctx.DnsEndPoint.Port,
+            a => new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }, ct);
+    }
+
+    /// <summary>Connects to the first reachable address. A socket that does not become the returned stream is always
+    /// disposed, including when the connect is cancelled or fails with an unexpected exception.</summary>
+    internal static async ValueTask<Stream> ConnectFirstAsync(IReadOnlyList<IPAddress> addresses, int port, Func<IPAddress, Socket> createSocket,
+        CancellationToken ct)
+    {
         Exception? last = null;
-        foreach (var address in permitted)
+        foreach (var address in addresses)
         {
-            var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            var socket = createSocket(address);
             try
             {
-                await socket.ConnectAsync(new IPEndPoint(address, ctx.DnsEndPoint.Port), ct);
+                await socket.ConnectAsync(new IPEndPoint(address, port), ct);
                 return new NetworkStream(socket, ownsSocket: true);
             }
-            catch (Exception ex) when (ex is SocketException or IOException)
+            catch (Exception ex)
             {
                 socket.Dispose();
+                if (ex is not (SocketException or IOException)) throw;
                 last = ex;
             }
         }
@@ -96,8 +111,10 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
     public async Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
+        // The request deadline covers only the time spent talking to upstreams (while a slot is held), never the local
+        // wait for a slot: a busy fetcher must not be recorded as an upstream timeout.
+        var active = new Stopwatch();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(request.Deadline);
         var url = request.Url;
         try
         {
@@ -107,64 +124,85 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                     return Fail(sw, "bad_url", "URL is not an allowed https URL.", permanent: true);
                 var uri = new Uri(canonical);
 
-                using var gate = await AcquireAsync(uri.Host, deadline.Token);
-                using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
-                msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
-                msg.Headers.AcceptEncoding.ParseAdd("gzip");
-                msg.Headers.AcceptEncoding.ParseAdd("br");
-                msg.Headers.AcceptEncoding.ParseAdd("deflate");
-                if (hop == 0 && request.ETag is not null) msg.Headers.TryAddWithoutValidation("If-None-Match", request.ETag);
-                if (hop == 0 && request.LastModified is not null) msg.Headers.TryAddWithoutValidation("If-Modified-Since", request.LastModified);
-
-                using var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-                var status = (int)resp.StatusCode;
-
-                if (status is >= 300 and < 400 && status != 304)
-                {
-                    var loc = resp.Headers.Location;
-                    if (loc is null) return Fail(sw, "redirect_without_location", null, status: status);
-                    url = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
-                    continue;
-                }
-
-                var retryAfter = RetryAfter(resp);
-                if (status == 304)
-                    return new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304, Duration = sw.Elapsed, RetryAfter = retryAfter };
-                if (status is 429 or 503)
-                    return Fail(sw, $"http_{status}", resp.ReasonPhrase, status: status, retryAfter: retryAfter);
-                if (status is 401 or 403 or 404 or 410 or 451)
-                    return Fail(sw, $"http_{status}", resp.ReasonPhrase, permanent: true, status: status);
-                if (status >= 400)
-                    return Fail(sw, status >= 500 ? "http_5xx" : "http_4xx", $"{status} {resp.ReasonPhrase}", status: status);
-
-                if (resp.Content.Headers.ContentLength is { } len && len > request.MaxBytes)
-                    return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
-
-                await using var raw = await resp.Content.ReadAsStreamAsync(deadline.Token);
-                var (compressed, overflow) = await ReadCappedAsync(raw, request.MaxBytes, deadline.Token);
-                if (overflow) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
-
-                byte[] body;
+                using var gate = await AcquireAsync(uri.Host, ct);
+                if (gate is null)
+                    return Fail(sw, FetchErrorCodes.LocalQueueTimeout, $"No free fetch slot within {_o.QueueTimeoutSeconds} s; the upstream was not contacted.");
+                var remaining = request.Deadline - active.Elapsed;
+                if (remaining <= TimeSpan.Zero) return Fail(sw, "timeout", $"No complete response within {request.Deadline.TotalSeconds:0} s.");
+                deadline.CancelAfter(remaining);
+                active.Start();
                 try
                 {
-                    body = await DecompressAsync(compressed, resp.Content.Headers.ContentEncoding, request.MaxDecompressedBytes, deadline.Token);
-                }
-                catch (InvalidDataException ex)
-                {
-                    return Fail(sw, "bad_encoding", ex.Message, status: status);
-                }
+                    using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
+                    msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
+                    msg.Headers.AcceptEncoding.ParseAdd("gzip");
+                    msg.Headers.AcceptEncoding.ParseAdd("br");
+                    msg.Headers.AcceptEncoding.ParseAdd("deflate");
+                    if (hop == 0 && request.ETag is not null) msg.Headers.TryAddWithoutValidation("If-None-Match", request.ETag);
+                    if (hop == 0 && request.LastModified is not null) msg.Headers.TryAddWithoutValidation("If-Modified-Since", request.LastModified);
 
-                return new FetchResponse
+                    using var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                    var status = (int)resp.StatusCode;
+
+                    if (status is >= 300 and < 400 && status != 304)
+                    {
+                        var loc = resp.Headers.Location;
+                        if (loc is null) return Fail(sw, "redirect_without_location", null, status: status);
+                        url = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
+                        continue;
+                    }
+
+                    var rateLimited = IsRateLimited(resp);
+                    var retryAfter = RetryAfter(resp, DateTimeOffset.UtcNow);
+                    if (status == 304)
+                        return new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304, Duration = sw.Elapsed, RetryAfter = retryAfter };
+                    if (status is 429 or 503)
+                        return Fail(sw, $"http_{status}", resp.ReasonPhrase, status: status, retryAfter: retryAfter);
+                    // GitHub (and others) answer rate limits with 403 plus Retry-After or x-ratelimit-remaining: 0. That is
+                    // a "come back later", not a permanent refusal.
+                    if (status == 403 && rateLimited)
+                        return Fail(sw, FetchErrorCodes.RateLimited, $"403 {resp.ReasonPhrase} (rate limited)", status: status, retryAfter: retryAfter);
+                    if (status is 401 or 403 or 404 or 410 or 451)
+                        return Fail(sw, $"http_{status}", resp.ReasonPhrase, permanent: true, status: status, retryAfter: retryAfter);
+                    if (status >= 400)
+                        return Fail(sw, status >= 500 ? "http_5xx" : "http_4xx", $"{status} {resp.ReasonPhrase}", status: status, retryAfter: retryAfter);
+
+                    if (resp.Content.Headers.ContentLength is { } len && len > request.MaxBytes)
+                        return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
+
+                    await using var raw = await resp.Content.ReadAsStreamAsync(deadline.Token);
+                    var (compressed, overflow) = await ReadCappedAsync(raw, request.MaxBytes, deadline.Token);
+                    if (overflow) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
+
+                    byte[] body;
+                    try
+                    {
+                        body = await DecompressAsync(compressed, resp.Content.Headers.ContentEncoding, request.MaxDecompressedBytes, deadline.Token);
+                    }
+                    // Corrupt input: GZip/ZLib report InvalidDataException, Brotli reports InvalidOperationException.
+                    catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException && ex is not ObjectDisposedException)
+                    {
+                        return Fail(sw, "bad_encoding", ex.Message, status: status);
+                    }
+
+                    body = StripUtf8Bom(body);
+                    return new FetchResponse
+                    {
+                        Status = FetchStatus.Ok,
+                        HttpStatus = status,
+                        Body = body,
+                        ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
+                        ETag = resp.Headers.ETag?.ToString(),
+                        LastModified = resp.Content.Headers.LastModified?.ToString("R"),
+                        BytesRead = compressed.Length,
+                        Duration = sw.Elapsed,
+                    };
+                }
+                finally
                 {
-                    Status = FetchStatus.Ok,
-                    HttpStatus = status,
-                    Body = body,
-                    ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
-                    ETag = resp.Headers.ETag?.ToString(),
-                    LastModified = resp.Content.Headers.LastModified?.ToString("R"),
-                    BytesRead = compressed.Length,
-                    Duration = sw.Elapsed,
-                };
+                    active.Stop();
+                    deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
             }
 
             return Fail(sw, "too_many_redirects", $"More than {_o.MaxRedirects} redirects.");
@@ -203,13 +241,26 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         {
             return Fail(sw, ex.SocketErrorCode == SocketError.HostNotFound ? "dns" : "connect", ex.Message);
         }
+        // The body broke off mid-stream: a Content-Length mismatch, a truncated chunked body or a reset connection
+        // (HttpIOException derives from IOException). Transient; a caller cancellation stays a cancellation.
+        catch (IOException ex) when (!ct.IsCancellationRequested)
+        {
+            if (deadline.IsCancellationRequested)
+                return Fail(sw, "timeout", $"No complete response within {request.Deadline.TotalSeconds:0} s.");
+            _log.LogInformation("Fetch body read failed for {Url}: {Message}", UrlCanonicalizer.Redact(url), ex.Message);
+            return Fail(sw, FetchErrorCodes.BodyRead, ex.Message);
+        }
+        catch (IOException) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(ct);
+        }
     }
 
     public async Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
+        var active = new Stopwatch();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(deadline);
         try
         {
             var current = url;
@@ -218,35 +269,49 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                 if (!UrlCanonicalizer.TryCanonicalize(current, out var canonical, _o.AllowHttp))
                     return new LinkProbeResult(LinkState.Unavailable, null, "none", null, sw.Elapsed, "bad_url");
                 var uri = new Uri(canonical);
-                using var gate = await AcquireAsync(uri.Host, cts.Token);
-
-                // HEAD first; servers that refuse HEAD get a 1-byte Range GET, and we stop reading after the headers.
-                foreach (var method in new[] { HttpMethod.Head, HttpMethod.Get })
+                using var gate = await AcquireAsync(uri.Host, ct);
+                if (gate is null) return new LinkProbeResult(LinkState.Unknown, null, "none", null, sw.Elapsed, FetchErrorCodes.LocalQueueTimeout);
+                var remaining = deadline - active.Elapsed;
+                if (remaining <= TimeSpan.Zero) return new LinkProbeResult(LinkState.Unknown, null, "none", null, sw.Elapsed, "timeout");
+                cts.CancelAfter(remaining);
+                active.Start();
+                try
                 {
-                    using var msg = new HttpRequestMessage(method, uri);
-                    if (method == HttpMethod.Get) msg.Headers.Range = new RangeHeaderValue(0, 0);
-                    using var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-                    var status = (int)resp.StatusCode;
-                    if (method == HttpMethod.Head && status is 405 or 501 or 403) continue;
-                    if (status is >= 300 and < 400 && resp.Headers.Location is { } loc)
+                    // HEAD first; servers that refuse HEAD get a 1-byte Range GET, and we stop reading after the headers.
+                    foreach (var method in new[] { HttpMethod.Head, HttpMethod.Get })
                     {
-                        current = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
-                        goto nextHop;
+                        using var msg = new HttpRequestMessage(method, uri);
+                        if (method == HttpMethod.Get) msg.Headers.Range = new RangeHeaderValue(0, 0);
+                        using var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                        var status = (int)resp.StatusCode;
+                        if (method == HttpMethod.Head && status is 405 or 501 or 403) continue;
+                        if (status is >= 300 and < 400 && resp.Headers.Location is { } loc)
+                        {
+                            current = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
+                            goto nextHop;
+                        }
+
+                        if (status == 403 && IsRateLimited(resp))
+                            return new LinkProbeResult(LinkState.Unknown, status, method.Method, null, sw.Elapsed, FetchErrorCodes.RateLimited);
+                        var state = status switch
+                        {
+                            >= 200 and < 300 => LinkState.Available,
+                            404 or 410 => LinkState.Unavailable,
+                            401 or 403 => LinkState.Expired, // typically an expired signed URL
+                            429 or >= 500 => LinkState.Unknown,
+                            _ => LinkState.Unknown,
+                        };
+                        long? length = resp.Content.Headers.ContentRange?.Length ?? resp.Content.Headers.ContentLength;
+                        return new LinkProbeResult(state, status, method.Method, length, sw.Elapsed, null);
                     }
 
-                    var state = status switch
-                    {
-                        >= 200 and < 300 => LinkState.Available,
-                        404 or 410 => LinkState.Unavailable,
-                        401 or 403 => LinkState.Expired, // typically an expired signed URL
-                        429 or >= 500 => LinkState.Unknown,
-                        _ => LinkState.Unknown,
-                    };
-                    long? length = resp.Content.Headers.ContentRange?.Length ?? resp.Content.Headers.ContentLength;
-                    return new LinkProbeResult(state, status, method.Method, length, sw.Elapsed, null);
+                    return new LinkProbeResult(LinkState.Unknown, null, "GET", null, sw.Elapsed, "no_method");
                 }
-
-                return new LinkProbeResult(LinkState.Unknown, null, "GET", null, sw.Elapsed, "no_method");
+                finally
+                {
+                    active.Stop();
+                    cts.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
             nextHop:;
             }
 
@@ -265,9 +330,15 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
             var state = ex.HttpRequestError == HttpRequestError.NameResolutionError ? LinkState.Unavailable : LinkState.Unknown;
             return new LinkProbeResult(state, null, "none", null, sw.Elapsed, ex.HttpRequestError.ToString());
         }
+        catch (IOException) when (!ct.IsCancellationRequested)
+        {
+            return new LinkProbeResult(LinkState.Unknown, null, "none", null, sw.Elapsed, FetchErrorCodes.BodyRead);
+        }
     }
 
-    private async Task<IDisposable> AcquireAsync(string host, CancellationToken ct)
+    /// <summary>Takes a global and a per-host slot, waiting at most <see cref="FetcherOptions.QueueTimeoutSeconds"/>.
+    /// Returns null when the wait timed out; throws only when <paramref name="ct"/> is cancelled.</summary>
+    private async Task<IDisposable?> AcquireAsync(string host, CancellationToken ct)
     {
         SemaphoreSlim perHost;
         lock (_hostLock)
@@ -279,10 +350,25 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
             }
         }
 
-        await _global.WaitAsync(ct);
+        using var queue = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        queue.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _o.QueueTimeoutSeconds)));
         try
         {
-            await perHost.WaitAsync(ct);
+            await _global.WaitAsync(queue.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        try
+        {
+            await perHost.WaitAsync(queue.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _global.Release();
+            return null;
         }
         catch
         {
@@ -350,14 +436,38 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         return output.ToArray();
     }
 
-    private static TimeSpan? RetryAfter(HttpResponseMessage resp)
+    /// <summary>A leading UTF-8 byte-order mark is not part of a JSON document (RFC 8259 §8.1), and
+    /// <c>JsonDocument.Parse</c> over bytes rejects it. Removed before hashing so the hash describes the document.</summary>
+    internal static byte[] StripUtf8Bom(byte[] body) =>
+        body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF ? body[3..] : body;
+
+    /// <summary>True when the response says the client is being rate limited: a Retry-After header, or
+    /// <c>x-ratelimit-remaining: 0</c> (GitHub's primary limit).</summary>
+    internal static bool IsRateLimited(HttpResponseMessage resp) =>
+        resp.Headers.RetryAfter is not null || RateLimitRemaining(resp) == 0;
+
+    /// <summary>When to come back: Retry-After (seconds or date), else, when the quota is exhausted, the
+    /// <c>x-ratelimit-reset</c> epoch time. Null when absent or already in the past.</summary>
+    internal static TimeSpan? RetryAfter(HttpResponseMessage resp, DateTimeOffset now)
     {
         var ra = resp.Headers.RetryAfter;
-        if (ra is null) return null;
-        if (ra.Delta is { } d) return d < TimeSpan.Zero ? null : d;
-        if (ra.Date is { } date) return date - DateTimeOffset.UtcNow is { } diff && diff > TimeSpan.Zero ? diff : null;
+        if (ra?.Delta is { } d) return d > TimeSpan.Zero ? d : null;
+        if (ra?.Date is { } date) return date - now is var diff && diff > TimeSpan.Zero ? diff : null;
+        if (RateLimitRemaining(resp) == 0 && Header(resp, "x-ratelimit-reset") is { } reset &&
+            long.TryParse(reset, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch) && epoch < 253_402_300_800L)
+        {
+            var wait = DateTimeOffset.FromUnixTimeSeconds(epoch) - now;
+            return wait > TimeSpan.Zero ? wait : null;
+        }
+
         return null;
     }
+
+    private static long? RateLimitRemaining(HttpResponseMessage resp) =>
+        Header(resp, "x-ratelimit-remaining") is { } v && long.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    private static string? Header(HttpResponseMessage resp, string name) =>
+        resp.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault()?.Trim() : null;
 
     private static FetchResponse Fail(Stopwatch sw, string code, string? message, bool permanent = false, int? status = null, TimeSpan? retryAfter = null) =>
         new()
