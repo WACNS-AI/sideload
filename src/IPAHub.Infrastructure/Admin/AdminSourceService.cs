@@ -1,0 +1,483 @@
+using Dapper;
+using IPAHub.Application.Ports;
+using IPAHub.Contracts;
+using IPAHub.Contracts.Admin;
+using IPAHub.Domain;
+using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Persistence;
+using Microsoft.Extensions.Options;
+using MySqlConnector;
+
+namespace IPAHub.Infrastructure.Admin;
+
+/// <summary>
+/// Source registry administration and the discovery review queue (spec §5, §13). New sources always wait for
+/// approval; approval never happens automatically. Refreshes are queued as FetchSource jobs, never fetched here.
+/// </summary>
+public sealed class AdminSourceService(
+    Db db,
+    ISourceRepository sources,
+    IJobQueue jobs,
+    ICatalogState catalog,
+    IAuditLog audit,
+    IOptions<FetcherOptions> fetcher,
+    TimeProvider clock)
+{
+    /// <summary>Manual refreshes and approvals jump ahead of scheduled fetches (priority 100).</summary>
+    public const int RefreshPriority = 10;
+
+    public static string FetchKey(long sourceId) => $"fetch:{sourceId}";
+
+    // ------------------------------------------------------------------ sources
+
+    public async Task<AdminResult<Page<AdminSourceDto>>> ListAsync(string? q, string? status, string? trust, string? rights, string? cursor, int? limit,
+        CancellationToken ct)
+    {
+        if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<AdminSourceDto>>.Invalid(pageError);
+        if (!AdminValidation.TryParseFilter<SourceStatus>(status, out var st)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown status.");
+        if (!AdminValidation.TryParseFilter<TrustState>(trust, out var tr)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown trust state.");
+        if (!AdminValidation.TryParseFilter<RightsState>(rights, out var rs)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown rights state.");
+        var term = q?.Trim();
+        if (term is { Length: > 200 }) return AdminResult<Page<AdminSourceDto>>.Invalid("q must be at most 200 characters.");
+
+        await using var c = await db.OpenAsync(ct);
+        var rows = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition($"""
+            SELECT {SourceRepository.Columns} FROM Sources
+            WHERE (@before IS NULL OR Id < @before)
+              AND (@status IS NULL OR Status = @status)
+              AND (@trust IS NULL OR TrustState = @trust)
+              AND (@rights IS NULL OR RightsState = @rights)
+              AND (@like IS NULL OR Name LIKE @like OR CanonicalUrl LIKE @like)
+            ORDER BY Id DESC
+            LIMIT @take
+            """, new
+        {
+            before = page.BeforeId,
+            status = st?.ToString(),
+            trust = tr?.ToString(),
+            rights = rs?.ToString(),
+            like = string.IsNullOrEmpty(term) ? null : AdminValidation.LikeContains(term),
+            take = page.Limit + 1,
+        }, cancellationToken: ct))).ToList();
+        var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
+        var revision = await AdminSupport.CatalogRevisionAsync(c, ct);
+        return AdminResult<Page<AdminSourceDto>>.Ok(new Page<AdminSourceDto>(items.Select(r => AdminSupport.ToDto(r.ToRecord())).ToList(), next, revision));
+    }
+
+    public async Task<AdminResult<AdminSourceDto>> GetAsync(long id, CancellationToken ct) =>
+        await sources.GetAsync(id, ct) is { } s
+            ? AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(s))
+            : AdminResult<AdminSourceDto>.NotFound($"Source {id} not found.");
+
+    /// <summary>Adds a source directly. It enters PendingApproval with unknown rights and unreviewed trust.</summary>
+    public async Task<AdminResult<AdminSourceDto>> CreateAsync(CreateSourceRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
+        if (!UrlCanonicalizer.TryCanonicalize(req.Url, out var canonical, fetcher.Value.AllowHttp))
+            return AdminResult<AdminSourceDto>.Invalid("The URL must be an absolute https URL without user info.");
+        var format = SourceFormat.Unknown;
+        if (!string.IsNullOrWhiteSpace(req.Format) && !AdminValidation.TryParseName(req.Format, out format))
+            return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
+        var name = string.IsNullOrWhiteSpace(req.Name) ? new Uri(canonical).Host : req.Name.Trim();
+        if (AdminValidation.CheckName(name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
+
+        if (await sources.FindByUrlHashAsync(UrlCanonicalizer.Hash(canonical), ct) is { } existing)
+            return AdminResult<AdminSourceDto>.Conflict($"This URL is already registered as source {existing.Id}.");
+
+        var now = clock.GetUtcNow();
+        long id;
+        try
+        {
+            id = await sources.InsertAsync(new SourceRecord
+            {
+                Name = name,
+                CanonicalUrl = canonical,
+                Format = format,
+                Status = SourceStatus.PendingApproval,
+                TrustState = TrustState.Unreviewed,
+                RightsState = RightsState.Unknown,
+                ActivityTier = ActivityTier.Normal,
+                CreatedAt = now,
+            }, ct);
+        }
+        catch (MySqlException ex) when (AdminSupport.IsDuplicateKey(ex))
+        {
+            return AdminResult<AdminSourceDto>.Conflict("This URL is already registered.");
+        }
+
+        var created = (await sources.GetAsync(id, CancellationToken.None))!;
+        await audit.AuditAsync(actor, "source.create", "Source", id.ToString(System.Globalization.CultureInfo.InvariantCulture), req.Reason, null,
+            AdminSupport.AuditView(created), now);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created));
+    }
+
+    public async Task<AdminResult<AdminSourceDto>> UpdateAsync(long id, UpdateSourceRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
+        if (req.Name is null && req.Status is null && req.Trust is null && req.Rights is null && req.RightsEvidence is null && req.Format is null
+            && req.PollOverrideMinutes is null && req.ClearPollOverride is not true)
+            return AdminResult<AdminSourceDto>.Invalid("Nothing to change.");
+
+        // Validate everything that does not depend on the current row before taking a lock.
+        if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
+        SourceStatus? newStatus = null;
+        if (req.Status is not null)
+        {
+            if (!AdminValidation.TryParseName<SourceStatus>(req.Status, out var s)) return AdminResult<AdminSourceDto>.Invalid("Unknown status.");
+            newStatus = s;
+        }
+
+        TrustState? newTrust = null;
+        if (req.Trust is not null)
+        {
+            if (!AdminValidation.TryParseName<TrustState>(req.Trust, out var t)) return AdminResult<AdminSourceDto>.Invalid("Unknown trust state.");
+            newTrust = t;
+        }
+
+        RightsState? newRights = null;
+        if (req.Rights is not null)
+        {
+            if (!AdminValidation.TryParseName<RightsState>(req.Rights, out var r)) return AdminResult<AdminSourceDto>.Invalid("Unknown rights state.");
+            newRights = r;
+        }
+
+        SourceFormat? newFormat = null;
+        if (req.Format is not null)
+        {
+            if (!AdminValidation.TryParseName<SourceFormat>(req.Format, out var f)) return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
+            newFormat = f;
+        }
+
+        if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
+        if (req.PollOverrideMinutes is not null && req.ClearPollOverride is true)
+            return AdminResult<AdminSourceDto>.Invalid("Set pollOverrideMinutes or clearPollOverride, not both.");
+        if (req.PollOverrideMinutes is { } poll && (poll < AdminValidation.PollOverrideMin || poll > AdminValidation.PollOverrideMax))
+            return AdminResult<AdminSourceDto>.Invalid(
+                $"pollOverrideMinutes must be between {AdminValidation.PollOverrideMin} and {AdminValidation.PollOverrideMax}.");
+
+        var now = clock.GetUtcNow();
+        SourceRecord before;
+        SourceRecord after;
+        try
+        {
+            (before, after) = await db.InTransactionAsync(async (c, tx) =>
+            {
+                var row = await c.QuerySingleOrDefaultAsync<SourceRepository.Row>(new CommandDefinition(
+                    $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
+                    ?? throw AdminRejection.NotFound($"Source {id} not found.");
+                var b = row.ToRecord();
+                if (newStatus is { } to && to != b.Status && !SourceLifecycle.CanTransitionByAdmin(b.Status, to))
+                    throw AdminRejection.Conflict($"A source cannot move from {b.Status} to {to}.");
+
+                var evidence = req.RightsEvidence is null ? b.RightsEvidence : req.RightsEvidence.Trim() is { Length: > 0 } e ? e : null;
+                var a = b with
+                {
+                    Name = req.Name?.Trim() ?? b.Name,
+                    Status = newStatus ?? b.Status,
+                    TrustState = newTrust ?? b.TrustState,
+                    RightsState = newRights ?? b.RightsState,
+                    RightsEvidence = evidence,
+                    Format = newFormat ?? b.Format,
+                    PollOverrideMinutes = req.ClearPollOverride is true ? null : req.PollOverrideMinutes ?? b.PollOverrideMinutes,
+                    // Approving or re-enabling a source schedules its next fetch immediately.
+                    NextRunAt = newStatus == SourceStatus.Active && b.Status != SourceStatus.Active ? now : b.NextRunAt,
+                    UpdatedAt = now,
+                };
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE Sources SET Name = @Name, Status = @Status, TrustState = @Trust, RightsState = @Rights, RightsEvidence = @Evidence,
+                      Format = @Format, PollOverrideMinutes = @Poll, NextRunAt = @NextRunAt, UpdatedAt = @now, RowVersion = RowVersion + 1
+                    WHERE Id = @id
+                    """, new
+                {
+                    a.Name,
+                    Status = a.Status.ToString(),
+                    Trust = a.TrustState.ToString(),
+                    Rights = a.RightsState.ToString(),
+                    Evidence = a.RightsEvidence,
+                    Format = a.Format.ToString(),
+                    Poll = a.PollOverrideMinutes,
+                    NextRunAt = a.NextRunAt?.UtcDateTime,
+                    now = now.UtcDateTime,
+                    id,
+                }, tx, cancellationToken: ct));
+                return (b, a);
+            }, ct);
+        }
+        catch (AdminRejection r)
+        {
+            return r.ToResult<AdminSourceDto>();
+        }
+
+        if (AffectsPublication(before, after)) await catalog.MarkDirtyAsync(now, CancellationToken.None);
+        await audit.AuditAsync(actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(before), AdminSupport.AuditView(after), now);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!));
+    }
+
+    /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, or any rights change.</summary>
+    public static bool AffectsPublication(SourceRecord before, SourceRecord after) =>
+        PublicationPolicy.SourceIsPublishable(before.Status, before.TrustState, before.RightsState)
+        != PublicationPolicy.SourceIsPublishable(after.Status, after.TrustState, after.RightsState)
+        || (after.TrustState != before.TrustState && after.TrustState is TrustState.Quarantined or TrustState.Blocked)
+        || after.RightsState != before.RightsState;
+
+    public async Task<AdminResult<BulkResultDto>> BulkAsync(BulkSourceRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<BulkResultDto>.Invalid(reasonError);
+        var action = req.Action?.Trim().ToLowerInvariant();
+        if (action is null || !BulkActions.All.Contains(action))
+            return AdminResult<BulkResultDto>.Invalid($"action must be one of: {string.Join(", ", BulkActions.All)}.");
+        var ids = (req.Ids ?? []).Where(i => i > 0).Distinct().ToArray();
+        if (ids.Length == 0) return AdminResult<BulkResultDto>.Invalid("ids must contain at least one source id.");
+        if (ids.Length > AdminValidation.BulkMax) return AdminResult<BulkResultDto>.Invalid($"At most {AdminValidation.BulkMax} sources per bulk action.");
+
+        SourceStatus? target = action switch
+        {
+            BulkActions.Enable => SourceStatus.Active,
+            BulkActions.Disable => SourceStatus.Disabled,
+            BulkActions.Quarantine => SourceStatus.Quarantined,
+            BulkActions.Retire => SourceStatus.Retired,
+            _ => null,
+        };
+
+        bool Applies(SourceRecord s) => target is { } t
+            ? s.Status != t && SourceLifecycle.CanTransitionByAdmin(s.Status, t)
+            : SourceLifecycle.IsPolled(s.Status);
+
+        var now = clock.GetUtcNow();
+        if (req.Preview)
+        {
+            await using var c = await db.OpenAsync(ct);
+            var rows = await c.QueryAsync<SourceRepository.Row>(new CommandDefinition(
+                $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id IN @ids", new { ids }, cancellationToken: ct));
+            return AdminResult<BulkResultDto>.Ok(new BulkResultDto(rows.Select(r => r.ToRecord()).Count(Applies), false));
+        }
+
+        var affected = await db.InTransactionAsync(async (c, tx) =>
+        {
+            var rows = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition(
+                $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id IN @ids ORDER BY Id FOR UPDATE", new { ids }, tx, cancellationToken: ct)))
+                .Select(r => r.ToRecord()).Where(Applies).ToList();
+            if (target is { } t && rows.Count > 0)
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE Sources SET Status = @status,
+                      NextRunAt = CASE WHEN @activate THEN @now ELSE NextRunAt END,
+                      UpdatedAt = @now, RowVersion = RowVersion + 1
+                    WHERE Id IN @ids
+                    """, new { status = t.ToString(), activate = t == SourceStatus.Active, now = now.UtcDateTime, ids = rows.Select(r => r.Id).ToArray() }, tx,
+                    cancellationToken: ct));
+            return rows;
+        }, ct);
+
+        if (target is { } status)
+        {
+            if (affected.Any(s => AffectsPublication(s, s with { Status = status }))) await catalog.MarkDirtyAsync(now, CancellationToken.None);
+        }
+        else
+        {
+            foreach (var s in affected)
+                await jobs.EnqueueAsync(JobType.FetchSource, s.Id, FetchKey(s.Id), now, RefreshPriority, null, CancellationToken.None);
+        }
+
+        await audit.AuditAsync(actor, "source.bulk." + action, "Source", "bulk", req.Reason,
+            new { Sources = affected.Select(s => new { s.Id, Status = s.Status.ToString() }).ToList() },
+            new { Action = action, Status = target?.ToString(), Ids = affected.Select(s => s.Id).ToList() }, now);
+        return AdminResult<BulkResultDto>.Ok(new BulkResultDto(affected.Count, true));
+    }
+
+    /// <summary>Queues an immediate fetch. The job queue de-duplicates by key, so repeated clicks are harmless.</summary>
+    public async Task<AdminResult<QueuedView>> RefreshAsync(long id, string? reason, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
+        var s = await sources.GetAsync(id, ct);
+        if (s is null) return AdminResult<QueuedView>.NotFound($"Source {id} not found.");
+        if (!SourceLifecycle.IsPolled(s.Status))
+            return AdminResult<QueuedView>.Conflict($"Source {id} is {s.Status}; only approved, polled sources can be refreshed.");
+        var now = clock.GetUtcNow();
+        var created = await jobs.EnqueueAsync(JobType.FetchSource, id, FetchKey(id), now, RefreshPriority, null, CancellationToken.None);
+        await audit.AuditAsync(actor, "source.refresh", "Source", Id(id), reason!, null, new { Queued = FetchKey(id) }, now);
+        return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.FetchSource), id, created));
+    }
+
+    public async Task<AdminResult<IReadOnlyList<FetchSampleDto>>> HistoryAsync(long id, int? limit, CancellationToken ct)
+    {
+        var take = limit ?? 100;
+        if (take is < 1 or > 500) return AdminResult<IReadOnlyList<FetchSampleDto>>.Invalid("limit must be between 1 and 500.");
+        await using var c = await db.OpenAsync(ct);
+        if (await c.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT Id FROM Sources WHERE Id = @id", new { id }, cancellationToken: ct)) is null)
+            return AdminResult<IReadOnlyList<FetchSampleDto>>.NotFound($"Source {id} not found.");
+        var rows = await c.QueryAsync<(DateTime StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode, int? EntryCount)>(
+            new CommandDefinition("""
+                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount
+                FROM SourceFetchHistory WHERE SourceId = @id ORDER BY StartedAt DESC, Id DESC LIMIT @take
+                """, new { id, take }, cancellationToken: ct));
+        return AdminResult<IReadOnlyList<FetchSampleDto>>.Ok(rows
+            .Select(r => new FetchSampleDto(AdminSupport.Utc(r.StartedAt), r.DurationMs, r.HttpStatus, r.Result, r.Bytes, r.ErrorCode, r.EntryCount))
+            .ToList());
+    }
+
+    // ------------------------------------------------------------------ discovery candidates
+
+    private sealed class CandidateRow
+    {
+        public long Id { get; set; }
+        public string Url { get; set; } = "";
+        public string State { get; set; } = "";
+        public string? DiscoveredFrom { get; set; }
+        public long? DiscoveredFromSourceId { get; set; }
+        public string? SubmittedBy { get; set; }
+        public string? DetectedFormat { get; set; }
+        public string? DetectedName { get; set; }
+        public int? DetectedEntryCount { get; set; }
+        public string? Evidence { get; set; }
+        public string? ReviewNote { get; set; }
+        public long? ApprovedSourceId { get; set; }
+        public DateTime FirstSeenAt { get; set; }
+        public DateTime LastSeenAt { get; set; }
+
+        public CandidateDto ToDto() => new(Id, UrlCanonicalizer.Redact(Url), State,
+            DiscoveredFrom is null ? null : UrlCanonicalizer.Redact(DiscoveredFrom), SubmittedBy, DetectedFormat, DetectedName, DetectedEntryCount,
+            Evidence, ReviewNote, AdminSupport.Utc(FirstSeenAt), AdminSupport.Utc(LastSeenAt));
+    }
+
+    private const string CandidateColumns = """
+        Id, Url, State, DiscoveredFrom, DiscoveredFromSourceId, SubmittedBy, DetectedFormat, DetectedName, DetectedEntryCount, Evidence,
+        ReviewNote, ApprovedSourceId, FirstSeenAt, LastSeenAt
+        """;
+
+    /// <summary>States still waiting for a decision.</summary>
+    public static bool IsReviewable(CandidateState s) => s is CandidateState.Discovered or CandidateState.Validating or CandidateState.PendingReview;
+
+    public async Task<AdminResult<Page<CandidateDto>>> ListCandidatesAsync(string? state, string? cursor, int? limit, CancellationToken ct)
+    {
+        if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<CandidateDto>>.Invalid(pageError);
+        if (!AdminValidation.TryParseFilter<CandidateState>(state, out var st)) return AdminResult<Page<CandidateDto>>.Invalid("Unknown candidate state.");
+        await using var c = await db.OpenAsync(ct);
+        var rows = (await c.QueryAsync<CandidateRow>(new CommandDefinition($"""
+            SELECT {CandidateColumns} FROM DiscoveryCandidates
+            WHERE (@before IS NULL OR Id < @before) AND (@state IS NULL OR State = @state)
+            ORDER BY Id DESC LIMIT @take
+            """, new { before = page.BeforeId, state = st?.ToString(), take = page.Limit + 1 }, cancellationToken: ct))).ToList();
+        var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
+        return AdminResult<Page<CandidateDto>>.Ok(new Page<CandidateDto>(items.Select(r => r.ToDto()).ToList(), next,
+            await AdminSupport.CatalogRevisionAsync(c, ct)));
+    }
+
+    /// <summary>Approval creates the source as Active with the stated rights and queues its first fetch (spec §5).</summary>
+    public async Task<AdminResult<AdminSourceDto>> ApproveCandidateAsync(long id, ApproveCandidateRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
+        if (!AdminValidation.TryParseName<RightsState>(req.Rights, out var rights))
+            return AdminResult<AdminSourceDto>.Invalid("rights is required: Unknown, Permitted, Restricted or Revoked.");
+        if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
+        var trust = TrustState.Unreviewed;
+        if (!string.IsNullOrWhiteSpace(req.Trust) && !AdminValidation.TryParseName(req.Trust, out trust))
+            return AdminResult<AdminSourceDto>.Invalid("Unknown trust state.");
+        if (trust is TrustState.Quarantined or TrustState.Blocked)
+            return AdminResult<AdminSourceDto>.Invalid("A quarantined or blocked source cannot be approved; reject the candidate instead.");
+        if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
+
+        var now = clock.GetUtcNow();
+        long sourceId;
+        CandidateRow candidate;
+        try
+        {
+            (sourceId, candidate) = await db.InTransactionAsync(async (c, tx) =>
+            {
+                var cand = await c.QuerySingleOrDefaultAsync<CandidateRow>(new CommandDefinition(
+                    $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
+                    ?? throw AdminRejection.NotFound($"Candidate {id} not found.");
+                if (!IsReviewable(EnumText.Parse<CandidateState>(cand.State)))
+                    throw AdminRejection.Conflict($"Candidate {id} is {cand.State}; only a candidate awaiting review can be approved.");
+                if (!UrlCanonicalizer.TryCanonicalize(cand.Url, out var canonical, fetcher.Value.AllowHttp))
+                    throw AdminRejection.Conflict("The candidate URL is not an acceptable source URL.");
+                var hash = UrlCanonicalizer.Hash(canonical);
+                var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
+                    SELECT Id FROM Sources WHERE UrlHash = @hash
+                    UNION ALL SELECT SourceId FROM SourceAliases WHERE UrlHash = @hash
+                    LIMIT 1
+                    """, new { hash }, tx, cancellationToken: ct));
+                if (existing is not null) throw AdminRejection.Conflict($"This URL is already registered as source {existing}.");
+
+                var name = req.Name?.Trim() is { Length: > 0 } n ? n
+                    : cand.DetectedName?.Trim() is { Length: > 0 } d ? (d.Length > AdminValidation.NameMax ? d[..AdminValidation.NameMax] : d)
+                    : new Uri(canonical).Host;
+                var format = AdminValidation.TryParseName<SourceFormat>(cand.DetectedFormat, out var f) ? f : SourceFormat.Unknown;
+                var newId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                    INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, RightsEvidence, ParentSourceId,
+                      DiscoveredFrom, ActivityTier, NextRunAt, CreatedAt, UpdatedAt)
+                    VALUES (@name, @canonical, @hash, @format, 'Active', @trust, @rights, @evidence,
+                      (SELECT p.Id FROM Sources p WHERE p.Id = @parent), @from, 'Normal', @now, @now, @now);
+                    SELECT LAST_INSERT_ID();
+                    """, new
+                {
+                    name,
+                    canonical,
+                    hash,
+                    format = format.ToString(),
+                    trust = trust.ToString(),
+                    rights = rights.ToString(),
+                    evidence = req.RightsEvidence?.Trim() is { Length: > 0 } e ? e : null,
+                    parent = cand.DiscoveredFromSourceId,
+                    from = cand.DiscoveredFrom,
+                    now = now.UtcDateTime,
+                }, tx, cancellationToken: ct));
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE DiscoveryCandidates SET State = 'Approved', ApprovedSourceId = @newId, ReviewedBy = @by, ReviewedAt = @now, ReviewNote = @note
+                    WHERE Id = @id
+                    """, new { newId, by = actor.UserId, now = now.UtcDateTime, note = Cap(req.Reason.Trim(), 2000), id }, tx, cancellationToken: ct));
+                return (newId, cand);
+            }, ct);
+        }
+        catch (AdminRejection r)
+        {
+            return r.ToResult<AdminSourceDto>();
+        }
+        catch (MySqlException ex) when (AdminSupport.IsDuplicateKey(ex))
+        {
+            return AdminResult<AdminSourceDto>.Conflict("This URL is already registered.");
+        }
+
+        await jobs.EnqueueAsync(JobType.FetchSource, sourceId, FetchKey(sourceId), now, RefreshPriority, null, CancellationToken.None);
+        var created = (await sources.GetAsync(sourceId, CancellationToken.None))!;
+        await audit.AuditAsync(actor, "candidate.approve", "DiscoveryCandidate", Id(id), req.Reason, new { candidate.State, Url = UrlCanonicalizer.Redact(candidate.Url) },
+            new { State = nameof(CandidateState.Approved), SourceId = sourceId, Source = AdminSupport.AuditView(created) }, now);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created));
+    }
+
+    public async Task<AdminResult<CandidateDto>> RejectCandidateAsync(long id, RejectCandidateRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<CandidateDto>.Invalid(reasonError);
+        var now = clock.GetUtcNow();
+        CandidateRow before;
+        try
+        {
+            before = await db.InTransactionAsync(async (c, tx) =>
+            {
+                var cand = await c.QuerySingleOrDefaultAsync<CandidateRow>(new CommandDefinition(
+                    $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
+                    ?? throw AdminRejection.NotFound($"Candidate {id} not found.");
+                if (!IsReviewable(EnumText.Parse<CandidateState>(cand.State)))
+                    throw AdminRejection.Conflict($"Candidate {id} is {cand.State}; only a candidate awaiting review can be rejected.");
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE DiscoveryCandidates SET State = 'Rejected', ReviewedBy = @by, ReviewedAt = @now, ReviewNote = @note WHERE Id = @id
+                    """, new { by = actor.UserId, now = now.UtcDateTime, note = Cap(req.Reason.Trim(), 2000), id }, tx, cancellationToken: ct));
+                return cand;
+            }, ct);
+        }
+        catch (AdminRejection r)
+        {
+            return r.ToResult<CandidateDto>();
+        }
+
+        await audit.AuditAsync(actor, "candidate.reject", "DiscoveryCandidate", Id(id), req.Reason, new { before.State },
+            new { State = nameof(CandidateState.Rejected) }, now);
+        await using var conn = await db.OpenAsync(CancellationToken.None);
+        var after = await conn.QuerySingleAsync<CandidateRow>(new CommandDefinition(
+            $"SELECT {CandidateColumns} FROM DiscoveryCandidates WHERE Id = @id", new { id }, cancellationToken: CancellationToken.None));
+        return AdminResult<CandidateDto>.Ok(after.ToDto());
+    }
+
+    private static string Id(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Cap(string s, int max) => s.Length <= max ? s : s[..max];
+}

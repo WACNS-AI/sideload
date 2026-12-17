@@ -1,0 +1,19 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace IPAHub.Infrastructure.Admin;
+
+public static class AdminServiceCollectionExtensions
+{
+    /// <summary>Admin use cases (Dapper over MySQL). Scoped because rollback uses the scoped publication service.</summary>
+    public static IServiceCollection AddAdminInfrastructure(this IServiceCollection services)
+    {
+        services.AddOptions<SystemMetricsOptions>();
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<SystemMetrics>();
+        services.TryAddScoped<AdminSourceService>();
+        services.TryAddScoped<AdminCatalogService>();
+        services.TryAddScoped<AdminOperationsService>();
+        return services;
+    }
+}
