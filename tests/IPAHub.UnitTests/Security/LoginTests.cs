@@ -483,6 +483,8 @@ public sealed class LoginServiceTests
         public Task SetPendingTotpAsync(long id, string protectedSecret, CancellationToken ct) => throw new NotSupportedException();
         public Task EnableTotpAsync(long id, string protectedSecret, long usedStep, string newSecurityStamp, CancellationToken ct) => throw new NotSupportedException();
         public Task DisableTotpAsync(long id, string newSecurityStamp, CancellationToken ct) => throw new NotSupportedException();
+        public Task<bool> RotateSecurityStampAsync(long id, string expectedStamp, string newSecurityStamp, CancellationToken ct) =>
+            throw new NotSupportedException();
 
         public Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct) =>
             throw new NotSupportedException();

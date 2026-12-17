@@ -39,6 +39,8 @@ public static class SecurityPrincipals
         return new ClaimsPrincipal(new ClaimsIdentity(claims, SecuritySchemes.Cookie, ClaimTypes.Name, ClaimTypes.Role));
     }
 
+    /// <summary>An API key principal: its scopes as "scope" claims and no role claims (keys are authorized by scope only,
+    /// see <see cref="ApiKeyScopes.Grants"/>).</summary>
     public static ClaimsPrincipal ForApiKey(ApiKeyRecord key)
     {
         var claims = new List<Claim>
@@ -47,7 +49,6 @@ public static class SecurityPrincipals
             new(SecurityClaims.ApiKeyId, key.Id.ToString(CultureInfo.InvariantCulture)),
         };
         claims.AddRange(key.Scopes.Select(s => new Claim(SecurityClaims.Scope, s)));
-        claims.AddRange(ApiKeyScopes.RolesFor(key.Scopes).Select(r => new Claim(ClaimTypes.Role, r.ToString())));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, SecuritySchemes.ApiKey, ClaimTypes.Name, ClaimTypes.Role));
     }
 
@@ -63,6 +64,13 @@ public static class SecurityPrincipals
 
     public static IReadOnlyList<string> Roles(ClaimsPrincipal principal) =>
         principal.FindAll(ClaimTypes.Role).Select(c => c.Value).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>The "scope" claims of an API key principal, in <see cref="ApiKeyScopes.All"/> order; empty for users.</summary>
+    public static IReadOnlyList<string> Scopes(ClaimsPrincipal principal)
+    {
+        var held = principal.FindAll(SecurityClaims.Scope).Select(c => c.Value).ToHashSet(StringComparer.Ordinal);
+        return ApiKeyScopes.All.Where(held.Contains).ToList();
+    }
 
     public static IReadOnlyList<string> RoleNames(IEnumerable<Role> roles) => roles.Select(r => r.ToString()).ToList();
 }

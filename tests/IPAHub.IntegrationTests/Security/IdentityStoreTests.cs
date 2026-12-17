@@ -31,6 +31,42 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
     }
 
     [MySqlFact]
+    public async Task Security_stamp_rotation_is_compare_and_swap()
+    {
+        var store = new UserStore(db.Db);
+        var id = (await store.CreateAsync("store-stamp-cas", "hash", [Role.Operator], Now, default))!.Value;
+        var stamp = (await store.FindByIdAsync(id, default))!.SecurityStamp;
+
+        // A stale stamp (an already-ended session signing out) must not end sessions issued after it.
+        Assert.False(await store.RotateSecurityStampAsync(id, "stale-stamp", UserStore.NewSecurityStamp(), default));
+        Assert.Equal(stamp, (await store.FindByIdAsync(id, default))!.SecurityStamp);
+
+        var next = UserStore.NewSecurityStamp();
+        Assert.True(await store.RotateSecurityStampAsync(id, stamp, next, default));
+        Assert.Equal(next, (await store.FindByIdAsync(id, default))!.SecurityStamp);
+        Assert.False(await store.RotateSecurityStampAsync(id, stamp, UserStore.NewSecurityStamp(), default));
+        Assert.False(await store.RotateSecurityStampAsync(999_999_999, next, UserStore.NewSecurityStamp(), default));
+    }
+
+    [MySqlFact]
+    public async Task Disabling_totp_clears_every_mfa_column_and_rotates_the_stamp()
+    {
+        var store = new UserStore(db.Db);
+        var id = (await store.CreateAsync("store-mfa-reset", "hash", [Role.Operator], Now, default))!.Value;
+        var before = (await store.FindByIdAsync(id, default))!;
+        await store.EnableTotpAsync(id, "protected-secret", 42, UserStore.NewSecurityStamp(), default);
+        await store.SetPendingTotpAsync(id, "protected-pending", default);
+
+        await store.DisableTotpAsync(id, UserStore.NewSecurityStamp(), default);
+        var after = (await store.FindByIdAsync(id, default))!;
+        Assert.False(after.MfaEnabled);
+        Assert.Null(after.TotpSecret);
+        Assert.Null(after.TotpPendingSecret);
+        Assert.Null(after.TotpLastStep);
+        Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+    }
+
+    [MySqlFact]
     public async Task Failures_are_counted_per_network_and_account_and_success_clears_only_its_network()
     {
         var store = new UserStore(db.Db);
@@ -179,7 +215,7 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Equal(["quota.high", "admin.read"], match.Key.Scopes);
         Assert.True(match.Key.IsActiveAt(Now));
         Assert.False(match.Key.IsActiveAt(Now.AddDays(31)));
-        Assert.False(match.OwnerDisabled);
+        Assert.False(match.CreatorDisabledOrDemoted);
 
         await store.TouchAsync(id, Now, TimeSpan.FromMinutes(5), default);
         await store.TouchAsync(id, Now.AddMinutes(1), TimeSpan.FromMinutes(5), default);
@@ -202,17 +238,17 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         var store = new ApiKeyStore(db.Db);
         var k = ApiKeyFormat.Generate();
         await store.CreateAsync("owned", k.Prefix, k.Hash, ["admin.operate"], uid, null, Now, default);
-        Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        Assert.False((await store.FindByHashAsync(k.Hash, default))!.CreatorDisabledOrDemoted);
 
         // Demoted (but still enabled): the key stops working.
         await users.UpdateAsync(uid, new UserChange([Role.Auditor], null, null), other, Now, default);
-        Assert.True((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        Assert.True((await store.FindByHashAsync(k.Hash, default))!.CreatorDisabledOrDemoted);
         // Promoted again: the key works again.
         await users.UpdateAsync(uid, new UserChange([Role.Owner], null, null), other, Now, default);
-        Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        Assert.False((await store.FindByHashAsync(k.Hash, default))!.CreatorDisabledOrDemoted);
 
         await users.UpdateAsync(uid, new UserChange(null, true, null), other, Now, default);
-        Assert.True((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        Assert.True((await store.FindByHashAsync(k.Hash, default))!.CreatorDisabledOrDemoted);
     }
 
     [MySqlFact]
@@ -221,7 +257,7 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         var store = new ApiKeyStore(db.Db);
         var k = ApiKeyFormat.Generate();
         await store.CreateAsync("system", k.Prefix, k.Hash, ["admin.read"], null, null, Now, default);
-        Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        Assert.False((await store.FindByHashAsync(k.Hash, default))!.CreatorDisabledOrDemoted);
     }
 }
 
@@ -267,5 +303,34 @@ public sealed class OwnerBootstrapTests(MySqlFixture db) : IClassFixture<MySqlFi
         // An Owner still exists, so bootstrap leaves the demoted "owner" account alone.
         await Bootstrap("Production", "a-strong-initial-pass").RunAsync(default);
         Assert.Equal([Role.Operator], (await store.FindByIdAsync(owner.Id, default))!.Roles);
+    }
+}
+
+/// <summary>The bootstrap re-arm of an existing "owner" account (no Owner left) also turns its MFA off, so a lost
+/// authenticator or Data Protection key ring cannot keep the recovered account locked. Own database: needs no Owner.</summary>
+public sealed class OwnerBootstrapMfaTests(MySqlFixture db) : IClassFixture<MySqlFixture>
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
+    [MySqlFact]
+    public async Task Re_arming_the_owner_account_turns_its_mfa_off()
+    {
+        var store = new UserStore(db.Db);
+        Assert.False(await store.AnyOwnerAsync(default));
+        var id = (await store.CreateAsync("owner", "old-hash", [Role.Operator], Now, default))!.Value;
+        await store.EnableTotpAsync(id, "undecryptable-secret", 7, UserStore.NewSecurityStamp(), default);
+        await store.SetPendingTotpAsync(id, "undecryptable-pending", default);
+        var before = (await store.FindByIdAsync(id, default))!;
+        Assert.True(before.MfaEnabled);
+
+        Assert.True(await store.BootstrapOwnerAsync("owner", "new-hash", Now, default));
+        var after = (await store.FindByIdAsync(id, default))!;
+        Assert.Equal([Role.Owner, Role.Operator], after.Roles);
+        Assert.Equal("new-hash", after.PasswordHash);
+        Assert.False(after.MfaEnabled);
+        Assert.Null(after.TotpSecret);
+        Assert.Null(after.TotpPendingSecret);
+        Assert.Null(after.TotpLastStep);
+        Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
     }
 }

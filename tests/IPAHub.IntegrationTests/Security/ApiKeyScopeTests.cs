@@ -60,6 +60,17 @@ public sealed class ApiKeyScopePolicyTests
     }
 
     [Fact]
+    public void Api_key_principals_carry_scopes_and_no_role_claims()
+    {
+        // Roles overlap (Operator also moderates and publishes), so a narrow key must not be widened through a role.
+        var key = Key("admin.publish", "quota.high", "admin.read");
+        Assert.Empty(key.FindAll(ClaimTypes.Role));
+        Assert.Empty(SecurityPrincipals.Roles(key));
+        Assert.Equal(["quota.high", "admin.read", "admin.publish"], SecurityPrincipals.Scopes(key));
+        Assert.Empty(SecurityPrincipals.Scopes(User(Role.Owner)));
+    }
+
+    [Fact]
     public async Task Role_claims_on_an_api_key_identity_are_ignored()
     {
         var identity = new ClaimsIdentity(

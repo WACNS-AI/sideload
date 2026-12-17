@@ -120,6 +120,14 @@ public sealed class TotpTests
     }
 
     [Fact]
+    public void OtpAuth_uri_escapes_an_issuer_with_spaces()
+    {
+        // The product issuer ("Sideload by WACNS") must reach authenticator apps intact in both the label and the parameter.
+        var uri = Totp.OtpAuthUri("Sideload by WACNS", "op", "JBSWY3DPEHPK3PXP");
+        Assert.Equal("otpauth://totp/Sideload%20by%20WACNS:op?secret=JBSWY3DPEHPK3PXP&issuer=Sideload%20by%20WACNS&algorithm=SHA1&digits=6&period=30", uri);
+    }
+
+    [Fact]
     public void Secret_protector_round_trips_and_rejects_tampering()
     {
         var protector = new TotpSecretProtector(new EphemeralDataProtectionProvider());

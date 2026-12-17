@@ -27,6 +27,7 @@ public static partial class IdentityAdminEndpoints
             await users.FindByIdAsync(id, ct) is { } u ? Results.Ok(ToDto(u)) : NotFound("User"));
         g.MapPost("/users", CreateUserAsync);
         g.MapPatch("/users/{id:long}", UpdateUserAsync);
+        g.MapPost("/users/{id:long}/mfa/reset", ResetUserMfaAsync);
 
         g.MapGet("/apikeys", async (IApiKeyStore keys, CancellationToken ct) => Results.Ok((await keys.ListAsync(ct)).Select(ToDto).ToList()));
         g.MapPost("/apikeys", CreateApiKeyAsync);
@@ -100,6 +101,32 @@ public static partial class IdentityAdminEndpoints
         return Results.Ok(ToDto(after));
     }
 
+    /// <summary>
+    /// Recovery for a user who lost their authenticator, or whose TOTP secret can no longer be decrypted (Data Protection
+    /// key ring lost): turns MFA off, clears the active and pending secrets and rotates the security stamp, ending every
+    /// session of that user. They sign in with their password and set MFA up again. Owners cannot reset their own MFA
+    /// here (that would skip the password and code that /auth/mfa/disable asks for).
+    /// </summary>
+    private static async Task<IResult> ResetUserMfaAsync(long id, ReasonRequest? req, HttpContext ctx, IUserStore users, IAuditLog audit,
+        TimeProvider clock, ILogger<MfaResetLog> log, CancellationToken ct)
+    {
+        if (ReasonProblem(req?.Reason) is { } bad) return bad;
+        var user = await users.FindByIdAsync(id, ct);
+        if (user is null) return NotFound("User");
+        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
+        if (actorId == id)
+            return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "You cannot reset your own MFA here",
+                detail: "Use POST /api/v1/auth/mfa/disable with your password and a current code.");
+
+        var now = clock.GetUtcNow();
+        await users.DisableTotpAsync(id, UserStore.NewSecurityStamp(), ct);
+        await audit.WriteAsync(new AuditEntry(actor, actorId, "user.mfa.reset", "User", Id(id), req!.Reason.Trim(),
+            new { user.UserName, MfaEnabled = user.MfaEnabled, SetupPending = user.TotpPendingSecret is not null },
+            new { user.UserName, MfaEnabled = false, SetupPending = false }, ctx.TraceIdentifier), now, ct);
+        log.LogInformation("MFA of user {UserId} was reset by user {ActorId}; their sessions were ended", id, actorId);
+        return Results.NoContent();
+    }
+
     private static async Task<IResult> CreateApiKeyAsync(CreateApiKeyRequest? req, HttpContext ctx, IApiKeyStore keys, IAuditLog audit,
         TimeProvider clock, CancellationToken ct)
     {
@@ -158,4 +185,7 @@ public static partial class IdentityAdminEndpoints
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid request", detail: detail);
 
     private static IResult NotFound(string what) => Results.Problem(statusCode: StatusCodes.Status404NotFound, title: what + " not found");
+
+    /// <summary>Logger category for owner-initiated MFA resets.</summary>
+    internal sealed class MfaResetLog;
 }

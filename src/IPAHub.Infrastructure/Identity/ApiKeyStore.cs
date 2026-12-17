@@ -56,11 +56,11 @@ public sealed class ApiKeyStore(Db db) : IApiKeyStore
                        WHEN k.OwnerUserId IS NULL THEN 0
                        WHEN u.Id IS NULL OR u.IsDisabled = 1 THEN 1
                        WHEN NOT EXISTS (SELECT 1 FROM UserRoles r WHERE r.UserId = k.OwnerUserId AND r.Role = @ownerRole) THEN 1
-                       ELSE 0 END AS SIGNED) AS OwnerDisabled
+                       ELSE 0 END AS SIGNED) AS CreatorDisabledOrDemoted
             FROM ApiKeys k LEFT JOIN Users u ON u.Id = k.OwnerUserId
             WHERE k.KeyHash = @keyHash
             """, new { keyHash, ownerRole = EnumText.Of(Role.Owner) }, cancellationToken: ct));
-        return row is null ? null : new ApiKeyMatch(row.ToRecord(), row.OwnerDisabled != 0);
+        return row is null ? null : new ApiKeyMatch(row.ToRecord(), row.CreatorDisabledOrDemoted != 0);
     }
 
     public async Task<bool> RevokeAsync(long id, DateTimeOffset now, CancellationToken ct)
@@ -89,7 +89,7 @@ public sealed class ApiKeyStore(Db db) : IApiKeyStore
         public DateTimeOffset? RevokedAt { get; set; }
         public DateTimeOffset? LastUsedAt { get; set; }
         public DateTimeOffset CreatedAt { get; set; }
-        public long OwnerDisabled { get; set; }
+        public long CreatorDisabledOrDemoted { get; set; }
 
         public ApiKeyRecord ToRecord() =>
             new(Id, Name, Prefix, ApiKeyScopes.Split(Scopes), OwnerUserId, ExpiresAt, RevokedAt, LastUsedAt, CreatedAt);
