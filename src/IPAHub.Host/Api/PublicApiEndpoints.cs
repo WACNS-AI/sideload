@@ -1,4 +1,5 @@
 using IPAHub.Contracts;
+using IPAHub.Host.Health;
 using IPAHub.Host.Shared;
 using IPAHub.Infrastructure.ReadModels;
 
@@ -163,12 +164,23 @@ public static class PublicApiEndpoints
         return app;
     }
 
-    private static async Task<IResult> Status(StatusQueries q, TimeProvider clock, CancellationToken ct) =>
-        await q.StatusAsync(ct) is { } s
-            ? Results.Ok(s)
-            : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Status unavailable",
+    /// <summary><see cref="StatusDto"/> plus <c>commit</c>: the running build's commit from APP_COMMIT (null when unset).</summary>
+    private static async Task<IResult> Status(StatusQueries q, TimeProvider clock, IConfiguration config,
+        Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, CancellationToken ct)
+    {
+        var commit = HealthEndpoints.RunningCommit(config);
+        if (await q.StatusAsync(ct) is not { } s)
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Status unavailable",
                 detail: "The database cannot be reached; no figures are reported rather than stale or invented ones.",
-                extensions: new Dictionary<string, object?> { ["status"] = "down", ["database"] = "down", ["generatedAt"] = clock.GetUtcNow() });
+                extensions: new Dictionary<string, object?>
+                {
+                    ["status"] = "down", ["database"] = "down", ["generatedAt"] = clock.GetUtcNow(), ["commit"] = commit,
+                });
+
+        var body = System.Text.Json.JsonSerializer.SerializeToNode(s, json.Value.SerializerOptions)!.AsObject();
+        body["commit"] = commit;
+        return Results.Json(body, json.Value.SerializerOptions);
+    }
 
     private static async Task<IResult> Ok<T>(Task<T> work) => Results.Ok(await work);
 

@@ -10,14 +10,18 @@ using Serilog.Formatting.Compact;
 //   --migrate       apply database migrations and exit
 if (args.Contains("--healthcheck")) return await HealthProbe.RunAsync();
 
-Log.Logger = new LoggerConfiguration().WriteTo.Console(new CompactJsonFormatter()).CreateBootstrapLogger();
+// Logging never touches the process-wide Serilog Log.Logger: each host owns its logger (AddSerilog with
+// preserveStaticLogger), and start-up failures go to a local console logger. Several hosts can therefore run in one
+// process (WebApplicationFactory in the integration tests) without freezing or closing each other's logger.
+await using var startupLog = new LoggerConfiguration().WriteTo.Console(new CompactJsonFormatter()).CreateLogger();
 try
 {
     var builder = WebApplication.CreateBuilder(args.Where(a => a != "--migrate").ToArray());
-    builder.Host.UseSerilog((ctx, services, cfg) => cfg
-        .ReadFrom.Configuration(ctx.Configuration)
-        .Enrich.FromLogContext()
-        .WriteTo.Console(new CompactJsonFormatter()));
+    builder.Services.AddSerilog((services, cfg) => cfg
+            .ReadFrom.Configuration(services.GetRequiredService<IConfiguration>())
+            .Enrich.FromLogContext()
+            .WriteTo.Console(new CompactJsonFormatter()),
+        preserveStaticLogger: true);
 
     builder.Services.AddIpaHubApplication(builder.Configuration);
     builder.Services.AddIpaHubInfrastructure(builder.Configuration);
@@ -28,7 +32,7 @@ try
     if (args.Contains("--migrate"))
     {
         var applied = await app.Services.GetRequiredService<MigrationRunner>().MigrateAsync(CancellationToken.None);
-        Log.Information("Applied {Count} migrations", applied);
+        app.Logger.LogInformation("Applied {Count} migrations", applied);
         return 0;
     }
 
@@ -43,12 +47,8 @@ try
 }
 catch (Exception ex) when (ex is not HostAbortedException)
 {
-    Log.Fatal(ex, "IPAHub stopped unexpectedly");
+    startupLog.Fatal(ex, "IPAHub stopped unexpectedly");
     return 1;
-}
-finally
-{
-    await Log.CloseAndFlushAsync();
 }
 
 public partial class Program;

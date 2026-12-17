@@ -44,7 +44,9 @@ each app, and `date`, `downloadURL` and `size` on each version. A missing requir
 - A version with no known release date is left out of this file. A listing with no dated version is left out
   entirely. Dates are never invented.
 - An app with no icon gets the repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
-  configured, the app is left out of this file.
+  configured, it gets `{Publication:BaseUrl}/img/app-placeholder.png` instead, so the listing is not dropped. That file
+  is a **placeholder**: a plain indigo rounded square with no text (`src/IPAHub.Host/wwwroot/img/app-placeholder.png`,
+  128x128 PNG). It stands for "icon unknown" and is not the app's icon.
 - `developerName` falls back to `Unknown` and `localizedDescription` to the app name, as in the AltStore file.
 - `tintColor` is accepted without `#` (the decoder strips non-alphanumerics). `appPermissions: {}` decodes to no
   permissions: both the entitlement and privacy parsers return an empty list when their key is absent
@@ -58,8 +60,9 @@ in ISO 8601, date-only and several other formats. A source with an empty `apps` 
 does not contain any apps"). That can only happen when an edition or a custom filter matches nothing. An app with a
 non-empty `marketplaceID` (AltStore PAL) is rejected. We never write that field.
 
-- Feather decodes the app's `iconURL` as required. Apps without an icon get the repository icon, or are left out
-  when none is configured (same rule as SideStore).
+- Feather decodes the app's `iconURL` as required. Apps without an icon get the repository icon, or the placeholder
+  icon `{Publication:BaseUrl}/img/app-placeholder.png` when none is configured (same rule as SideStore). The
+  placeholder is not the app's icon.
 - KSign decodes `iconURL` optionally (`try?`), so the field is simply omitted when unknown.
 - Duplicate bundle IDs are not rejected while decoding. The decoded `App` is `Identifiable` with its id taken from
   `bundleIdentifier`, though, so whether both variants show up correctly in the app's lists is unverified until

@@ -57,7 +57,7 @@ public sealed class HostFactory(MySqlFixture db) : WebApplicationFactory<Program
 public sealed class TestAuthHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, Microsoft.Extensions.Logging.ILoggerFactory logger,
     UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
-    public const string Scheme = "Test";
+    public new const string Scheme = "Test";
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
