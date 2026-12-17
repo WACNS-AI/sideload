@@ -1,4 +1,4 @@
-/* Admin incidents: list with a state filter (client side; the endpoint returns an array) and resolve with a reason. */
+/* Admin incidents: list filtered on the server (GET /admin/incidents?state=) and resolve with a reason. */
 (function (IH, $, window) {
   'use strict';
   var h = IH.h;
@@ -11,13 +11,12 @@
       var canOperate = IH.can('operate');
       var form = IH.byId('inc-filters');
       var stateSel = IH.byId('f-state');
-      IH.fillSelect(stateSel, [C.incidentOpenState, 'Resolved'], { anyLabel: 'Any state', selected: C.incidentOpenState });
+      IH.fillSelect(stateSel, C.incidentStates, { anyLabel: 'Any state', selected: C.incidentOpenState });
 
       var list = IH.listView({
         container: IH.byId('inc-list'),
-        emptyText: 'No incidents.',
-        filter: function (i) { return !stateSel.value || i.state === stateSel.value; },
-        fetch: function () { return IH.api('GET', '/admin/incidents'); },
+        emptyText: 'No incidents match this filter.',
+        fetch: function () { return IH.api('GET', '/admin/incidents', { query: { state: stateSel.value } }); },
         render: function (items) {
           return IH.dataTable({
             caption: 'Incidents',
@@ -49,9 +48,9 @@
         }).then(function (r) { if (r) { IH.flash('Incident #' + i.id + ' resolved.'); list.reload(); } });
       }
 
-      $(form).on('submit', function (ev) { ev.preventDefault(); list.redraw(); });
-      $(form).on('reset', function () { window.setTimeout(function () { stateSel.value = ''; list.redraw(); }, 0); });
-      $(stateSel).on('change', function () { list.redraw(); });
+      $(form).on('submit', function (ev) { ev.preventDefault(); list.reload(); });
+      $(form).on('reset', function () { window.setTimeout(function () { stateSel.value = ''; list.reload(); }, 0); });
+      $(stateSel).on('change', function () { list.reload(); });
       $('#btn-refresh').on('click', function () { list.reload(); });
       list.reload();
     }

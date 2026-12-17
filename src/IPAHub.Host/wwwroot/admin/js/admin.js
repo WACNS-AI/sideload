@@ -143,10 +143,10 @@
   }
 
   var badgeKinds = {
-    success: ['Active', 'Permitted', 'PublisherVerified', 'Succeeded', 'Available', 'Current', 'Approved', 'Resolved', 'Enabled', 'Verified', 'Eligible', 'Original'],
-    info: ['PendingApproval', 'Discovered', 'Validating', 'PendingReview', 'Pending', 'Building', 'Validated', 'CommunityReviewed', 'Running', 'Info', 'info', 'OpenSource', 'PublisherClaimed'],
-    warning: ['Degraded', 'Unknown', 'Restricted', 'Failed', 'Expired', 'RolledBack', 'Open', 'Warning', 'warning', 'Unreviewed', 'Modified', 'Unverified', 'Leased'],
-    danger: ['Offline', 'Quarantined', 'Blocked', 'Revoked', 'Dead', 'Unavailable', 'Rejected', 'Critical', 'critical', 'Error', 'error', 'High', 'high', 'Conflicting', 'TakenDown', 'Excluded'],
+    success: ['Active', 'Permitted', 'PublisherVerified', 'Succeeded', 'Passed', 'Available', 'Current', 'Approved', 'Resolved', 'Enabled', 'Verified', 'Eligible', 'Original', 'Publishable', 'Changed'],
+    info: ['PendingApproval', 'Discovered', 'Validating', 'PendingReview', 'Pending', 'Building', 'Validated', 'CommunityReviewed', 'OpenSource', 'PublisherClaimed', 'NotModified', 'Unchanged'],
+    warning: ['Degraded', 'Unknown', 'Restricted', 'Failed', 'Expired', 'RolledBack', 'Open', 'Warning', 'Major', 'Unreviewed', 'Modified', 'Unverified', 'Leased', 'Merged', 'NotPublishable', 'TransientFailure'],
+    danger: ['Offline', 'Quarantined', 'Blocked', 'Revoked', 'Dead', 'Unavailable', 'Rejected', 'Critical', 'Conflicting', 'TakenDown', 'Excluded', 'PermanentFailure'],
     secondary: ['Disabled', 'Retired', 'Cancelled', 'Superseded', 'Duplicate', 'Dismissed', 'Absent']
   };
 
@@ -820,7 +820,7 @@
   }
 
   function logout() {
-    api('POST', '/auth/logout', { body: {} }).then(null, function () { return null; }).then(function () {
+    api('POST', C.auth.logout, { body: {} }).then(null, function () { return null; }).then(function () {
       state.me = null;
       state.csrf = null;
       renderNav(null);
@@ -873,39 +873,43 @@
       }
       submit.disabled = true;
       clear(problem);
-      api('GET', '/auth/csrf', { allow401: true }).then(function (r) {
+      api('GET', C.auth.csrf, { allow401: true }).then(function (r) {
         state.csrf = r && r.token ? r.token : null;
-        return api('POST', '/auth/login', { body: { userName: userName, password: password, totpCode: code }, allow401: true }).then(null, function (err) {
-          // The contract does not fix the status code of a refused sign-in: accept a LoginResponse body on 4xx too.
-          var b = err.body;
-          if (b && typeof b === 'object' && (typeof b.mfaRequired === 'boolean' || typeof b.success === 'boolean')) return b;
+        return api('POST', C.auth.login, { body: { userName: userName, password: password, totpCode: code }, allow401: true }).then(null, function (err) {
+          // A refused sign-in is 401 with a LoginResponse body; anything else (400, 429, 5xx) is problem details.
+          if (err.status === 401 && err.body && typeof err.body === 'object' && err.body.success === false) return err.body;
           throw err;
         });
       }).then(function (res) {
-        if (res && res.success) {
+        if (res.success) {
           pass.value = '';
           totp.value = '';
-          return api('GET', '/auth/me', { allow401: true }).then(function (me) {
+          return api('GET', C.auth.me, { allow401: true }).then(function (me) {
             if (state.initialized) { window.location.reload(); return; }
             start(me);
           });
         }
-        if (res && res.mfaRequired) {
+        if (res.mfaRequired) {
           totpWrap.hidden = false;
-          if (code) fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: res.error || 'That code was not accepted. Try the current code.' }));
-          else fail(h('div', { 'class': 'alert alert-info', role: 'status', text: 'Two-factor sign-in is on for this account. Enter the code from your authenticator app.' }));
+          if (code) fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: loginMessage(res.error) }));
+          else fail(h('div', { 'class': 'alert alert-info', role: 'status', text: loginMessage('mfa_required') }));
           totp.value = '';
           totp.focus();
           return;
         }
         pass.value = '';
-        fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: (res && res.error) || 'Sign-in failed. Check your user name and password.' }));
+        fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: loginMessage(res.error) }));
         pass.focus();
       }).then(null, function (err) {
         pass.value = '';
         fail(problemNode(err));
       }).then(function () { submit.disabled = false; });
     });
+  }
+
+  /** Text for a LoginResponse.Error code (C.loginErrors). */
+  function loginMessage(code) {
+    return C.loginErrorMessages[code] || C.loginErrorMessages.invalid_credentials;
   }
 
   function start(me) {
@@ -934,7 +938,7 @@
   function boot() {
     var gate = showGate();
     replace(gate, loadingNode('Checking your session…'));
-    api('GET', '/auth/me', { allow401: true }).then(start, function (err) {
+    api('GET', C.auth.me, { allow401: true }).then(start, function (err) {
       if (err.status === 401) { showLogin(); return; }
       replace(gate, errorNode(err, boot));
     });
@@ -948,7 +952,7 @@
   }
 
   function refreshMe() {
-    return api('GET', '/auth/me').then(function (me) { state.me = me; renderUserMenu(); return me; });
+    return api('GET', C.auth.me).then(function (me) { state.me = me; renderUserMenu(); return me; });
   }
 
   window.IH = Object.freeze({

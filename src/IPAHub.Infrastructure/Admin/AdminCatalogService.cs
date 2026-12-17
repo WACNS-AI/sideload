@@ -26,11 +26,11 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<ModerationResultView>.Invalid(reasonError);
         var target = req.TargetType?.Trim().ToLowerInvariant();
-        if (target is null || !ModerationTargets.All.Contains(target))
-            return AdminResult<ModerationResultView>.Invalid($"targetType must be one of: {string.Join(", ", ModerationTargets.All)}.");
+        if (target is null || !ModerationTargetTypes.All.Contains(target))
+            return AdminResult<ModerationResultView>.Invalid($"targetType must be one of: {string.Join(", ", ModerationTargetTypes.All)}.");
         var action = req.Action?.Trim().ToLowerInvariant();
-        if (action is null || !ModerationActionNames.All.Contains(action))
-            return AdminResult<ModerationResultView>.Invalid($"action must be one of: {string.Join(", ", ModerationActionNames.All)}.");
+        if (action is null || !ModerationActions.All.Contains(action))
+            return AdminResult<ModerationResultView>.Invalid($"action must be one of: {string.Join(", ", ModerationActions.All)}.");
         if (req.TargetId <= 0) return AdminResult<ModerationResultView>.Invalid("targetId is required.");
 
         var now = clock.GetUtcNow();
@@ -54,7 +54,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     """, new { id = req.TargetId, to = to.ToString(), from = from.Select(e => e.ToString()).ToArray() }, tx, cancellationToken: ct));
 
                 // Include/restore reverse the earlier exclusions/takedowns of the same target.
-                if (action is ModerationActionNames.Include or ModerationActionNames.Restore)
+                if (action is ModerationActions.Include or ModerationActions.Restore)
                     await c.ExecuteAsync(new CommandDefinition("""
                         UPDATE ModerationActions SET ReversedAt = @now
                         WHERE TargetType = @target AND TargetId = @id AND Action = @reversed AND ReversedAt IS NULL
@@ -63,7 +63,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                         now = now.UtcDateTime,
                         target,
                         id = req.TargetId,
-                        reversed = action == ModerationActionNames.Include ? ModerationActionNames.Exclude : ModerationActionNames.Takedown,
+                        reversed = action == ModerationActions.Include ? ModerationActions.Exclude : ModerationActions.Takedown,
                     }, tx, cancellationToken: ct));
 
                 await RecordModerationAsync(c, tx, actor, action, target, req.TargetId, req.Reason, req.ReportId, now, ct);
@@ -76,7 +76,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
         }
 
         await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        var publish = action == ModerationActionNames.Takedown;
+        var publish = action == ModerationActions.Takedown;
         // A takedown must reach the published files promptly (spec §10, §11): queue a publication now rather than
         // waiting for the scheduler's coalescing window.
         if (publish) await jobs.EnqueueAsync(JobType.Publish, null, PublishKey, now, PublishPriority, null, CancellationToken.None, maxAttempts: 3);
@@ -90,28 +90,28 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
     /// lifts a takedown (only restore does).</summary>
     public static (Eligibility[] From, Eligibility To) EligibilityChange(string action) => action switch
     {
-        ModerationActionNames.Exclude => ([Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent], Eligibility.Excluded),
-        ModerationActionNames.Include => ([Eligibility.Excluded, Eligibility.PendingReview], Eligibility.Eligible),
-        ModerationActionNames.Takedown => ([Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent, Eligibility.Excluded], Eligibility.TakenDown),
-        ModerationActionNames.Restore => ([Eligibility.TakenDown], Eligibility.Eligible),
+        ModerationActions.Exclude => ([Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent], Eligibility.Excluded),
+        ModerationActions.Include => ([Eligibility.Excluded, Eligibility.PendingReview], Eligibility.Eligible),
+        ModerationActions.Takedown => ([Eligibility.Eligible, Eligibility.PendingReview, Eligibility.Absent, Eligibility.Excluded], Eligibility.TakenDown),
+        ModerationActions.Restore => ([Eligibility.TakenDown], Eligibility.Eligible),
         _ => throw new ArgumentOutOfRangeException(nameof(action), action, "Unknown moderation action."),
     };
 
     private static string ScopeJoin(string target) => target switch
     {
-        ModerationTargets.Observation => "JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId",
-        ModerationTargets.Variant => "JOIN Versions ver ON ver.Id = vs.VersionId",
-        ModerationTargets.Application => "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId",
+        ModerationTargetTypes.Observation => "JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId",
+        ModerationTargetTypes.Variant => "JOIN Versions ver ON ver.Id = vs.VersionId",
+        ModerationTargetTypes.Application => "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId",
         _ => string.Empty,
     };
 
     private static string ScopeWhere(string target) => target switch
     {
-        ModerationTargets.Observation => "l.Id = @id",
-        ModerationTargets.Version => "vs.VersionId = @id",
-        ModerationTargets.Variant => "ver.VariantId = @id",
-        ModerationTargets.Application => "v.ApplicationId = @id",
-        ModerationTargets.Source => "vs.SourceId = @id",
+        ModerationTargetTypes.Observation => "l.Id = @id",
+        ModerationTargetTypes.Version => "vs.VersionId = @id",
+        ModerationTargetTypes.Variant => "ver.VariantId = @id",
+        ModerationTargetTypes.Application => "v.ApplicationId = @id",
+        ModerationTargetTypes.Source => "vs.SourceId = @id",
         _ => throw new ArgumentOutOfRangeException(nameof(target), target, "Unknown moderation target."),
     };
 
@@ -119,11 +119,11 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
     {
         var sql = target switch
         {
-            ModerationTargets.Observation => "SELECT Id FROM DownloadLinks WHERE Id = @id",
-            ModerationTargets.Version => "SELECT Id FROM Versions WHERE Id = @id",
-            ModerationTargets.Variant => "SELECT Id FROM Variants WHERE Id = @id",
-            ModerationTargets.Application => "SELECT Id FROM Applications WHERE Id = @id",
-            ModerationTargets.Source => "SELECT Id FROM Sources WHERE Id = @id",
+            ModerationTargetTypes.Observation => "SELECT Id FROM DownloadLinks WHERE Id = @id",
+            ModerationTargetTypes.Version => "SELECT Id FROM Versions WHERE Id = @id",
+            ModerationTargetTypes.Variant => "SELECT Id FROM Variants WHERE Id = @id",
+            ModerationTargetTypes.Application => "SELECT Id FROM Applications WHERE Id = @id",
+            ModerationTargetTypes.Source => "SELECT Id FROM Sources WHERE Id = @id",
             _ => throw new ArgumentOutOfRangeException(nameof(target), target, "Unknown moderation target."),
         };
         return await c.ExecuteScalarAsync<long?>(new CommandDefinition(sql, new { id }, tx, cancellationToken: ct)) is not null;
@@ -221,7 +221,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Applications SET MergedIntoId = @target, UpdatedAt = @now WHERE Id = @id",
                     new { target = target.Id, now = now.UtcDateTime, id = source.Id }, tx, cancellationToken: ct));
-                await RecordModerationAsync(c, tx, actor, "merge", ModerationTargets.Application, source.Id, req.Reason, null, now, ct);
+                await RecordModerationAsync(c, tx, actor, "merge", ModerationTargetTypes.Application, source.Id, req.Reason, null, now, ct);
                 return source;
             }, ct);
         }
@@ -256,7 +256,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                     UPDATE ModerationActions SET ReversedAt = @now
                     WHERE TargetType = 'application' AND TargetId = @id AND Action = 'merge' AND ReversedAt IS NULL
                     """, new { now = now.UtcDateTime, id = app.Id }, tx, cancellationToken: ct));
-                await RecordModerationAsync(c, tx, actor, "unmerge", ModerationTargets.Application, app.Id, req.Reason, null, now, ct);
+                await RecordModerationAsync(c, tx, actor, "unmerge", ModerationTargetTypes.Application, app.Id, req.Reason, null, now, ct);
                 return app;
             }, ct);
         }
@@ -333,7 +333,7 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
                       SELECT MAX(ver.ReleaseDate) FROM Versions ver JOIN Variants v ON v.Id = ver.VariantId WHERE v.ApplicationId = a.Id)
                     WHERE a.Id IN (@created, @id)
                     """, new { created, id = app.Id }, tx, cancellationToken: ct));
-                await RecordModerationAsync(c, tx, actor, "split", ModerationTargets.Application, app.Id, req.Reason, null, now, ct);
+                await RecordModerationAsync(c, tx, actor, "split", ModerationTargetTypes.Application, app.Id, req.Reason, null, now, ct);
                 return (created, app);
             }, ct);
         }
@@ -347,6 +347,139 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
         await audit.AuditAsync(actor, "catalog.split", "Application", Id(req.ApplicationId), req.Reason, original.Audit(),
             new { NewApplicationId = newId, Name = view.Name, VariantIds = variantIds }, now);
         return AdminResult<AdminApplicationView>.Ok(view);
+    }
+
+    // ------------------------------------------------------------------ admin read of one application
+
+    private sealed class DetailAppRow
+    {
+        public long Id { get; set; }
+        public string CanonicalBundleId { get; set; } = "";
+        public string? Developer { get; set; }
+        public string Name { get; set; } = "";
+        public string? Subtitle { get; set; }
+        public string? Description { get; set; }
+        public string? IconUrl { get; set; }
+        public string Category { get; set; } = "";
+        public bool CategoryLocked { get; set; }
+        public long? MergedIntoId { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime UpdatedAt { get; set; }
+    }
+
+    private sealed class DetailVariantRow
+    {
+        public long Id { get; set; }
+        public string VariantKey { get; set; } = "";
+        public string Label { get; set; } = "";
+        public string ModificationType { get; set; } = "";
+        public string ProvenanceState { get; set; } = "";
+        public int VersionCount { get; set; }
+        public string? LatestVersion { get; set; }
+        public DateTime? LatestReleaseDate { get; set; }
+        public DateTime UpdatedAt { get; set; }
+    }
+
+    private sealed class ObservationGroupRow
+    {
+        public long VariantId { get; set; }
+        public long SourceId { get; set; }
+        public string Eligibility { get; set; } = "";
+        public string Status { get; set; } = "";
+        public string TrustState { get; set; } = "";
+        public string RightsState { get; set; } = "";
+        public int N { get; set; }
+
+        public bool Publishable => Eligibility == ListingEligibilities.Eligible
+                                   && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status), EnumText.Parse<TrustState>(TrustState),
+                                       EnumText.Parse<RightsState>(RightsState));
+    }
+
+    private sealed class DetailSourceRow
+    {
+        public long SourceId { get; set; }
+        public string SourceName { get; set; } = "";
+        public string CanonicalUrl { get; set; } = "";
+        public string Status { get; set; } = "";
+        public string TrustState { get; set; } = "";
+        public string RightsState { get; set; } = "";
+        public int VersionCount { get; set; }
+        public DateTime FirstSeenAt { get; set; }
+        public DateTime LastSeenAt { get; set; }
+        public int Present { get; set; }
+    }
+
+    /// <summary>Counts by eligibility name, every name present (zero included).</summary>
+    public static IReadOnlyDictionary<string, int> EligibilityCounts(IEnumerable<(string Eligibility, int Count)> groups)
+    {
+        var counts = ListingEligibilities.All.ToDictionary(e => e, _ => 0, StringComparer.Ordinal);
+        foreach (var (e, n) in groups)
+            if (counts.ContainsKey(e)) counts[e] += n;
+        return counts;
+    }
+
+    /// <summary>The moderation view of one application, published or not (spec §13: moderators act on unpublished listings too).</summary>
+    public async Task<AdminResult<AdminCatalogAppDto>> GetApplicationAsync(long id, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var app = await c.QuerySingleOrDefaultAsync<DetailAppRow>(new CommandDefinition("""
+            SELECT a.Id, a.CanonicalBundleId, d.Name AS Developer, a.Name, a.Subtitle, a.Description, a.IconUrl, a.Category, a.CategoryLocked,
+                   a.MergedIntoId, a.CreatedAt, a.UpdatedAt
+            FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId
+            WHERE a.Id = @id
+            """, new { id }, cancellationToken: ct));
+        if (app is null) return AdminResult<AdminCatalogAppDto>.NotFound($"Application {id} not found.");
+
+        var mergedFrom = (await c.QueryAsync<long>(new CommandDefinition(
+            "SELECT Id FROM Applications WHERE MergedIntoId = @id ORDER BY Id", new { id }, cancellationToken: ct))).ToList();
+        var variants = (await c.QueryAsync<DetailVariantRow>(new CommandDefinition("""
+            SELECT v.Id, v.VariantKey, v.Label, v.ModificationType, v.ProvenanceState, v.UpdatedAt,
+                   (SELECT COUNT(*) FROM Versions ver WHERE ver.VariantId = v.Id) AS VersionCount,
+                   (SELECT ver.VersionRaw FROM Versions ver WHERE ver.VariantId = v.Id
+                    ORDER BY ver.ReleaseDate IS NULL, ver.ReleaseDate DESC, ver.Id DESC LIMIT 1) AS LatestVersion,
+                   (SELECT MAX(ver.ReleaseDate) FROM Versions ver WHERE ver.VariantId = v.Id) AS LatestReleaseDate
+            FROM Variants v WHERE v.ApplicationId = @id ORDER BY v.Id
+            """, new { id }, cancellationToken: ct))).ToList();
+        var groups = (await c.QueryAsync<ObservationGroupRow>(new CommandDefinition("""
+            SELECT ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, COUNT(*) AS N
+            FROM VersionSources vs
+            JOIN Versions ver ON ver.Id = vs.VersionId
+            JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Sources s ON s.Id = vs.SourceId
+            WHERE v.ApplicationId = @id
+            GROUP BY ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState
+            """, new { id }, cancellationToken: ct))).ToList();
+        var sources = (await c.QueryAsync<DetailSourceRow>(new CommandDefinition("""
+            SELECT s.Id AS SourceId, s.Name AS SourceName, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState,
+                   COUNT(DISTINCT vs.VersionId) AS VersionCount, MIN(vs.FirstSeenAt) AS FirstSeenAt, MAX(vs.LastSeenAt) AS LastSeenAt,
+                   CAST(SUM(vs.AbsentSince IS NULL) AS SIGNED) AS Present
+            FROM VersionSources vs
+            JOIN Versions ver ON ver.Id = vs.VersionId
+            JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Sources s ON s.Id = vs.SourceId
+            WHERE v.ApplicationId = @id
+            GROUP BY s.Id, s.Name, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState
+            ORDER BY s.Id
+            """, new { id }, cancellationToken: ct))).ToList();
+
+        var variantDtos = variants.Select(v =>
+        {
+            var mine = groups.Where(g => g.VariantId == v.Id).ToList();
+            return new AdminCatalogVariantDto(v.Id, v.VariantKey, v.Label, v.ModificationType, v.ProvenanceState, v.VersionCount, v.LatestVersion,
+                AdminSupport.Utc(v.LatestReleaseDate), EligibilityCounts(mine.Select(g => (g.Eligibility, g.N))), mine.Where(g => g.Publishable).Sum(g => g.N),
+                AdminSupport.Utc(v.UpdatedAt));
+        }).ToList();
+        var sourceDtos = sources.Select(s => new AdminCatalogSourceDto(s.SourceId, s.SourceName, UrlCanonicalizer.Redact(s.CanonicalUrl), s.Status, s.TrustState,
+            s.RightsState,
+            PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
+                EnumText.Parse<RightsState>(s.RightsState)),
+            s.VersionCount, EligibilityCounts(groups.Where(g => g.SourceId == s.SourceId).Select(g => (g.Eligibility, g.N))),
+            AdminSupport.Utc(s.FirstSeenAt), AdminSupport.Utc(s.LastSeenAt), s.Present == 0)).ToList();
+
+        return AdminResult<AdminCatalogAppDto>.Ok(new AdminCatalogAppDto(app.Id, app.CanonicalBundleId, app.Name, app.Developer, app.Subtitle,
+            app.Description, app.IconUrl, app.Category, app.CategoryLocked, app.MergedIntoId, mergedFrom,
+            app.MergedIntoId is null && variantDtos.Any(v => v.PublishableObservations > 0), variantDtos, sourceDtos, AdminSupport.Utc(app.CreatedAt),
+            AdminSupport.Utc(app.UpdatedAt)));
     }
 
     // ------------------------------------------------------------------ corrections
@@ -502,22 +635,22 @@ public sealed class AdminCatalogService(Db db, IJobQueue jobs, ICatalogState cat
 
     private const string ReportColumns = "Id, Kind, TargetType, TargetId, Message, Contact, State, CreatedAt, ResolvedAt, Resolution";
 
-    public async Task<AdminResult<Page<ReportDto>>> ListReportsAsync(string? state, string? cursor, int? limit, CancellationToken ct)
+    /// <summary>Lists reports newest first. <c>state</c> (one of <see cref="ReportStates.All"/>) and <c>kind</c> (one of
+    /// <see cref="ReportKinds.All"/>) are optional, case-insensitive filters.</summary>
+    public async Task<AdminResult<Page<ReportDto>>> ListReportsAsync(string? state, string? kind, string? cursor, int? limit, CancellationToken ct)
     {
         if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<ReportDto>>.Invalid(pageError);
-        string? st = null;
-        if (!string.IsNullOrWhiteSpace(state))
-        {
-            st = ReportStates.Closed.Append(ReportStates.Open).FirstOrDefault(s => s.Equals(state.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (st is null) return AdminResult<Page<ReportDto>>.Invalid("Unknown report state.");
-        }
+        if (!AdminValidation.TryOneOf(state, ReportStates.All, out var st))
+            return AdminResult<Page<ReportDto>>.Invalid($"state must be one of: {string.Join(", ", ReportStates.All)}.");
+        if (!AdminValidation.TryOneOf(kind, ReportKinds.All, out var kd))
+            return AdminResult<Page<ReportDto>>.Invalid($"kind must be one of: {string.Join(", ", ReportKinds.All)}.");
 
         await using var c = await db.OpenAsync(ct);
         var rows = (await c.QueryAsync<ReportRow>(new CommandDefinition($"""
             SELECT {ReportColumns} FROM Reports
-            WHERE (@before IS NULL OR Id < @before) AND (@st IS NULL OR State = @st)
+            WHERE (@before IS NULL OR Id < @before) AND (@st IS NULL OR State = @st) AND (@kd IS NULL OR Kind = @kd)
             ORDER BY Id DESC LIMIT @take
-            """, new { before = page.BeforeId, st, take = page.Limit + 1 }, cancellationToken: ct))).ToList();
+            """, new { before = page.BeforeId, st, kd, take = page.Limit + 1 }, cancellationToken: ct))).ToList();
         var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
         return AdminResult<Page<ReportDto>>.Ok(new Page<ReportDto>(items.Select(r => r.ToDto()).ToList(), next, await AdminSupport.CatalogRevisionAsync(c, ct)));
     }

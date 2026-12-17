@@ -7,6 +7,8 @@ public sealed record MeDto(long Id, string UserName, IReadOnlyList<string> Roles
 
 public sealed record LoginRequest(string UserName, string Password, string? TotpCode);
 
+/// <summary>POST /api/v1/auth/login: 200 with Success=true, otherwise 401 with Error from <see cref="LoginErrors"/>
+/// (400 problem details for a malformed request, 429 when rate-limited).</summary>
 public sealed record LoginResponse(bool Success, bool MfaRequired, string? Error);
 
 /// <summary>Overview tiles (spec §13 admin overview). Values are measured, never estimated.</summary>
@@ -44,12 +46,14 @@ public sealed record AdminSourceDto(
     int ConsecutiveFailures,
     int EntryCount,
     double? QualityScore,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? SettingsJson = null);
 
-/// <summary>POST /admin/sources: adds a source directly (enters PendingApproval unless Status is given by an Owner/Operator).</summary>
-public sealed record CreateSourceRequest(string Url, string? Name, string? Format, string Reason);
+/// <summary>POST /admin/sources: adds a source directly. It always enters PendingApproval with Unknown rights.
+/// <c>SettingsJson</c> is the optional adapter settings object (keys in <see cref="SourceSettingsKeys"/>).</summary>
+public sealed record CreateSourceRequest(string Url, string? Name, string? Format, string Reason, string? SettingsJson = null);
 
-/// <summary>PATCH /admin/sources/{id}: any null field is left unchanged.</summary>
+/// <summary>PATCH /admin/sources/{id}: any null field is left unchanged. <c>SettingsJson</c> "" or "{}" clears the settings.</summary>
 public sealed record UpdateSourceRequest(
     string? Name,
     string? Status,
@@ -59,9 +63,11 @@ public sealed record UpdateSourceRequest(
     string? Format,
     int? PollOverrideMinutes,
     bool? ClearPollOverride,
-    string Reason);
+    string Reason,
+    string? SettingsJson = null);
 
-/// <summary>POST /admin/sources/bulk: preview=true returns the affected count without changing anything (spec §13).</summary>
+/// <summary>POST /admin/sources/bulk: preview=true returns the affected count without changing anything (spec §13).
+/// Action is one of <see cref="SourceBulkActions"/>.</summary>
 public sealed record BulkSourceRequest(IReadOnlyList<long> Ids, string Action, string Reason, bool Preview);
 
 public sealed record BulkResultDto(int Affected, bool Applied);
@@ -87,8 +93,8 @@ public sealed record RejectCandidateRequest(string Reason);
 
 public sealed record ReasonRequest(string Reason);
 
-/// <summary>Moderation of a listing: action = exclude | include | takedown | restore. Target is a version-source
-/// observation, a variant, an application or a source.</summary>
+/// <summary>Moderation of listings. TargetType is one of <see cref="ModerationTargetTypes"/> and Action one of
+/// <see cref="ModerationActions"/> (both lower-case).</summary>
 public sealed record ModerationRequest(string TargetType, long TargetId, string Action, string Reason, long? ReportId);
 
 /// <summary>Merge application <c>SourceId</c> into <c>TargetId</c> (reversible: records MergedIntoId).</summary>
@@ -109,17 +115,21 @@ public sealed record JobDto(long Id, string Type, long? EntityId, string State, 
 public sealed record AuditDto(long Id, DateTimeOffset At, string Actor, string Action, string TargetType, string? TargetId, string? Reason,
     string? BeforeJson, string? AfterJson);
 
+/// <summary>State is one of <see cref="IncidentStates"/>; Severity one of <see cref="IncidentSeverities"/>.</summary>
 public sealed record IncidentDto(long Id, string Kind, string Severity, string State, string Title, string? Evidence, DateTimeOffset OpenedAt,
     DateTimeOffset LastSeenAt, DateTimeOffset? ResolvedAt);
 
+/// <summary>Kind: <see cref="ReportKinds"/>; TargetType: <see cref="ReportTargetTypes"/>; State: <see cref="ReportStates"/>.</summary>
 public sealed record ReportDto(long Id, string Kind, string TargetType, long? TargetId, string Message, string? Contact, string State,
     DateTimeOffset CreatedAt, DateTimeOffset? ResolvedAt, string? Resolution);
 
+/// <summary>State is one of <see cref="ReportStates.Closed"/>.</summary>
 public sealed record ResolveReportRequest(string Resolution, string State, string Reason);
 
 public sealed record SettingDto(string Key, string Value, int Version, DateTimeOffset UpdatedAt, string? UpdatedBy);
 
-/// <summary>PATCH /admin/settings: optimistic concurrency on Version.</summary>
+/// <summary>PATCH /admin/settings: optimistic concurrency on Version. ExpectedVersion 0 creates a key that does not exist
+/// yet (409 if it does); no keys are seeded.</summary>
 public sealed record UpdateSettingRequest(string Key, string Value, int ExpectedVersion, string Reason);
 
 public sealed record DownloadHealthDto(long LinkId, long VersionId, string AppName, string Version, long SourceId, string SourceName, string UrlRedacted,
@@ -137,12 +147,312 @@ public sealed record UpdateUserRequest(IReadOnlyList<string>? Roles, bool? Disab
 public sealed record ApiKeyDto(long Id, string Name, string Prefix, IReadOnlyList<string> Scopes, DateTimeOffset? ExpiresAt, DateTimeOffset? RevokedAt,
     DateTimeOffset? LastUsedAt, DateTimeOffset CreatedAt);
 
-/// <summary>The full key is returned once, at creation.</summary>
+/// <summary>The full key is returned once, at creation. Scopes are names from <see cref="ApiKeyScopeNames"/>.</summary>
 public sealed record CreateApiKeyRequest(string Name, IReadOnlyList<string> Scopes, int? ExpiresInDays, string Reason);
 
 public sealed record CreatedApiKeyDto(ApiKeyDto Key, string Secret);
 
+/// <summary>Kind is one of <see cref="NotificationChannelKinds"/> when recognised.</summary>
 public sealed record NotificationChannelDto(long Id, string Kind, string Name, string SecretRef, string? Target, bool Enabled);
 
+/// <summary>State is one of <see cref="BackupStates"/>; RestoreStatus one of <see cref="RestoreStatuses"/> or null (never tested).</summary>
 public sealed record BackupDto(long Id, DateTimeOffset StartedAt, DateTimeOffset? FinishedAt, string State, long? SizeBytes, string? Sha256,
     DateTimeOffset? RestoreTestedAt, string? RestoreStatus, string? Note);
+
+// ---------------------------------------------------------------- auth (/api/v1/auth)
+
+/// <summary>GET /api/v1/auth/csrf.</summary>
+public sealed record CsrfTokenDto(string Token);
+
+/// <summary>POST /api/v1/auth/mfa/setup: shown once; the secret is not retrievable afterwards.</summary>
+public sealed record MfaSetupDto(string Secret, string OtpAuthUri);
+
+/// <summary>POST /api/v1/auth/mfa/enable → 204.</summary>
+public sealed record MfaEnableRequest(string Code);
+
+/// <summary>POST /api/v1/auth/mfa/disable → 204: requires the password and a current code.</summary>
+public sealed record MfaDisableRequest(string Password, string Code);
+
+// ---------------------------------------------------------------- admin catalog and operations views
+
+/// <summary>POST /api/v1/admin/catalog/unmerge: clears MergedIntoId of <c>ApplicationId</c> (the application that was
+/// merged away) so it is listed on its own again.</summary>
+public sealed record UnmergeApplicationRequest(long ApplicationId, string Reason);
+
+/// <summary>Result of a merge, unmerge, split or correction: the application as it now is.</summary>
+public sealed record AdminApplicationView(long Id, string BundleId, string Name, string? Description, string? IconUrl, string Category,
+    bool CategoryLocked, long? MergedIntoId, int VariantCount, DateTimeOffset UpdatedAt);
+
+/// <summary>Result of PATCH /admin/catalog/variants/{id}.</summary>
+public sealed record AdminVariantView(long Id, long ApplicationId, string Key, string Label, string Modification, string Provenance,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>Moderation outcome: how many version-source observations changed eligibility, and whether a publication was
+/// queued at once (takedowns only).</summary>
+public sealed record ModerationResultView(string TargetType, long TargetId, string Action, int Affected, bool PublishQueued);
+
+/// <summary>202 body for queued work (refresh, generate). <c>Created</c> is false when an identical job was already queued.</summary>
+public sealed record QueuedView(string Job, long? EntityId, bool Created);
+
+/// <summary>Rollback outcome. When takedowns were recorded after the restored generation was built, a publication is
+/// queued at once so the takedowns are re-applied (spec §11).</summary>
+public sealed record RollbackView(PublicationDto Publication, bool RepublishQueued);
+
+/// <summary>GET /api/v1/admin/catalog/apps/{id}: any application, published or not (moderation view).
+/// <c>MergedIntoId</c> is set when this application was merged into another; <c>MergedFromIds</c> lists the applications
+/// merged into this one (each can be unmerged). <c>Publishable</c> is true when the application is not merged away and
+/// at least one observation is Eligible on a publishable source; link-level state is not considered.</summary>
+public sealed record AdminCatalogAppDto(
+    long Id,
+    string BundleId,
+    string Name,
+    string? Developer,
+    string? Subtitle,
+    string? Description,
+    string? IconUrl,
+    string Category,
+    bool CategoryLocked,
+    long? MergedIntoId,
+    IReadOnlyList<long> MergedFromIds,
+    bool Publishable,
+    IReadOnlyList<AdminCatalogVariantDto> Variants,
+    IReadOnlyList<AdminCatalogSourceDto> Sources,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>A variant with every version-source observation counted by eligibility (keys: every name in
+/// <see cref="ListingEligibilities"/>, zero included). <c>PublishableObservations</c> counts Eligible observations on
+/// publishable sources.</summary>
+public sealed record AdminCatalogVariantDto(
+    long Id,
+    string Key,
+    string Label,
+    string Modification,
+    string Provenance,
+    int VersionCount,
+    string? LatestVersion,
+    DateTimeOffset? LatestReleaseDate,
+    IReadOnlyDictionary<string, int> Eligibility,
+    int PublishableObservations,
+    DateTimeOffset UpdatedAt);
+
+/// <summary>A source that lists the application, with its observations of this application counted by eligibility.
+/// <c>SourcePublishable</c> is the source-level rule of PublicationPolicy (status, trust, rights). The URL is redacted.</summary>
+public sealed record AdminCatalogSourceDto(
+    long SourceId,
+    string SourceName,
+    string SourceUrl,
+    string Status,
+    string Trust,
+    string Rights,
+    bool SourcePublishable,
+    int VersionCount,
+    IReadOnlyDictionary<string, int> Eligibility,
+    DateTimeOffset FirstSeenAt,
+    DateTimeOffset LastSeenAt,
+    bool Absent);
+
+// ---------------------------------------------------------------- enum-like string values (docs/api-contract.md)
+// The admin UI mirrors every list below in wwwroot/admin/js/contract.js; a unit test keeps them identical.
+
+/// <summary>ModerationRequest.TargetType. An observation is addressed by its download link id (one row per version,
+/// source and URL), which identifies the version-source pair it belongs to.</summary>
+public static class ModerationTargetTypes
+{
+    public const string Observation = "observation";
+    public const string Version = "version";
+    public const string Variant = "variant";
+    public const string Application = "application";
+    public const string Source = "source";
+
+    public static readonly IReadOnlyList<string> All = [Observation, Version, Variant, Application, Source];
+}
+
+/// <summary>ModerationRequest.Action.</summary>
+public static class ModerationActions
+{
+    public const string Exclude = "exclude";
+    public const string Include = "include";
+    public const string Takedown = "takedown";
+    public const string Restore = "restore";
+
+    public static readonly IReadOnlyList<string> All = [Exclude, Include, Takedown, Restore];
+}
+
+/// <summary>BulkSourceRequest.Action.</summary>
+public static class SourceBulkActions
+{
+    public const string Enable = "enable";
+    public const string Disable = "disable";
+    public const string Quarantine = "quarantine";
+    public const string Retire = "retire";
+    public const string Refresh = "refresh";
+
+    public static readonly IReadOnlyList<string> All = [Enable, Disable, Quarantine, Retire, Refresh];
+}
+
+/// <summary>ReportDto.State. Reports start Open; ResolveReportRequest.State is one of <see cref="Closed"/>.</summary>
+public static class ReportStates
+{
+    public const string Open = "Open";
+    public const string Resolved = "Resolved";
+    public const string Dismissed = "Dismissed";
+    public const string Duplicate = "Duplicate";
+
+    public static readonly IReadOnlyList<string> Closed = [Resolved, Dismissed, Duplicate];
+    public static readonly IReadOnlyList<string> All = [Open, Resolved, Dismissed, Duplicate];
+}
+
+/// <summary>ReportDto.Kind (set by the public POST /api/v1/reports).</summary>
+public static class ReportKinds
+{
+    public const string Abuse = "abuse";
+    public const string Correction = "correction";
+    public const string Takedown = "takedown";
+    public const string BrokenLink = "broken_link";
+    public const string Other = "other";
+
+    public static readonly IReadOnlyList<string> All = [Abuse, Correction, Takedown, BrokenLink, Other];
+}
+
+/// <summary>ReportDto.TargetType. A "download" target id is a download link id, i.e. the moderation target
+/// <see cref="ModerationTargetTypes.Observation"/>; the other names equal their moderation target type.</summary>
+public static class ReportTargetTypes
+{
+    public const string Application = "application";
+    public const string Variant = "variant";
+    public const string Version = "version";
+    public const string Source = "source";
+    public const string Download = "download";
+
+    public static readonly IReadOnlyList<string> All = [Application, Variant, Version, Source, Download];
+
+    /// <summary>The moderation target type a report target maps to.</summary>
+    public static string? ModerationTarget(string? reportTargetType) => reportTargetType?.Trim().ToLowerInvariant() switch
+    {
+        Download => ModerationTargetTypes.Observation,
+        Application => ModerationTargetTypes.Application,
+        Variant => ModerationTargetTypes.Variant,
+        Version => ModerationTargetTypes.Version,
+        Source => ModerationTargetTypes.Source,
+        _ => null,
+    };
+}
+
+/// <summary>IncidentDto.State and the <c>state</c> filter of GET /admin/incidents.</summary>
+public static class IncidentStates
+{
+    public const string Open = "Open";
+    public const string Resolved = "Resolved";
+
+    public static readonly IReadOnlyList<string> All = [Open, Resolved];
+}
+
+/// <summary>IncidentDto.Severity, least to most severe.</summary>
+public static class IncidentSeverities
+{
+    public const string Warning = "Warning";
+    public const string Major = "Major";
+    public const string Critical = "Critical";
+
+    public static readonly IReadOnlyList<string> All = [Warning, Major, Critical];
+}
+
+/// <summary>BackupDto.State, written by deploy/backup.sh.</summary>
+public static class BackupStates
+{
+    public const string Succeeded = "Succeeded";
+    public const string Failed = "Failed";
+
+    public static readonly IReadOnlyList<string> All = [Succeeded, Failed];
+}
+
+/// <summary>BackupDto.RestoreStatus, written by deploy/restore-drill.sh; null means the backup was never restore-tested.</summary>
+public static class RestoreStatuses
+{
+    public const string Passed = "Passed";
+    public const string Failed = "Failed";
+
+    public static readonly IReadOnlyList<string> All = [Passed, Failed];
+}
+
+/// <summary>API key scopes (exact, lower-case). admin.read carries the Auditor role, admin.operate and admin.publish the
+/// Operator role, admin.moderate the Moderator role; quota.high only raises public rate limits. Keys never carry Owner.</summary>
+public static class ApiKeyScopeNames
+{
+    public const string QuotaHigh = "quota.high";
+    public const string AdminRead = "admin.read";
+    public const string AdminOperate = "admin.operate";
+    public const string AdminModerate = "admin.moderate";
+    public const string AdminPublish = "admin.publish";
+
+    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish];
+}
+
+/// <summary>NotificationChannelDto.Kind. Stored names are matched case-insensitively and reported in this spelling.</summary>
+public static class NotificationChannelKinds
+{
+    public const string Telegram = "Telegram";
+    public const string Discord = "Discord";
+
+    public static readonly IReadOnlyList<string> All = [Telegram, Discord];
+}
+
+/// <summary>LoginResponse.Error.</summary>
+public static class LoginErrors
+{
+    public const string InvalidCredentials = "invalid_credentials";
+    public const string MfaRequired = "mfa_required";
+    public const string InvalidCode = "invalid_code";
+
+    public static readonly IReadOnlyList<string> All = [InvalidCredentials, MfaRequired, InvalidCode];
+}
+
+/// <summary>Eligibility of a version-source observation (keys of AdminCatalogVariantDto.Eligibility).</summary>
+public static class ListingEligibilities
+{
+    public const string PendingReview = "PendingReview";
+    public const string Eligible = "Eligible";
+    public const string Excluded = "Excluded";
+    public const string Absent = "Absent";
+    public const string TakenDown = "TakenDown";
+
+    public static readonly IReadOnlyList<string> All = [PendingReview, Eligible, Excluded, Absent, TakenDown];
+}
+
+/// <summary>Keys accepted in a source's SettingsJson (docs/formats/source-formats.md). bundleId is required by the
+/// GitHubReleases adapter; includePrereleases is a boolean, every other value a non-empty string.</summary>
+public static class SourceSettingsKeys
+{
+    public const string BundleId = "bundleId";
+    public const string Name = "name";
+    public const string Developer = "developer";
+    public const string IconUrl = "iconUrl";
+    public const string Category = "category";
+    public const string Modification = "modification";
+    public const string IncludePrereleases = "includePrereleases";
+    public const string AssetPattern = "assetPattern";
+
+    public static readonly IReadOnlyList<string> All = [BundleId, Name, Developer, IconUrl, Category, Modification, IncludePrereleases, AssetPattern];
+}
+
+/// <summary>SettingDto.Value of a secret-looking key (names containing secret, token, password, apikey, webhook or ending
+/// in "key"): the stored value is never returned.</summary>
+public static class SettingValues
+{
+    public const string Hidden = "(hidden)";
+}
+
+/// <summary>Input limits the server enforces and the admin UI mirrors.</summary>
+public static class AdminLimits
+{
+    public const int ReasonMin = 3;
+    public const int ReasonMax = 1000;
+    public const int NameMax = 200;
+    public const int PollOverrideMin = 5;
+    public const int PollOverrideMax = 1440;
+    public const int SettingValueMax = 4000;
+    public const int SourceSettingsMaxBytes = 4096;
+    public const int SourceSettingsTextMax = 200;
+    public const int PageLimitDefault = 50;
+}

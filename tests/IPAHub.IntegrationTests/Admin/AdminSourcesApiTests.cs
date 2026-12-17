@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using IPAHub.Domain;
 using IPAHub.IntegrationTests.Infrastructure;
 using static IPAHub.IntegrationTests.Admin.AdminTestData;
@@ -300,5 +301,80 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
         await (await auditor.Get("/sources?cursor=garbage")).AssertProblemAsync(HttpStatusCode.BadRequest);
         await (await auditor.Get("/sources?limit=500")).AssertProblemAsync(HttpStatusCode.BadRequest);
         await (await auditor.Get("/sources?trust=Shady")).AssertProblemAsync(HttpStatusCode.BadRequest);
+    }
+
+    private static JsonElement Settings(JsonElement source)
+    {
+        var raw = source.GetProperty("settingsJson");
+        return raw.ValueKind == JsonValueKind.Null ? raw : JsonDocument.Parse(raw.GetString()!).RootElement.Clone();
+    }
+
+    [MySqlFact]
+    public async Task Source_settings_are_validated_persisted_returned_and_audited()
+    {
+        using var factory = new HostFactory(db);
+        using var op = factory.ClientAs("op", "Operator");
+        var url = $"https://api.github.com/repos/example/{Guid.NewGuid():N}/releases";
+        var settingsJson = """{"name":"Example App","bundleId":"com.example.app","includePrereleases":false,"iconUrl":"https://cdn.example.com/i.png?sig=s3cret"}""";
+
+        // Rejected shapes: unknown key, wrong types, invalid values, not an object, too large.
+        foreach (var bad in new[]
+                 {
+                     """{"bundleId":"com.example.app","subtitle":"x"}""",
+                     """{"bundleId":42}""",
+                     """{"includePrereleases":"yes"}""",
+                     """{"bundleId":"not a bundle"}""",
+                     """{"iconUrl":"javascript:alert(1)"}""",
+                     """{"category":"Weapons"}""",
+                     """{"modification":"Pirated"}""",
+                     """{"name":null}""",
+                     """["com.example.app"]""",
+                     "{not json",
+                     "{\"name\":\"" + new string('x', 4100) + "\"}",
+                 })
+            await (await op.PostJson("/sources", new { url, format = "GitHubReleases", reason = "bad settings", settingsJson = bad }))
+                .AssertProblemAsync(HttpStatusCode.BadRequest);
+        Assert.Equal(0, await ScalarAsync<int>(db.Db, "SELECT COUNT(*) FROM Sources WHERE CanonicalUrl = @url", new { url }));
+
+        var created = await (await op.PostJson("/sources", new { url, format = "GitHubReleases", reason = "single-app feed", settingsJson }))
+            .JsonAsync(HttpStatusCode.Created);
+        var id = created.GetProperty("id").GetInt64();
+        var stored = Settings(created);
+        Assert.Equal("com.example.app", stored.GetProperty("bundleId").GetString());
+        Assert.Equal("Example App", stored.GetProperty("name").GetString());
+        Assert.False(stored.GetProperty("includePrereleases").GetBoolean());
+        Assert.Equal(4, stored.EnumerateObject().Count());
+        Assert.NotNull(await ScalarAsync<string?>(db.Db, "SELECT SettingsJson FROM Sources WHERE Id = @id", new { id }));
+
+        // Returned by get and list.
+        Assert.Equal("com.example.app", Settings(await (await op.Get($"/sources/{id}")).JsonAsync(HttpStatusCode.OK)).GetProperty("bundleId").GetString());
+        var list = await (await op.Get($"/sources?q={Uri.EscapeDataString(url)}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("Example App", Settings(Assert.Single(list.GetProperty("items").EnumerateArray())).GetProperty("name").GetString());
+
+        // A settings-only change is a change; it is audited with the icon URL redacted.
+        var updated = await (await op.PatchJson($"/sources/{id}", new
+        {
+            settingsJson = """{"bundleId":"com.example.app","name":"Renamed","modification":"opensource","category":"utilities"}""",
+            reason = "publisher renamed it",
+        })).JsonAsync(HttpStatusCode.OK);
+        var after = Settings(updated);
+        Assert.Equal("Renamed", after.GetProperty("name").GetString());
+        Assert.Equal("OpenSource", after.GetProperty("modification").GetString());
+        Assert.Equal("Utilities", after.GetProperty("category").GetString());
+        Assert.False(after.TryGetProperty("includePrereleases", out _));
+        await (await op.PatchJson($"/sources/{id}", new { settingsJson = """{"extra":1}""", reason = "bad key" })).AssertProblemAsync(HttpStatusCode.BadRequest);
+
+        var idText = id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var audit = await (await op.Get($"/audit?action=source.&targetType=Source&targetId={idText}")).JsonAsync(HttpStatusCode.OK);
+        var entries = audit.GetProperty("items").EnumerateArray().ToList();
+        Assert.Equal(2, entries.Count);
+        Assert.All(entries, e => Assert.DoesNotContain("s3cret", e.GetRawText(), StringComparison.Ordinal));
+        Assert.Contains("Renamed", entries.Single(e => e.GetProperty("action").GetString() == "source.update").GetProperty("afterJson").GetString(),
+            StringComparison.Ordinal);
+
+        // "" (or {}) clears.
+        var cleared = await (await op.PatchJson($"/sources/{id}", new { settingsJson = "", reason = "no longer needed" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(JsonValueKind.Null, cleared.GetProperty("settingsJson").ValueKind);
+        Assert.Null(await ScalarAsync<string?>(db.Db, "SELECT SettingsJson FROM Sources WHERE Id = @id", new { id }));
     }
 }

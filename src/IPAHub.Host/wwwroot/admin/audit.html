@@ -55,26 +55,23 @@
           <input id="f-actor" name="actor" type="search" class="form-control" autocomplete="off">
         </div>
         <div class="ih-filter">
-          <label for="f-action">Action</label>
+          <label for="f-action">Action (prefix, e.g. catalog.)</label>
           <input id="f-action" name="action" type="search" class="form-control" autocomplete="off">
         </div>
         <div class="ih-filter">
           <label for="f-target">Target type</label>
-          <input id="f-target" name="target" type="search" class="form-control" autocomplete="off">
+          <input id="f-target" name="targetType" type="search" class="form-control" autocomplete="off">
         </div>
         <div class="ih-filter">
           <label for="f-targetid">Target ID</label>
           <input id="f-targetid" name="targetId" type="search" class="form-control" autocomplete="off">
         </div>
-        <div class="ih-filter ih-filter-wide">
-          <label for="f-text">Reason contains</label>
-          <input id="f-text" name="text" type="search" class="form-control" autocomplete="off">
-        </div>
         <div class="ih-filter-actions">
+          <button type="submit" class="btn btn-primary">Filter</button>
           <button type="reset" class="btn btn-outline-secondary">Clear</button>
         </div>
       </form>
-      <p class="small ih-muted">Filters apply to the entries loaded so far. Use &ldquo;Load more&rdquo; to search further back.</p>
+      <p class="small ih-muted">Actor, target type and target ID match exactly; action matches by prefix. Filters run on the server over the whole log.</p>
       <div id="audit-list"></div>
       </div>
     </main>

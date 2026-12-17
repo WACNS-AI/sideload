@@ -1,10 +1,11 @@
 /* IPAHub admin: the API contract as the admin UI uses it (docs/api-contract.md, src/IPAHub.Contracts/AdminContracts.cs,
-   src/IPAHub.Domain/Enums.cs, src/IPAHub.Host/Shared/Policies.cs). Everything the UI assumes about the server lives here.
-   Values marked "NOT FIXED BY THE CONTRACT" are the UI's best reading of a gap in the contract; change them here only. */
+   src/IPAHub.Domain/Enums.cs, src/IPAHub.Host/Shared/Policies.cs). Everything the UI assumes about the server lives here,
+   and every value list mirrors a C# constant class; a unit test (AdminContractParityTests) fails when they drift. */
 (function () {
   'use strict';
 
   function freezeAll(list) { return Object.freeze(list.map(function (x) { return Object.freeze(x); })); }
+  function freezeMap(map) { Object.keys(map).forEach(function (k) { Object.freeze(map[k]); }); return Object.freeze(map); }
 
   var roles = Object.freeze(['Owner', 'Operator', 'Moderator', 'Auditor']);
 
@@ -70,54 +71,116 @@
     /* Source statuses an administrator sets that stop polling or publication; changing to them needs confirmation. */
     destructiveSourceStatuses: Object.freeze(['Disabled', 'Quarantined', 'Retired']),
 
-    /* POST /admin/sources/bulk actions. */
-    bulkActions: freezeAll([
-      { value: 'enable', label: 'Enable', effect: 'Enabled sources return to normal polling and can be published again if their rights allow it.' },
-      { value: 'disable', label: 'Disable', effect: 'Disabled sources stop polling. Their listings stop being published at the next publication.' },
-      { value: 'quarantine', label: 'Quarantine', effect: 'Quarantined sources stop being published until an administrator reviews them again.', destructive: true },
-      { value: 'retire', label: 'Retire', effect: 'Retired sources stop polling permanently and their listings leave the catalog at the next publication.', destructive: true },
-      { value: 'refresh', label: 'Refresh now', effect: 'A fetch job is queued for each affected source.' }
-    ]),
+    /* ------------------------------------------------------------------------------------------------------------
+       Enum-like string values of the admin and auth API (src/IPAHub.Contracts/AdminContracts.cs, docs/api-contract.md).
+       Each list below is identical to the C# constant class named next to it; AdminContractParityTests enforces it. */
 
-    /* ModerationRequest.Action. */
-    moderationActions: freezeAll([
-      { value: 'exclude', label: 'Exclude', effect: 'The target stops being published at the next publication. Nothing is deleted.', destructive: true },
-      { value: 'include', label: 'Include', effect: 'A previous exclusion is lifted; the target is published again if every other rule allows it.' },
-      { value: 'takedown', label: 'Take down', effect: 'Emergency removal: the target is removed from every export and cannot come back through a rollback until it is restored.', destructive: true },
-      { value: 'restore', label: 'Restore', effect: 'A previous takedown is lifted; the target is published again if every other rule allows it.' }
-    ]),
+    /* ListingEligibilities: eligibility of one version-source observation. */
+    listingEligibilities: Object.freeze(['PendingReview', 'Eligible', 'Excluded', 'Absent', 'TakenDown']),
 
-    /* NOT FIXED BY THE CONTRACT: ModerationRequest.TargetType strings ("a version-source observation, a variant, an
-       application or a source"). The UI sends these names; the admin API must accept them. */
-    moderationTargetTypes: freezeAll([
-      { value: 'Application', label: 'Application' },
-      { value: 'Variant', label: 'Variant' },
-      { value: 'VersionSource', label: 'Version listing from one source' },
-      { value: 'Source', label: 'Source' }
-    ]),
-
-    /* NOT FIXED BY THE CONTRACT: ResolveReportRequest.State values. Reports start as "Open" (0001_initial.sql). */
-    reportResolutionStates: freezeAll([
-      { value: 'Resolved', label: 'Resolved (action taken or correction made)' },
-      { value: 'Dismissed', label: 'Dismissed (no action needed)' }
-    ]),
-    reportOpenState: 'Open',
-
-    /* NOT FIXED BY THE CONTRACT: API key scope names. Scopes are entered as free text; these are suggestions only. */
-    apiKeyScopeSuggestions: Object.freeze(['admin', 'quota.high']),
-
-    /* NOT FIXED BY THE CONTRACT: MFA request/response shapes. The UI reads the setup response tolerantly and sends the
-       code under both names below (System.Text.Json ignores unknown properties). */
-    mfa: Object.freeze({
-      setup: '/auth/mfa/setup',
-      enable: '/auth/mfa/enable',
-      disable: '/auth/mfa/disable',
-      codeFields: Object.freeze(['code', 'totpCode']),
-      uriFields: Object.freeze(['otpauthUri', 'otpAuthUri', 'authenticatorUri', 'uri']),
-      secretFields: Object.freeze(['secret', 'sharedKey', 'key'])
+    /* SourceBulkActions: POST /admin/sources/bulk. */
+    bulkActions: Object.freeze(['enable', 'disable', 'quarantine', 'retire', 'refresh']),
+    bulkActionInfo: freezeMap({
+      enable: { label: 'Enable', effect: 'Enabled sources return to normal polling and can be published again if their rights allow it.' },
+      disable: { label: 'Disable', effect: 'Disabled sources stop polling. Their listings stop being published at the next publication.' },
+      quarantine: { label: 'Quarantine', effect: 'Quarantined sources stop being published until an administrator reviews them again.', destructive: true },
+      retire: { label: 'Retire', effect: 'Retired sources stop polling permanently and their listings leave the catalog at the next publication.', destructive: true },
+      refresh: { label: 'Refresh now', effect: 'A fetch job is queued for each affected source.' }
     }),
 
+    /* ModerationActions: ModerationRequest.Action. */
+    moderationActions: Object.freeze(['exclude', 'include', 'takedown', 'restore']),
+    moderationActionInfo: freezeMap({
+      exclude: { label: 'Exclude', effect: 'The target stops being published at the next publication. Nothing is deleted.', destructive: true },
+      include: { label: 'Include', effect: 'A previous exclusion is lifted; the target is published again if every other rule allows it.' },
+      takedown: { label: 'Take down', effect: 'Emergency removal: a publication is queued at once and the target cannot come back through a rollback until it is restored.', destructive: true },
+      restore: { label: 'Restore', effect: 'A previous takedown is lifted; the target is published again if every other rule allows it.' }
+    }),
+
+    /* ModerationTargetTypes: ModerationRequest.TargetType. An observation is addressed by its download link id. */
+    moderationTargetTypes: Object.freeze(['observation', 'version', 'variant', 'application', 'source']),
+    moderationTargetInfo: freezeMap({
+      observation: { label: 'Observation (download link ID)', noun: 'observation' },
+      version: { label: 'Version', noun: 'version' },
+      variant: { label: 'Variant', noun: 'variant' },
+      application: { label: 'Application', noun: 'application' },
+      source: { label: 'Source (every listing it provides)', noun: 'source' }
+    }),
+
+    /* ReportStates: ReportDto.State; ResolveReportRequest.State is one of reportClosedStates. */
+    reportStates: Object.freeze(['Open', 'Resolved', 'Dismissed', 'Duplicate']),
+    reportClosedStates: Object.freeze(['Resolved', 'Dismissed', 'Duplicate']),
+    reportOpenState: 'Open',
+    reportStateHelp: freezeMap({
+      Resolved: 'Resolved (action taken or correction made)',
+      Dismissed: 'Dismissed (no action needed)',
+      Duplicate: 'Duplicate (already reported)'
+    }),
+
+    /* ReportKinds: ReportDto.Kind. */
+    reportKinds: Object.freeze(['abuse', 'correction', 'takedown', 'broken_link', 'other']),
+
+    /* ReportTargetTypes: ReportDto.TargetType, and the moderation target each one maps to (ReportTargetTypes.ModerationTarget). */
+    reportTargetTypes: Object.freeze(['application', 'variant', 'version', 'source', 'download']),
+    reportTargetModeration: freezeMap({ application: 'application', variant: 'variant', version: 'version', source: 'source', download: 'observation' }),
+
+    /* IncidentStates and IncidentSeverities: IncidentDto. */
+    incidentStates: Object.freeze(['Open', 'Resolved']),
     incidentOpenState: 'Open',
+    incidentSeverities: Object.freeze(['Warning', 'Major', 'Critical']),
+
+    /* BackupStates and RestoreStatuses: BackupDto (written by deploy/backup.sh and deploy/restore-drill.sh). */
+    backupStates: Object.freeze(['Succeeded', 'Failed']),
+    restoreStatuses: Object.freeze(['Passed', 'Failed']),
+
+    /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. */
+    apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish']),
+    apiKeyScopeHelp: freezeMap({
+      'quota.high': 'Higher rate limits on the public API. No admin access.',
+      'admin.read': 'Read every admin view (Auditor role).',
+      'admin.operate': 'Sources, discovery, jobs and incidents (Operator role).',
+      'admin.moderate': 'Catalog moderation and reports (Moderator role).',
+      'admin.publish': 'Generate and roll back publications. Carries the Operator role, so it also allows everything admin.operate allows.'
+    }),
+
+    /* NotificationChannelKinds: NotificationChannelDto.Kind. */
+    notificationKinds: Object.freeze(['Telegram', 'Discord']),
+
+    /* LoginErrors: LoginResponse.Error (sent with 401; a successful sign-in is 200 with success true). */
+    loginErrors: Object.freeze(['invalid_credentials', 'mfa_required', 'invalid_code']),
+    loginErrorMessages: freezeMap({
+      invalid_credentials: 'Sign-in failed. Check your user name and password.',
+      mfa_required: 'Two-factor sign-in is on for this account. Enter the code from your authenticator app.',
+      invalid_code: 'That code was not accepted. Wait for the next code and try again.'
+    }),
+
+    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson (GitHub releases needs bundleId; the UI also asks for name). */
+    sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
+    sourceSettingsFormat: 'GitHubReleases',
+
+    /* SettingValues.Hidden: SettingDto.Value of a secret-looking key. */
+    hiddenSettingValue: '(hidden)',
+
+    /* AdminLimits. */
+    reasonMaxLength: 1000,
+    nameMaxLength: 200,
+    pollOverrideMin: 5,
+    pollOverrideMax: 1440,
+    settingValueMax: 4000,
+    sourceSettingsMaxBytes: 4096,
+    sourceSettingsTextMax: 200,
+
+    /* Auth routes (under apiBase). Request and response names are exactly those of AdminContracts.cs. */
+    auth: Object.freeze({
+      csrf: '/auth/csrf',
+      login: '/auth/login',
+      logout: '/auth/logout',
+      me: '/auth/me',
+      mfaSetup: '/auth/mfa/setup',
+      mfaEnable: '/auth/mfa/enable',
+      mfaDisable: '/auth/mfa/disable'
+    }),
+
     restoreRunbook: 'See docs/runbooks.md'
   });
 })();

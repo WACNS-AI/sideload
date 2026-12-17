@@ -1,5 +1,7 @@
 using System.Net;
 using Dapper;
+using System.Text.Json;
+using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.IntegrationTests.Infrastructure;
 using static IPAHub.IntegrationTests.Admin.AdminTestData;
@@ -220,5 +222,101 @@ public sealed class AdminCatalogApiTests(MySqlFixture db) : IClassFixture<MySqlF
         Assert.DoesNotContain("secret-signature", shown, StringComparison.Ordinal);
         Assert.StartsWith("https://dl.example.com/", shown, StringComparison.Ordinal);
         await (await mod.Get("/downloads?state=Wobbly")).AssertProblemAsync(HttpStatusCode.BadRequest);
+    }
+
+    [MySqlFact]
+    public async Task Report_list_filters_by_state_and_kind_on_the_server()
+    {
+        using var factory = new HostFactory(db);
+        using var auditor = factory.ClientAs("audrey", "Auditor");
+        long abuse, broken;
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            abuse = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Reports (Kind, TargetType, TargetId, Message, State, CreatedAt) VALUES ('abuse', 'download', 7, 'abusive listing', 'Open', UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """);
+            broken = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Reports (Kind, TargetType, TargetId, Message, State, CreatedAt) VALUES ('broken_link', 'version', 8, 'link is dead', 'Dismissed', UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """);
+        }
+
+        var abuseOnly = await (await auditor.Get("/reports?kind=ABUSE&limit=200")).JsonAsync(HttpStatusCode.OK);
+        var items = abuseOnly.GetProperty("items").EnumerateArray().ToList();
+        Assert.Contains(items, r => r.GetProperty("id").GetInt64() == abuse);
+        Assert.All(items, r => Assert.Equal("abuse", r.GetProperty("kind").GetString()));
+
+        var dismissedBroken = await (await auditor.Get("/reports?state=dismissed&kind=broken_link&limit=200")).JsonAsync(HttpStatusCode.OK);
+        var both = dismissedBroken.GetProperty("items").EnumerateArray().ToList();
+        Assert.Contains(both, r => r.GetProperty("id").GetInt64() == broken);
+        Assert.All(both, r =>
+        {
+            Assert.Equal("Dismissed", r.GetProperty("state").GetString());
+            Assert.Equal("broken_link", r.GetProperty("kind").GetString());
+        });
+
+        await (await auditor.Get("/reports?kind=spam")).AssertProblemAsync(HttpStatusCode.BadRequest);
+        await (await auditor.Get("/reports?state=Closed")).AssertProblemAsync(HttpStatusCode.BadRequest);
+    }
+
+    [MySqlFact]
+    public async Task Admin_app_read_shows_unpublished_apps_with_eligibility_and_merges()
+    {
+        using var factory = new HostFactory(db);
+        using var auditor = factory.ClientAs("audrey", "Auditor");
+        var bundle = Unique("com.adminread.");
+        var permitted = await SourceAsync(db.Db);
+        var unknownRights = await SourceAsync(db.Db, rights: RightsState.Unknown);
+        var app = await AppAsync(db.Db, bundle, "Hidden App");
+        var variant = await VariantAsync(db.Db, app, "default");
+        await ObservationAsync(db.Db, variant, permitted, "1.0", Eligibility.Excluded);
+        await ObservationAsync(db.Db, variant, unknownRights, "1.1", Eligibility.Eligible);
+        await ObservationAsync(db.Db, variant, unknownRights, "1.2", Eligibility.PendingReview);
+
+        // Nothing of it is public, but the admin read shows all of it.
+        Assert.Equal(HttpStatusCode.NotFound, (await auditor.GetAsync($"/api/v1/apps/{app}")).StatusCode);
+        var detail = await (await auditor.Get($"/catalog/apps/{app}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(bundle, detail.GetProperty("bundleId").GetString());
+        Assert.False(detail.GetProperty("publishable").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, detail.GetProperty("mergedIntoId").ValueKind);
+        var v = Assert.Single(detail.GetProperty("variants").EnumerateArray());
+        Assert.Equal(variant, v.GetProperty("id").GetInt64());
+        Assert.Equal(3, v.GetProperty("versionCount").GetInt32());
+        var elig = v.GetProperty("eligibility");
+        Assert.Equal(ListingEligibilities.All.Order(), elig.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(1, elig.GetProperty("Excluded").GetInt32());
+        Assert.Equal(1, elig.GetProperty("Eligible").GetInt32());
+        Assert.Equal(1, elig.GetProperty("PendingReview").GetInt32());
+        Assert.Equal(0, elig.GetProperty("TakenDown").GetInt32());
+        Assert.Equal(0, v.GetProperty("publishableObservations").GetInt32()); // the eligible one is on a source without rights
+        var sources = detail.GetProperty("sources").EnumerateArray().ToList();
+        Assert.Equal(2, sources.Count);
+        Assert.True(sources.Single(s => s.GetProperty("sourceId").GetInt64() == permitted).GetProperty("sourcePublishable").GetBoolean());
+        var noRights = sources.Single(s => s.GetProperty("sourceId").GetInt64() == unknownRights);
+        Assert.False(noRights.GetProperty("sourcePublishable").GetBoolean());
+        Assert.Equal(2, noRights.GetProperty("versionCount").GetInt32());
+
+        // Including the excluded observation on the permitted source makes the app publishable.
+        using var mod = factory.ClientAs("mo", "Moderator");
+        await (await mod.PostJson("/catalog/moderate", new { targetType = ModerationTargetTypes.Source, targetId = permitted, action = ModerationActions.Include, reason = "reviewed" }))
+            .JsonAsync(HttpStatusCode.OK);
+        detail = await (await auditor.Get($"/catalog/apps/{app}")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(detail.GetProperty("publishable").GetBoolean());
+        Assert.Equal(1, detail.GetProperty("variants")[0].GetProperty("publishableObservations").GetInt32());
+
+        // Merge: the merged app reports its target, the target lists it, and unmerge reverses both.
+        var target = await AppAsync(db.Db, bundle + ".target", "Target");
+        await (await mod.PostJson("/catalog/merge", new { sourceId = app, targetId = target, reason = "same app" })).JsonAsync(HttpStatusCode.OK);
+        detail = await (await auditor.Get($"/catalog/apps/{app}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(target, detail.GetProperty("mergedIntoId").GetInt64());
+        Assert.False(detail.GetProperty("publishable").GetBoolean());
+        var targetDetail = await (await auditor.Get($"/catalog/apps/{target}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal([app], targetDetail.GetProperty("mergedFromIds").EnumerateArray().Select(x => x.GetInt64()));
+        await (await mod.PostJson("/catalog/unmerge", new { applicationId = app, reason = "different apps" })).JsonAsync(HttpStatusCode.OK);
+        targetDetail = await (await auditor.Get($"/catalog/apps/{target}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(0, targetDetail.GetProperty("mergedFromIds").GetArrayLength());
+
+        await (await auditor.Get("/catalog/apps/999999999")).AssertProblemAsync(HttpStatusCode.NotFound);
     }
 }

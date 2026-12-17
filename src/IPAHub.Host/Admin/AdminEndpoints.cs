@@ -80,6 +80,9 @@ public static class AdminEndpoints
                 AdminHttp.ToHttp(await svc.SplitAsync(body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Moderate);
 
+        g.MapGet("/catalog/apps/{id:long}", async (long id, AdminCatalogService svc, CancellationToken ct) =>
+            AdminHttp.ToHttp(await svc.GetApplicationAsync(id, ct)));
+
         g.MapPatch("/catalog/apps/{id:long}", async (long id, CorrectApplicationRequest body, HttpContext ctx, AdminCatalogService svc,
                 CancellationToken ct) => AdminHttp.ToHttp(await svc.CorrectApplicationAsync(id, body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Moderate);
@@ -88,8 +91,8 @@ public static class AdminEndpoints
                 CancellationToken ct) => AdminHttp.ToHttp(await svc.UpdateVariantAsync(id, body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Moderate);
 
-        g.MapGet("/reports", async (string? state, string? cursor, int? limit, AdminCatalogService svc, CancellationToken ct) =>
-            AdminHttp.ToHttp(await svc.ListReportsAsync(state, cursor, limit, ct)));
+        g.MapGet("/reports", async (string? state, string? kind, string? cursor, int? limit, AdminCatalogService svc, CancellationToken ct) =>
+            AdminHttp.ToHttp(await svc.ListReportsAsync(state, kind, cursor, limit, ct)));
 
         g.MapPost("/reports/{id:long}/resolve", async (long id, ResolveReportRequest body, HttpContext ctx, AdminCatalogService svc,
                 CancellationToken ct) => AdminHttp.ToHttp(await svc.ResolveReportAsync(id, body, AdminHttp.Actor(ctx), ct)))

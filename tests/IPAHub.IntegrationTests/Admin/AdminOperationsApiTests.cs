@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Publication;
+using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.TestHost;
@@ -205,5 +206,74 @@ public sealed class AdminOperationsApiTests(MySqlFixture db) : IClassFixture<MyS
         var audit = await (await auditor.Get("/audit?action=incident.&actor=op")).JsonAsync(HttpStatusCode.OK);
         Assert.Contains(audit.GetProperty("items").EnumerateArray(), a => a.GetProperty("action").GetString() == "incident.resolve");
         await (await auditor.Get("/audit?from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z")).AssertProblemAsync(HttpStatusCode.BadRequest);
+    }
+
+    [MySqlFact]
+    public async Task Incident_state_filter_and_canonical_value_spellings()
+    {
+        using var factory = new HostFactory(db);
+        using var auditor = factory.ClientAs("audrey", "Auditor");
+        long open, resolved;
+        var channel = Unique("chan-");
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            open = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Incidents (Kind, DedupKey, Severity, State, Title, OpenedAt, LastSeenAt)
+                VALUES ('disk_usage', @key, 'critical', 'Open', 'Disk nearly full', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """, new { key = Unique("inc:") });
+            resolved = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Incidents (Kind, DedupKey, Severity, State, Title, OpenedAt, LastSeenAt, ResolvedAt)
+                VALUES ('dead_jobs', @key, 'Major', 'Resolved', 'Dead jobs', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """, new { key = Unique("inc:") });
+            await c.ExecuteAsync("""
+                INSERT INTO NotificationChannels (Kind, Name, SecretRef, Target, IsEnabled, CreatedAt)
+                VALUES ('discord', @channel, 'DISCORD_WEBHOOK', NULL, 0, UTC_TIMESTAMP(6))
+                """, new { channel });
+            await c.ExecuteAsync("""
+                INSERT INTO BackupHistory (StartedAt, FinishedAt, State, SizeBytes, Sha256, RestoreTestedAt, RestoreStatus, Note)
+                VALUES (UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'Failed', NULL, NULL, UTC_TIMESTAMP(6), 'Passed', @channel)
+                """, new { channel });
+        }
+
+        var onlyOpen = await (await auditor.Get("/incidents?state=open")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(onlyOpen.EnumerateArray(), i => i.GetProperty("id").GetInt64() == open);
+        Assert.DoesNotContain(onlyOpen.EnumerateArray(), i => i.GetProperty("id").GetInt64() == resolved);
+        Assert.All(onlyOpen.EnumerateArray(), i => Assert.Equal(IncidentStates.Open, i.GetProperty("state").GetString()));
+        var critical = onlyOpen.EnumerateArray().Single(i => i.GetProperty("id").GetInt64() == open);
+        Assert.Equal(IncidentSeverities.Critical, critical.GetProperty("severity").GetString());
+
+        var onlyResolved = await (await auditor.Get("/incidents?state=Resolved")).JsonAsync(HttpStatusCode.OK);
+        Assert.Contains(onlyResolved.EnumerateArray(), i => i.GetProperty("id").GetInt64() == resolved);
+        Assert.All(onlyResolved.EnumerateArray(), i => Assert.Equal(IncidentStates.Resolved, i.GetProperty("state").GetString()));
+        await (await auditor.Get("/incidents?state=Acknowledged")).AssertProblemAsync(HttpStatusCode.BadRequest);
+
+        var channels = await (await auditor.Get("/notifications")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(NotificationChannelKinds.Discord,
+            channels.EnumerateArray().Single(ch => ch.GetProperty("name").GetString() == channel).GetProperty("kind").GetString());
+        var backup = (await (await auditor.Get("/backups")).JsonAsync(HttpStatusCode.OK)).EnumerateArray()
+            .Single(b => b.GetProperty("note").GetString() == channel);
+        Assert.Contains(backup.GetProperty("state").GetString(), BackupStates.All);
+        Assert.Equal(RestoreStatuses.Passed, backup.GetProperty("restoreStatus").GetString());
+    }
+
+    [MySqlFact]
+    public async Task Audit_filters_run_on_the_server()
+    {
+        using var factory = new HostFactory(db);
+        using var owner = factory.ClientAs(Unique("own"), "Owner");
+        var key = Unique("audit.filter.");
+        await (await owner.PatchJson("/settings", new { key, value = "1", expectedVersion = 0, reason = "first" })).JsonAsync(HttpStatusCode.OK);
+        await (await owner.PatchJson("/settings", new { key, value = "2", expectedVersion = 1, reason = "second" })).JsonAsync(HttpStatusCode.OK);
+        var actor = owner.DefaultRequestHeaders.GetValues("X-Test-User").Single();
+
+        var byTarget = await (await owner.Get($"/audit?targetType=Setting&targetId={key}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(2, byTarget.GetProperty("items").GetArrayLength());
+        var byActorAndPrefix = await (await owner.Get($"/audit?actor={actor}&action=settings.")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(2, byActorAndPrefix.GetProperty("items").GetArrayLength());
+        Assert.All(byActorAndPrefix.GetProperty("items").EnumerateArray(), a => Assert.Equal("settings.update", a.GetProperty("action").GetString()));
+        var none = await (await owner.Get($"/audit?actor={actor}&action=source.")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(0, none.GetProperty("items").GetArrayLength());
     }
 }
