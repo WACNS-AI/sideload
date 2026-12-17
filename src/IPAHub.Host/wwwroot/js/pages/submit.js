@@ -41,7 +41,9 @@
         var $done = $('#submit-result').empty().removeClass('d-none');
         $done.append(
           el('h2', { cls: 'h5', attrs: { tabindex: '-1', id: 'submit-result-title' }, text: 'Thank you, your submission was received' }),
-          el('p', { text: 'Reference #' + res.candidateId + ' · review state: ' + IH.fmt.words(res.state) }),
+          // Every accepted submission, new or repeated, gets the same answer: the server tells nothing about earlier submissions.
+          el('p', { text: 'Received — a person reviews every submission.' }),
+          el('p', { cls: 'text-body-secondary small', text: 'Reference #' + res.candidateId }),
           res.message ? el('p', { cls: 'mb-0', text: res.message }) : null
         );
         document.getElementById('submit-result-title').focus();

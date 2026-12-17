@@ -22,14 +22,28 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /sources/{id}/apps | Page&lt;AppSummary&gt; | the `/apps` filters except `source`; a non-empty `q` counts against the search budget |
 | GET | /updates | Page&lt;UpdateDto&gt; | newest first; `category, days` |
 | GET | /statistics | StatisticsDto | |
-| GET | /status | StatusDto + `commit` | also served as `/status.json`; `Cache-Control: public, max-age=60`. `commit` is the running build's commit (`APP_COMMIT`, null when unset). 503 problem details with `status: "down"`, `database: "down"`, `generatedAt` and `commit` when the database is unreachable (no stale figures) |
+| GET | /status | StatusDto | also served as `/status.json`; `Cache-Control: public, max-age=60`. `StatusDto.commit` is the running build's commit (`APP_COMMIT`, null when unset; also in `/health/ready`). 503 problem details with `status: "down"`, `database: "down"`, `generatedAt` and `commit` when the database is unreachable (no stale figures) |
 | GET | /publications | PublicationDto[] | last 20 |
 | GET | /repositories | RepositoryLinkDto[] | every file of the current publication with its URL |
-| POST | /sources/submit | SubmitSourceResponse | policy `submit`; creates a DiscoveryCandidate (never a source) |
+| POST | /sources/submit | 202 SubmitSourceResponse | policy `submit`; creates a DiscoveryCandidate (never a source). See "Source submissions" |
 | POST | /reports | ReportResponse | policy `submit` |
 | GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sources, verified`; policy `custom-repo` |
 
 Only published listings are visible (same eligibility as exports: `PublicationPolicy`).
+
+### Source submissions (POST /sources/submit)
+
+SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be an absolute https URL to a public host,
+`rightsConfirmed` must be true (400 problem details otherwise).
+
+- **202** SubmitSourceResponse `{ candidateId, state, message }` for a new URL **and** for a repeated submission of the
+  same URL (the existing candidate's id is returned; nothing is queued twice). `state` is always `Received` and
+  `message` is always the same sentence, whatever happened to an earlier submission: the candidate's internal review
+  state (approved, rejected, duplicate) is never revealed. The URL of a source that is not public (pending,
+  quarantined, blocked, retired) is answered the same way.
+- **409** problem details ("Already listed") only when the URL, or an alias of it, is a source the public `/sources`
+  directory already lists.
+- 429 after 5 submissions per hour per client network (policy `submit`).
 
 ### AppSummary and AppDetail times
 
@@ -105,8 +119,9 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | GET | /admin/downloads | admin.read | Page&lt;DownloadHealthDto&gt; `state` |
 | GET | /admin/publications | admin.read | PublicationDto[] |
 | GET | /admin/publications/{id}/files | admin.read | PublicationFileDto[] |
-| POST | /admin/publications/generate | admin.publish | ReasonRequest → 202 QueuedView |
-| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest → RollbackView |
+| POST | /admin/publications/generate | admin.publish | ReasonRequest → 202 QueuedView. Marks the catalog dirty and queues a publication even when nothing changed; also **ends a rollback pin** (audited `publication.generate` with the pinned id): fix forward, then generate |
+| POST | /admin/publications/{id}/rollback | admin.publish | ReasonRequest → RollbackView `{ publication, republishQueued }`: restores that generation and **pins** it; `republishQueued` is always false (a rollback never queues a publication). 404 unknown publication; 409 problem details when the rollback is refused (see "Publication rollback and pin") |
+| POST | /admin/publications/unpin | admin.publish | ReasonRequest → 202 QueuedView: removes the rollback pin, marks the catalog dirty and queues a publication now, so the live catalog is published again. Audited `publication.unpin` (before: pinned id, time, actor). 400 without a reason; 409 when publication is not pinned |
 | GET | /admin/jobs | admin.read | Page&lt;JobDto&gt; `state, type` |
 | POST | /admin/jobs/{id}/retry, /admin/jobs/{id}/cancel | admin.operate | ReasonRequest |
 | GET | /admin/audit | admin.read | Page&lt;AuditDto&gt; `actor` (exact), `action` (prefix: `catalog.` lists every catalog action), `targetType` (exact), `targetId` (exact), `from`, `to` (UTC ISO 8601) |
@@ -152,6 +167,27 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 
 Incident kinds are produced by the operations checks and are informational: `source_failing`, `publication_stale`,
 `disk_usage`, `dead_jobs`, `backup_stale`.
+
+### Publication rollback and pin
+
+A rollback switches the live pointer back to an earlier generation and pins it, so the scheduler does not rebuild the
+catalog that produced the bad export a minute later (`PublicationService.RollbackAsync`, `MySqlPublicationControl`).
+
+- **The pin field.** The pin is the system setting `Publication:PinnedGeneration`: its `value` is the pinned
+  publication's id, `updatedAt` and `updatedBy` say when and by whom. It is listed by `GET /admin/settings`. While it
+  exists, the pinned publication is the `Current` one in `GET /admin/publications`, newer generations stay `Superseded`
+  or `RolledBack`, and automatic publishing is held. A hand-edited value that is not a publication id pins nothing and
+  is removed.
+- **Ending the pin.** `POST /admin/publications/unpin` or `POST /admin/publications/generate` (both queue a
+  publication). The pin is also released automatically when a takedown, an exclusion or a source revocation (rights
+  revoked or restricted, quarantine, block) is recorded after the pinned generation was built (the scheduler then
+  publishes the live catalog at once), or when the pinned publication is no longer current or its files are gone.
+- **Rollback 409 cases** (problem details, nothing changes):
+  - a takedown, an exclusion or a source revocation was recorded after the requested generation was built: an
+    emergency takedown overrides rollback eligibility; restore a newer generation or fix forward;
+  - a publication is being generated (the rollback waits up to 15 s for the publication lock): retry when it has finished;
+  - the publication was never current (state `Building`, `Validated` or `Failed`) or its generation folder has been pruned;
+  - no publication control is configured (never in the shipped host).
 
 ### Limits (AdminLimits)
 

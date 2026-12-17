@@ -33,9 +33,23 @@ Publication generations are immutable; the live one is a pointer (`/data/publica
 1. Admin UI -> Publications -> pick the last good generation -> **Rollback** (or
    `POST /api/v1/admin/publications/{id}/rollback` with a reason). The pointer switch is atomic; clients get the old
    files on their next request.
-2. Find the cause (exporter change, bad source data), fix forward, then `POST /admin/publications/generate`.
-3. Emergency takedown always wins over rollback: a rolled-back generation must not reintroduce taken-down entries
-   (see "Emergency takedown"). Regenerate after a takedown instead of rolling back past it.
+2. The rollback **pins** that generation: automatic publishing is held, so the scheduler does not rebuild the bad
+   export a minute later. Listings added or changed since then stay out of the exports while the pin holds. The pin is
+   the setting `Publication:PinnedGeneration` (admin UI -> Settings, or `GET /admin/settings`; its value is the pinned
+   publication id) and the Publications page shows it.
+3. Find the cause (exporter change, bad source data), fix forward, then end the pin with either
+   `POST /admin/publications/generate` (queues a publication of the fixed catalog and removes the pin) or
+   `POST /admin/publications/unpin` (Publications page -> resume automatic publishing; also queues a publication).
+   Both need a reason and are audited (`publication.generate`, `publication.unpin`).
+4. Emergency takedown always wins over rollback:
+   - A rollback **past a takedown is refused** (409): when a takedown, an exclusion or a source revocation (rights
+     revoked or restricted, quarantine, block) was recorded after the requested generation was built, it cannot be
+     restored. Pick a newer generation, or fix forward and generate.
+   - A takedown, exclusion or source revocation recorded **while a generation is pinned releases the pin**: the
+     scheduler publishes the live catalog at once, so the taken-down entry leaves the exports without anyone having
+     to unpin (see "Emergency takedown").
+   - A rollback is also refused while a publication is being generated (retry when it has finished) and for a
+     generation that has been pruned (`Publication:KeepGenerations`).
 
 ## Bad deploy
 
@@ -223,6 +237,47 @@ it). Every counter restarts 24 hours after its last failure.
 A lost password is not a lockout: another Owner resets it in the admin UI. When no Owner account exists at all, the
 next start re-arms the `owner` account with `ADMIN_INITIAL_PASSWORD` (`AdminBootstrapOptions`).
 
+## Lost authenticator or lost key ring
+
+Symptoms: a user with MFA cannot produce a valid code (phone lost or reset), or every MFA user fails the second factor
+after the Data Protection key ring (`/opt/sideload/data/keys`) was lost and could not be restored (see "VM loss"):
+the TOTP secrets in the database are encrypted with that ring and cannot be read without it. Sign-in answers
+`invalid_code`; repeated attempts lead to the lockout above.
+
+1. **Another Owner can sign in**: admin UI -> Users -> the user -> reset MFA, or
+   `POST /api/v1/admin/users/{id}/mfa/reset` with `{ "reason": "..." }` (204). It turns MFA off, clears the active and
+   pending TOTP secrets and rotates the user's security stamp (all their sessions end); audited `user.mfa.reset`. Nobody
+   can reset their own MFA this way (409; with a working code use `/auth/mfa/disable`). The user signs in with the
+   password and enrols again (`/auth/mfa/setup` with the password, then `/auth/mfa/enable` with the password and a
+   code). If their network was locked meanwhile, unlock it as in "Locked out of the admin UI".
+2. **No Owner can sign in** (typically the only Owner lost the authenticator, or the key ring is gone): recover through
+   the owner bootstrap. When no account holds the Owner role, the next start re-arms the account named `owner` with
+   the current `ADMIN_INITIAL_PASSWORD` and **clears its MFA** (MFA off, TOTP secrets cleared, failure counters and
+   locks reset, new security stamp).
+
+   ```bash
+   # 1. Remove every Owner role row (roles are stored by name). Note who held it, to grant it back afterwards.
+   printf "SELECT u.Id, u.UserName FROM Users u JOIN UserRoles r ON r.UserId = u.Id WHERE r.Role = 'Owner';\n" | dbsql
+   printf "DELETE FROM UserRoles WHERE Role = 'Owner';\n" | dbsql
+   # 2. Restart the app: the start-up task finds no Owner and re-arms "owner" from Admin__InitialPassword.
+   dc restart sideload-app
+   dc logs --since 5m sideload-app | grep -i 'owner'     # "Created the initial Owner account 'owner' ..."
+   ```
+
+   `Admin__InitialPassword` comes from `ADMIN_INITIAL_PASSWORD` in `/opt/sideload/.env` (the GitHub secret). If you no
+   longer know it, set a new secret (at least 12 characters) and run the deploy workflow instead of the restart: it
+   rewrites `.env` and recreates the container with the new value, and the same start-up task re-arms `owner`.
+   Then sign in as `owner` with that password, change the password at once, enrol MFA again, and give the Owner role
+   back to the accounts listed in step 1 (admin UI -> Users).
+
+   Side effects while no account is an Owner: every API key stops authenticating (a key works only while its creator
+   is an Owner) until its creator is an Owner again. Only the account named `owner` is re-armed; when the lost Owner
+   had another name, the bootstrap creates (or re-arms) `owner` beside it, and that account's MFA is then reset by
+   `owner` through step 1. With a lost key ring, every other MFA user needs the reset of step 1 too (or the bulk
+   `UPDATE` in "VM loss", step 4).
+3. **Locked out, MFA intact** (too many failures, the code still works): this is not an MFA problem; use
+   `--unlock-user` from "Locked out of the admin UI".
+
 ## Credential leak
 
 Rotate the leaked secret, then look for misuse (audit log, `/var/log/auth.log`, GitHub audit log).
@@ -248,7 +303,8 @@ A rights holder, the publisher or the owner asks for an entry or a source to be 
 1. Moderation: admin UI -> Catalog -> the listing or variant -> takedown, with the request as reason
    (`POST /api/v1/admin/catalog/moderate`). For a whole source: set its rights state to `Revoked` and quarantine it.
 2. Publish immediately: `POST /api/v1/admin/publications/generate`. Takedowns override grace periods and rollback
-   eligibility: never roll back to a generation that still contains the entry.
+   eligibility: a rollback to a generation built before the takedown is refused (409), and a rollback pin that holds
+   such a generation is released by the takedown itself (the scheduler then publishes at once).
 3. Once the new generation is live, `/g/{generation}/...` refuses every generation created before the takedown (404),
    for listing takedowns/exclusions and for source-level revocation (rights revoked or restricted, quarantine, block).
    Older generation folders stay on disk for rollback only; delete them

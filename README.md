@@ -98,7 +98,7 @@ is silent, the Options class.
 | `Database:MigrateOnStart` | true | Apply migrations at start-up (the deploy also runs `--migrate` first, after a backup). | `src/IPAHub.Host/Program.cs` |
 | `Storage:Root` | `data` (production `/data`) | Root of publications and source snapshots; one filesystem so renames are atomic. | `StorageOptions` (`src/IPAHub.Infrastructure/Storage/FilePublicationStore.cs`) |
 | `Storage:SnapshotsPerSource` | 5 | Raw upstream snapshots kept per source. | `StorageOptions` |
-| `Fetcher:UserAgent` | `IPAHub/1.0 (+metadata aggregator; ...)` | Outbound User-Agent. | `FetcherOptions` (`src/IPAHub.Infrastructure/Http/SafeFetcher.cs`) |
+| `Fetcher:UserAgent` | `Sideload/1.0 (+https://sideload.wacns.com; metadata aggregator)` | Outbound User-Agent. | `FetcherOptions` (`src/IPAHub.Infrastructure/Http/SafeFetcher.cs`) |
 | `Fetcher:GlobalConcurrency` | 4 | Concurrent upstream requests overall. | `FetcherOptions` |
 | `Fetcher:PerHostConcurrency` | 2 | Concurrent requests per upstream host. | `FetcherOptions` |
 | `Fetcher:MaxRedirects` | 5 | Redirect hops, each re-validated. | `FetcherOptions` |
@@ -121,7 +121,7 @@ is silent, the Options class.
 | `Publication:RepositoryIdentifier` | `com.wacns.sideload` | Identifier in the exported repositories (installers key a repository by it: do not change it once published). | `PublicationOptions` |
 | `Publication:BaseUrl` | `http://localhost:8080` (production: `PUBLIC_BASE_URL`, required) | Public base URL of the exports. | `PublicationOptions` |
 | `Publication:IconUrl` | null (not in `appsettings.json`) | Repository icon URL. SideStore and Feather use it for apps without an icon; when unset they use `{BaseUrl}/img/app-placeholder.png`. | `PublicationOptions` |
-| `Publication:Description` | built-in sentence | Repository description. | `PublicationOptions` |
+| `Publication:Description` | `Sideload by WACNS: an aggregated iOS app repository. Listings link to their original, authorized upstream downloads.` | Repository description. | `PublicationOptions` |
 | `Publication:Website` | null (not in `appsettings.json`) | Repository website. | `PublicationOptions` |
 | `Publication:KeepGenerations` | 10 | Sealed publication generations kept for rollback. | `PublicationOptions` |
 | `Publication:CoalesceSeconds` | 60 | Wait after the catalog turns dirty before publishing. | `PublicationOptions` |
@@ -177,12 +177,13 @@ is silent, the Options class.
 | `Notifications:MaxAttempts` | 8 | Delivery attempts per notification. | `NotificationOptions` |
 | `Notifications:BatchSize` | 50 | Outbox rows per delivery run. | `NotificationOptions` |
 | `Notifications:TimeoutSeconds` | 15 | Timeout per Telegram/Discord request. | `NotificationOptions` |
-| `Notifications:SecretRefPrefix` | `Notifications:` | A channel's secret reference must name a key under this prefix (e.g. `Notifications__TelegramToken` in the environment); secrets are never stored in the database or in `appsettings.json`. | `NotificationOptions` |
+| `Notifications:SecretRefPrefix` | `Notifications:` | A channel's secret reference must name a key under this prefix (e.g. `Notifications:TelegramBotToken`, set as `Notifications__TelegramBotToken` in the environment; `deploy/compose.yml` passes `Notifications__TelegramBotToken` and `Notifications__DiscordWebhookUrl` from the optional `.env` values `TELEGRAM_BOT_TOKEN` and `DISCORD_WEBHOOK_URL`); secrets are never stored in the database or in `appsettings.json`. | `NotificationOptions` |
 | `Metrics:Enabled` | false | Serve Prometheus text on `/metrics`. | `MetricsOptions` |
 | `Metrics:AllowedNetworks` | `[]` | CIDRs allowed to scrape `/metrics` besides loopback. | `MetricsOptions` |
 | `Security:RevalidateSeconds` | 60 | How often a cookie session is re-checked against the user's security stamp, disabled flag and roles. | `SecurityOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
 | `Security:ApiKeyTouchSeconds` | 300 | Minimum time between `LastUsedAt` writes for one API key. | `SecurityOptions` |
-| `Security:TotpIssuer` | `IPAHub` | Issuer shown in authenticator apps. | `SecurityOptions` |
+| `Security:MaxSessionHours` | 24 | Absolute lifetime of a cookie session from sign-in, however actively it is used (sliding renewal never extends past it; the idle expiry is 8 hours); 0 or less: no absolute limit. | `SecurityOptions` |
+| `Security:TotpIssuer` | `Sideload by WACNS` | Issuer shown in authenticator apps. | `SecurityOptions` |
 | `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
 | `Admin:SystemMetrics:ProcStatPath` | `/proc/stat` | CPU sample source for the admin overview. | `SystemMetricsOptions` (`src/IPAHub.Infrastructure/Admin/SystemMetrics.cs`) |
 | `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |

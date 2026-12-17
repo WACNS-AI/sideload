@@ -99,6 +99,8 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `ADMIN_INITIAL_PASSWORD` | secret | yes | At least 12 characters. Creates the owner account on the first start; you sign in with it, then change it. |
 | `TUNNEL_TOKEN` | secret | yes | From step 1. |
 | `BACKUP_PASSPHRASE` | secret | no, but strongly advised | When set, backups (dumps and key ring archives) are encrypted (AES-256-CBC, PBKDF2), and the key ring archive is copied off-site too. Keep a copy in your password manager. |
+| `TELEGRAM_BOT_TOKEN` | secret | no | Telegram bot token (`123456789:AA...` from @BotFather). Written into `.env` and passed to the app as `Notifications__TelegramBotToken`: notification channels (and database outage alerts) whose `SecretRef` is `Notifications:TelegramBotToken` deliver with it ([operations.md](operations.md#monitoring)). Empty when unset. |
+| `DISCORD_WEBHOOK_URL` | secret | no | Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`). Passed to the app as `Notifications__DiscordWebhookUrl` for channels whose `SecretRef` is `Notifications:DiscordWebhookUrl`. Empty when unset. |
 | `PUBLIC_BASE_URL` | variable | yes | `https://sideload.wacns.com` (no trailing slash). Written into every export. |
 | `RCLONE_REMOTE` | variable | no | Off-site backup target such as `r2:sideload-backups` (rclone must be installed and configured for root on the server). |
 | `SIDELOAD_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
@@ -116,6 +118,13 @@ bash scripts/new-secrets.sh --backup-passphrase   # optional, later
 ```
 
 The script never overwrites an existing secret and prints only names.
+
+The optional notification secrets (`TELEGRAM_BOT_TOKEN`, `DISCORD_WEBHOOK_URL`) are not handled by the script: set them
+with `gh secret set TELEGRAM_BOT_TOKEN` / `gh secret set DISCORD_WEBHOOK_URL` (the value is read from the prompt or
+stdin, never from the command line) and deploy. The deploy job refuses a value that does not look like a bot token or
+a `https://discord.com/api/webhooks/...` URL, writes it into `.env`, and `deploy/compose.yml` hands it to the app.
+Deleting the secret and deploying again removes it. A notification channel then refers to it by key, never by value
+(docs/operations.md, "Monitoring").
 
 ## First deploy
 
