@@ -310,7 +310,7 @@ public class InstallerExporterTests
         Assert.True(adapter.Detect(doc.RootElement) >= 50);
         var parsed = adapter.Parse(doc.RootElement, ParseLimits.Default);
         // Formats that keep every variant list a bundle ID more than once; the adapter reports that as information only.
-        Assert.Empty(parsed.Issues.Where(i => i.Code != "duplicate_bundle_id"));
+        Assert.DoesNotContain(parsed.Issues, i => i.Code != "duplicate_bundle_id");
         Assert.Equal("IPAHub Test", parsed.Meta.Name);
         Assert.Equal("v2", parsed.Meta.SchemaVersion);
 
