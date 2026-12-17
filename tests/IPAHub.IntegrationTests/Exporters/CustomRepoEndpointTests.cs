@@ -9,6 +9,7 @@ using IPAHub.Domain;
 using IPAHub.Host.Api;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -27,7 +28,8 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
     /// <summary>
     /// The public API module will call AddCustomRepos/MapCustomRepos; until it is wired this test registers the
     /// services and maps the endpoint in its own router in front of the host pipeline (rate limiter included). That
-    /// router answers /custom/* first, so the test also works once the module maps the route itself.
+    /// router answers /custom/* first and is excluded from the OpenAPI description; the endpoint has no name, so a
+    /// second mapping by the module adds no duplicate name.
     /// </summary>
     private sealed class MapCustomReposFirst : IStartupFilter
     {
@@ -35,7 +37,13 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         {
             app.UseRouting();
             app.UseRateLimiter();
-            app.UseEndpoints(e => e.MapCustomRepos());
+            app.UseEndpoints(e =>
+            {
+                // Kept out of the OpenAPI description so it never duplicates the module's own mapping there.
+                var group = e.MapGroup("");
+                group.ExcludeFromDescription();
+                group.MapCustomRepos();
+            });
             next(app);
         };
     }
@@ -181,6 +189,9 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         var games = JsonDocument.Parse(await client.GetStringAsync("/custom/scarlet.json?categories=games")).RootElement;
         Assert.Contains(games.GetProperty("Games").EnumerateArray(), a => a.GetProperty("bundleID").GetString() == $"com.{prefix}.app1");
         Assert.False(games.TryGetProperty("Other", out _));
+
+        // The host's OpenAPI document still builds with the extra router in place.
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/openapi/v1.json")).StatusCode);
 
         // HEAD answers headers only.
         var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/custom/livecontainer.json?limit=1"));

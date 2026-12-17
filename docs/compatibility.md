@@ -11,12 +11,12 @@ A repository that imports cleanly says nothing about whether the apps it lists r
 
 | Installer | File | Format reference | Fields we write | Unique bundle ids required | Real-device import tested |
 |---|---|---|---|---|---|
-| AltStore Classic | `repo.json`, `repo.altstore.json`, category editions | [AltStore "Make a Source"][altstore] (official docs) | Source: `name`, `identifier`, `subtitle`, `description`, `iconURL`, `website`, `tintColor`, `sourceURL`, `apps`, `news` (empty). App: `name`, `bundleIdentifier`, `developerName`, `subtitle`, `localizedDescription`, `iconURL`, `category`, `screenshots`, `versions[]` (`version`, `buildVersion`, `date`, `localizedDescription`, `downloadURL`, `size`, `minOSVersion`, `sha256`), legacy flat `version`, `versionDate`, `downloadURL`, `size`, empty `appPermissions` | Yes. The docs say a bundle identifier must be unique within a source. We keep the most recently updated variant | Not tested |
+| AltStore Classic | `repo.json`, `repo.altstore.json`, category editions | [AltStore "Make a Source"][altstore] (official docs) | Source: `name`, `identifier`, `subtitle`, `description`, `iconURL`, `website`, `tintColor`, `sourceURL`, `apps`, `news` (empty). App: `name`, `bundleIdentifier`, `developerName`, `subtitle`, `localizedDescription`, `iconURL`, `category`, `screenshots`, `versions[]` (`version`, `buildVersion`, `date`, `localizedDescription`, `downloadURL`, `size`, `minOSVersion`, `sha256`), legacy flat `version`, `versionDate`, `downloadURL`, `size`, empty `appPermissions` | Yes. The docs say a bundle identifier must be unique within a source. We keep the most recently updated variant. (`identifier` and `sourceURL` are not on the current docs page. We write them for older AltStore Classic clients and for SideStore, which reads `identifier`.) | Not tested |
 | AltStore (all variants) | `repo.full.json` | Same as above | Same as AltStore | No, deliberately. Every variant is kept, so installers that enforce uniqueness may reject or collapse this file | Not tested |
 | SideStore | `repo.sidestore.json` | SideStore source code [`StoreApp.swift`][ss-app], [`AppVersion.swift`][ss-ver], [`FetchSourceOperation.swift`][ss-fetch] | Same as AltStore | Yes. SideStore keeps the first app per bundle ID and drops the rest. We apply the AltStore rule first, so which variant survives is decided by us, not by file order | Not tested |
 | LiveContainer | `repo.livecontainer.json` | LiveContainer source code [`LCAltStoreSourcesView.swift`][lc] | AltStore fields plus `screenshotURLs` (the only screenshot key LiveContainer reads) and `buildNumber` in each version (the key it reads the build from). `size` is left out when unknown | No. Each app gets its own UUID, so every variant is kept | Not tested |
-| Feather | `repo.feather.json` | Feather source code [`AltSourceKit/…/ASRepository.swift`][feather] | AltStore fields. `size` is left out when unknown | No. AltSourceKit identifies apps by bundle ID plus download URL and rejects nothing, so every variant is kept | Not tested |
-| KSign | `repo.ksign.json` | KSign source code [`AltSourceKit/…/ASRepository.swift`][ksign]: the same decoder as Feather | AltStore fields plus the ESign-style flat `versionDescription` alongside `version`, `versionDate`, `downloadURL` and `size`. `size` is left out when unknown | No (same decoder as Feather). Every variant is kept | Not tested |
+| Feather | `repo.feather.json` | Feather source code [`AltSourceKit/…/ASRepository.swift`][feather] | AltStore fields. `size` is left out when unknown | Not rejected by the decoder, so every variant is kept. How the app lists duplicates is unverified (see notes) | Not tested |
+| KSign | `repo.ksign.json` | KSign source code [`AltSourceKit/…/ASRepository.swift`][ksign]: the same decoder as Feather | AltStore fields plus the ESign-style flat `versionDescription` alongside `version`, `versionDate`, `downloadURL` and `size`. `size` is left out when unknown | Not rejected by the decoder (same as Feather), so every variant is kept. How the app lists duplicates is unverified | Not tested |
 | ESign | `repo.esign.json` | No official specification. Community sample sources: [DouDuo][es1], [CN-CodeMan/AppStore][es2], [IPALibrary][es3], [Minecraft_Downloads][es4] | Source: `name`, `identifier`, `sourceURL`, `sourceicon`, `message`, `payURL` (empty), `unlockURL` (empty), `apps`. App (one entry per listing, its latest build): `name`, `bundleIdentifier`, `version`, `versionDate` (`yyyy-MM-dd`), `versionDescription`, `subtitle`, `localizedDescription`, `downloadURL`, `iconURL`, `size` (string of bytes) | No. The samples repeat bundle IDs (one entry per build), so every variant is kept | Not tested |
 | Scarlet | `repo.scarlet.json` | No official specification. Sample repositories [`repo.json`][sc1] and [`scarlet.json`][sc2] in DebianArch64/Scarlet | `META` (`repoName`, `repoIcon`) and one array per section. Item: `name`, `version`, `down`, `category`, `bundleID`, `icon`, `dev`, `description`, `changelog`, `screenshots` | No. The samples repeat bundle IDs, so every variant is kept | Not tested |
 
@@ -31,9 +31,10 @@ distinguishable in installers that keep them all (`ExportJson.DisplayName`).
   reads `0` back as unknown.
 - `appPermissions` is required by AltStore and is written as `{}`, because we do not know the entitlements. AltStore
   compares permissions with the downloaded IPA, so it may refuse an install whose IPA declares permissions.
-- All editions share the repository `identifier`. AltStore Classic tells sources apart by identifier, so it may not
-  let a user add two editions (for example `repo.games.json` and `repo.apps.json`) side by side. Custom repositories
-  get their own identifier (see below).
+- All editions share the repository `identifier`. Community AltStore documentation describes `identifier` as what
+  keeps one source separate from another. That suggests AltStore Classic may not let a user add two editions (for
+  example `repo.games.json` and `repo.apps.json`) side by side. This is unverified: the current official page does not
+  list `identifier`. Custom repositories get their own identifier (see below).
 
 ### SideStore
 
@@ -45,8 +46,10 @@ each app, and `date`, `downloadURL` and `size` on each version. A missing requir
 - An app with no icon gets the repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
   configured, the app is left out of this file.
 - `developerName` falls back to `Unknown` and `localizedDescription` to the app name, as in the AltStore file.
-- `tintColor` is accepted without `#` (the decoder strips non-alphanumerics) and `appPermissions: {}` decodes to
-  no permissions.
+- `tintColor` is accepted without `#` (the decoder strips non-alphanumerics). `appPermissions: {}` decodes to no
+  permissions: both the entitlement and privacy parsers return an empty list when their key is absent
+  ([`AppPermission.swift`][ss-perm]).
+- SideStore takes the source's identity from its URL. The `identifier` field becomes a group id.
 
 ### Feather and KSign
 
@@ -58,6 +61,9 @@ non-empty `marketplaceID` (AltStore PAL) is rejected. We never write that field.
 - Feather decodes the app's `iconURL` as required. Apps without an icon get the repository icon, or are left out
   when none is configured (same rule as SideStore).
 - KSign decodes `iconURL` optionally (`try?`), so the field is simply omitted when unknown.
+- Duplicate bundle IDs are not rejected while decoding. The decoded `App` is `Identifiable` with its id taken from
+  `bundleIdentifier`, though, so whether both variants show up correctly in the app's lists is unverified until
+  someone tests it on a device.
 - The task described KSign as ESign-style. Its source code shows the AltSourceKit decoder, which reads the AltStore
   `versions[]` shape *and* the ESign-style flat app fields. The KSign export therefore writes both, so it works
   with either reading. KSign can also import ESign-encrypted lists of source URLs; that is a list of repositories, not a
@@ -82,7 +88,9 @@ Unverified conventions:
 
 - Every sample gives `size`. We omit it when unknown instead of writing a guess. Whether ESign accepts an entry
   without `size` is **unverified**.
-- `versionDate` is written date-only (`2026-11-20`), the form most samples use. It is omitted when unknown.
+- `versionDate` is written date-only (`2026-11-20`). The samples use both forms: the CN-CodeMan sample is date-only,
+  and the other three use full timestamps with a numeric offset. Which forms ESign accepts is **unverified**. The
+  date-only form loses only the time of day. It is omitted when unknown.
 - `iconURL` is omitted when unknown.
 
 ### Scarlet
@@ -144,6 +152,7 @@ The links are pinned to the commits that were read.
 [altstore]: https://faq.altstore.io/developers/make-a-source
 [ss-app]: https://github.com/SideStore/SideStore/blob/452e5f97796e8feae1725e7b15f4b1b0923c8a08/AltStore/Core/Model/StoreApp.swift
 [ss-ver]: https://github.com/SideStore/SideStore/blob/452e5f97796e8feae1725e7b15f4b1b0923c8a08/AltStore/Core/Model/AppVersion.swift
+[ss-perm]: https://github.com/SideStore/SideStore/blob/452e5f97796e8feae1725e7b15f4b1b0923c8a08/AltStore/Core/Model/AppPermission.swift
 [ss-fetch]: https://github.com/SideStore/SideStore/blob/452e5f97796e8feae1725e7b15f4b1b0923c8a08/SideStore/Core/Operations/StandaloneOperations/FetchSourceOperation.swift
 [lc]: https://github.com/LiveContainer/LiveContainer/blob/5c4900e1f20d802c043646f55c93c66dcd131db0/LiveContainerSwiftUI/Views/LCAltStoreSourcesView.swift
 [feather]: https://github.com/khcrysalis/Feather/blob/dcd33d8483120d6c59cf20add4993e9920c39226/AltSourceKit/Sources/AltSourceKit/Models/ASRepository.swift

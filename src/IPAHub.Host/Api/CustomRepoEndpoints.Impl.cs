@@ -1,5 +1,6 @@
 using IPAHub.Application.Publication.Custom;
 using IPAHub.Host.Shared;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Net.Http.Headers;
 
@@ -28,11 +29,11 @@ public static partial class CustomRepoEndpoints
     {
         app.MapMethods("/custom/{installer}.json", [HttpMethods.Get, HttpMethods.Head], HandleAsync)
             .RequireRateLimiting(RateLimits.CustomRepo)
-            .WithName("CustomRepository")
             .WithSummary("Installer-specific repository filtered by category, freshness, score, sources and verification.");
     }
 
-    private static async Task<IResult> HandleAsync(string installer, HttpContext ctx, CustomExportService service, CancellationToken ct)
+    private static async Task<IResult> HandleAsync(string installer, HttpContext ctx, [FromServices] CustomExportService service,
+        CancellationToken ct)
     {
         var parsed = CustomRepoQueryParser.Parse(installer, ctx.Request.Query);
         if (parsed.UnknownInstaller)
