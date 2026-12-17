@@ -18,7 +18,7 @@ namespace IPAHub.IntegrationTests.Catalog;
 /// Moderation that sticks across ingestion and merges that never make listings vanish (spec §8, §10, §11), against real
 /// MySQL. The class shares one database, so every test uses its own bundle ids and sources.
 /// </summary>
-public sealed class CatalogIntegrityTests(MySqlFixture db) : IClassFixture<MySqlFixture>
+public sealed class CatalogIntegrityTests(MySqlFixture db, Xunit.Abstractions.ITestOutputHelper output) : IClassFixture<MySqlFixture>
 {
     private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 1, 12, 0, 0, TimeSpan.Zero));
     private static readonly AdminActor Actor = new("integration-test", null, null);
@@ -316,6 +316,29 @@ public sealed class CatalogIntegrityTests(MySqlFixture db) : IClassFixture<MySql
         {
             await using var c = await db.Db.OpenAsync(CancellationToken.None);
             await c.ExecuteAsync("UPDATE Applications SET MergedIntoId = NULL WHERE Id IN (@xId, @yId)", new { xId, yId });
+        }
+    }
+
+    [MySqlFact]
+    public async Task Public_api_answers_for_a_target_published_only_through_merged_variants()
+    {
+        var src = await SourceAsync();
+        var merged = Unique("api-merged");
+        var target = Unique("api-target");
+        await ApplyAsync(src, Listing(merged, "Api Merged", "default", "1.0"), Listing(target, "Api Target", "default", "1.0"));
+        var mergedId = await AppIdAsync(merged);
+        var targetId = await AppIdAsync(target);
+        Assert.True((await Admin.MergeAsync(new MergeApplicationsRequest(mergedId, targetId, "Integration test merge"), Actor, CancellationToken.None)).IsOk);
+        await ModerateAsync(ModerationTargets.Variant, await VariantIdAsync(target, "default"), ModerationActionNames.Exclude);
+
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        foreach (var path in new[] { $"/api/v1/apps/{targetId}", $"/api/v1/apps/{targetId}/variants", $"/api/v1/apps/{targetId}/versions" })
+        {
+            var resp = await client.GetAsync(new Uri(path, UriKind.Relative));
+            var body = await resp.Content.ReadAsStringAsync();
+            output.WriteLine($"{path} -> {(int)resp.StatusCode} {body[..Math.Min(body.Length, 400)]}");
+            Assert.True((int)resp.StatusCode < 500, path);
         }
     }
 
