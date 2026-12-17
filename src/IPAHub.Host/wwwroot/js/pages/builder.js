@@ -4,28 +4,33 @@
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
+  // Limits of the server's parser (CustomRepoQuery.MaxLimit and MaxSources). A URL beyond them is rejected with 400,
+  // so the builder never offers one: an invalid state empties the URL and disables Copy and Preview.
   var MAX_LIMIT = 1000;
+  var MAX_SOURCES = 50;
   var SOURCE_PAGES = 5; // up to 1000 sources at 200 per page
   var form;
+  var lastValid = true;
 
   function selectedValues(name) {
     return $(form).find('input[name="' + name + '"]:checked').map(function () { return this.value; }).get();
   }
 
   function limitValue() {
-    var raw = form.elements.limit.value.trim();
+    var input = form.elements.limit;
+    // A number input holding text the browser cannot parse ("1e", "--") reports value '' with validity.badInput.
+    if (input.validity && input.validity.badInput) return { ok: false, value: '' };
+    var raw = input.value.trim();
     if (!raw) return { ok: true, value: '' };
     var n = Number(raw);
     var ok = /^\d+$/.test(raw) && n >= 1 && n <= MAX_LIMIT;
     return { ok: ok, value: ok ? String(n) : '' };
   }
 
-  function buildUrl() {
+  function buildUrl(limit, sources) {
     var installer = form.elements.installer.value;
     var p = new URLSearchParams();
     var cats = selectedValues('categories');
-    var sources = selectedValues('sources');
-    var limit = limitValue();
     if (cats.length) p.set('categories', cats.join(','));
     if (sources.length) p.set('sources', sources.join(','));
     if (limit.value) p.set('limit', limit.value);
@@ -36,16 +41,47 @@
     return window.location.origin + '/custom/' + encodeURIComponent(installer) + '.json' + (qs ? '?' + qs : '');
   }
 
+  /** Validates the form, shows field errors and returns { ok, url, limitOk, sourcesOk }. url is '' when invalid. */
   function update() {
     var limit = limitValue();
+    var sources = selectedValues('sources');
+    var sourcesOk = sources.length <= MAX_SOURCES;
+    var ok = limit.ok && sourcesOk;
+
     form.elements.limit.classList.toggle('is-invalid', !limit.ok);
     form.elements.limit.setAttribute('aria-invalid', limit.ok ? 'false' : 'true');
-    var url = buildUrl();
-    document.getElementById('custom-url').value = url;
+    document.getElementById('source-options').classList.toggle('is-invalid', !sourcesOk);
+    document.getElementById('b-sources-error').classList.toggle('d-block', !sourcesOk);
+    // At the cap, unchecked boxes are disabled so the selection cannot grow past what the server accepts.
+    var atCap = sources.length >= MAX_SOURCES;
+    $(form).find('input[name="sources"]').each(function () { this.disabled = atCap && !this.checked; });
+    $('#source-count').text(sources.length ? sources.length + ' of ' + MAX_SOURCES + ' selected' : 'All approved sources');
+
+    var url = ok ? buildUrl(limit, sources) : '';
+    var field = document.getElementById('custom-url');
+    field.value = url;
+    field.setAttribute('placeholder', ok ? '' : 'Fix the highlighted options to get a URL');
+    field.setAttribute('aria-invalid', ok ? 'false' : 'true');
+    field.setAttribute('aria-describedby', 'custom-url-error');
+    $('#custom-url-slot button').prop('disabled', !ok);
+    document.getElementById('custom-url-error').classList.toggle('d-block', !ok);
     var open = document.getElementById('custom-open');
-    open.setAttribute('href', url);
-    var nSources = selectedValues('sources').length;
-    $('#source-count').text(nSources ? nSources + ' selected' : 'All approved sources');
+    if (ok) {
+      open.setAttribute('href', url);
+      open.removeAttribute('aria-disabled');
+      open.classList.remove('disabled');
+    } else {
+      open.removeAttribute('href');
+      open.setAttribute('aria-disabled', 'true');
+      open.classList.add('disabled');
+    }
+
+    if (lastValid && !ok) {
+      ui.announce(!sourcesOk ? 'Too many sources selected. Select at most ' + MAX_SOURCES + '.'
+        : 'Maximum apps must be a whole number from 1 to ' + MAX_LIMIT + '.');
+    }
+    lastValid = ok;
+    return { ok: ok, url: url, limitOk: limit.ok, sourcesOk: sourcesOk };
   }
 
   function checkbox(name, value, label, idPrefix) {
@@ -87,6 +123,7 @@
         row.setAttribute('data-name', s.name.toLowerCase());
         $box.append(row);
       });
+      update();
     }, function (err) { ui.errorState($box, err, loadSources); });
   }
 
@@ -125,7 +162,13 @@
     loadSources();
     loadRepositories();
     $(form).on('change input', update);
-    $(form).on('submit', function (e) { e.preventDefault(); update(); ui.copy(document.getElementById('custom-url').value); });
+    $(form).on('submit', function (e) {
+      e.preventDefault();
+      var state = update();
+      if (state.ok) { ui.copy(state.url); return; }
+      if (!state.limitOk) form.elements.limit.focus();
+      else $('#source-options input[name="sources"]:checked').first().trigger('focus');
+    });
     $('#source-filter').on('input', function () {
       var q = this.value.trim().toLowerCase();
       $('#source-options .form-check').each(function () {

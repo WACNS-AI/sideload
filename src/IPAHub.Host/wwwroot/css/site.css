@@ -397,6 +397,7 @@ svg.icon-inline { width: 1em; height: 1em; }
 
 /* ---------- builder, install, repositories ---------- */
 .option-box { max-height: 280px; overflow-y: auto; padding: .5rem .75rem; border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm); background: var(--ih-surface); }
+.option-box.is-invalid { border-color: var(--bs-form-invalid-border-color); }
 .repo-list { display: grid; gap: .75rem; }
 @media (min-width: 1024px) { .repo-list { grid-template-columns: repeat(2, 1fr); } }
 .repo-card { padding: 1rem; border: 1px solid var(--ih-border); border-radius: var(--ih-radius); background: var(--ih-surface); }
