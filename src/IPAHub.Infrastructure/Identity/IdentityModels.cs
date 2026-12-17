@@ -20,8 +20,24 @@ public sealed record UserRecord
     public long? TotpLastStep { get; init; }
     public IReadOnlyList<Role> Roles { get; init; } = [];
 
+    /// <summary>True while the account-wide soft limit of <see cref="LockoutPolicy"/> restricts sign-in to known
+    /// networks and MFA. Per-network locks are in <see cref="LoginThrottle"/>.</summary>
     public bool IsLockedAt(DateTimeOffset now) => LockedUntil is { } until && until > now;
 }
+
+/// <summary>Sign-in throttling state of one account from one client network (table LoginThrottles).</summary>
+public sealed record LoginThrottle(int FailedLogins, DateTimeOffset? LockedUntil, DateTimeOffset? LastFailureAt, DateTimeOffset? LastSuccessAt)
+{
+    public static readonly LoginThrottle None = new(0, null, null, null);
+
+    public bool IsLockedAt(DateTimeOffset now) => LockedUntil is { } until && until > now;
+
+    /// <summary>The account signed in successfully from this network recently enough to bypass the account-wide soft limit.</summary>
+    public bool IsKnownAt(DateTimeOffset now) => LastSuccessAt is { } at && at > now - LockoutPolicy.KnownNetworkRetention;
+}
+
+/// <summary>Consecutive failures after recording one: from the client network, and across all networks.</summary>
+public sealed record LoginFailureCounts(int Network, int Account);
 
 /// <summary>An API key row. Only the SHA-256 of the full key is stored; the secret is shown once at creation.</summary>
 public sealed record ApiKeyRecord(
@@ -38,7 +54,9 @@ public sealed record ApiKeyRecord(
     public bool IsActiveAt(DateTimeOffset now) => RevokedAt is null && (ExpiresAt is null || ExpiresAt > now);
 }
 
-/// <summary>A key found by hash, with whether its owning user (if any) is disabled.</summary>
+/// <summary>A key found by hash. <paramref name="OwnerDisabled"/> is true when the user who created the key can no longer
+/// vouch for it: the user is disabled or no longer holds the Owner role (keys are created by owners only). Keys without
+/// an owning user are not affected.</summary>
 public sealed record ApiKeyMatch(ApiKeyRecord Key, bool OwnerDisabled);
 
 /// <summary>Owner-requested change to a user; null fields are left unchanged.</summary>

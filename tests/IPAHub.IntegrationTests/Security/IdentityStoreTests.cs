@@ -31,23 +31,84 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
     }
 
     [MySqlFact]
-    public async Task Failures_lock_and_success_resets()
+    public async Task Failures_are_counted_per_network_and_account_and_success_clears_only_its_network()
     {
         var store = new UserStore(db.Db);
         var id = (await store.CreateAsync("store-lock", "hash", [], Now, default))!.Value;
-        Assert.Equal(1, await store.IncrementFailedLoginsAsync(id, default));
-        Assert.Equal(2, await store.IncrementFailedLoginsAsync(id, default));
-        await store.LockAsync(id, Now.AddMinutes(15), default);
+        const string a = "198.51.100.0/24", b = "2001:db8::/64";
+        Assert.Equal(LoginThrottle.None, await store.GetLoginThrottleAsync(id, a, default));
+
+        Assert.Equal(new LoginFailureCounts(1, 1), await store.RecordLoginFailureAsync(id, a, Now, default));
+        Assert.Equal(new LoginFailureCounts(2, 2), await store.RecordLoginFailureAsync(id, a, Now.AddSeconds(1), default));
+        Assert.Equal(new LoginFailureCounts(1, 3), await store.RecordLoginFailureAsync(id, b, Now.AddSeconds(2), default));
+
+        await store.LockNetworkAsync(id, a, Now.AddMinutes(15), default);
+        await store.LockAsync(id, Now.AddHours(24), default);
+        var ta = await store.GetLoginThrottleAsync(id, a, default);
+        Assert.Equal(2, ta.FailedLogins);
+        Assert.Equal(Now.AddMinutes(15), ta.LockedUntil);
+        Assert.Equal(Now.AddSeconds(1), ta.LastFailureAt);
+        Assert.True(ta.IsLockedAt(Now));
         var locked = (await store.FindByIdAsync(id, default))!;
-        Assert.Equal(Now.AddMinutes(15), locked.LockedUntil);
+        Assert.Equal(3, locked.FailedLogins);
         Assert.True(locked.IsLockedAt(Now));
 
-        await store.RecordSuccessfulLoginAsync(id, Now.AddHours(1), "new-hash", default);
+        await store.RecordSuccessfulLoginAsync(id, b, Now.AddHours(1), "new-hash", default);
         var after = (await store.FindByIdAsync(id, default))!;
         Assert.Equal(0, after.FailedLogins);
         Assert.Null(after.LockedUntil);
         Assert.Equal(Now.AddHours(1), after.LastLoginAt);
         Assert.Equal("new-hash", after.PasswordHash);
+        var tb = await store.GetLoginThrottleAsync(id, b, default);
+        Assert.Equal(0, tb.FailedLogins);
+        Assert.Equal(Now.AddHours(1), tb.LastSuccessAt);
+        Assert.True(tb.IsKnownAt(Now.AddHours(2)));
+        // The other network keeps its lock.
+        Assert.Equal(Now.AddMinutes(15), (await store.GetLoginThrottleAsync(id, a, default)).LockedUntil);
+
+        // A first sign-in from a network creates a known row.
+        await store.RecordSuccessfulLoginAsync(id, "192.0.2.0/24", Now.AddHours(2), null, default);
+        Assert.Equal(Now.AddHours(2), (await store.GetLoginThrottleAsync(id, "192.0.2.0/24", default)).LastSuccessAt);
+        Assert.Equal("new-hash", (await store.FindByIdAsync(id, default))!.PasswordHash);
+    }
+
+    [MySqlFact]
+    public async Task Failure_counters_restart_after_the_window_and_idle_rows_are_pruned()
+    {
+        var store = new UserStore(db.Db);
+        var id = (await store.CreateAsync("store-decay", "hash", [], Now, default))!.Value;
+        const string a = "198.51.100.0/24", old = "203.0.113.0/24";
+        await store.RecordLoginFailureAsync(id, old, Now, default);
+        for (var i = 0; i < 3; i++) await store.RecordLoginFailureAsync(id, a, Now.AddMinutes(i), default);
+        var t = Now.AddMinutes(2) + LockoutPolicy.FailureWindow + TimeSpan.FromSeconds(1);
+        Assert.Equal(new LoginFailureCounts(1, 1), await store.RecordLoginFailureAsync(id, a, t, default));
+
+        // 'old' has been idle for longer than the retention period and is not locked: the next write prunes it.
+        var later = Now + LockoutPolicy.KnownNetworkRetention + TimeSpan.FromDays(1);
+        await store.RecordLoginFailureAsync(id, a, later, default);
+        Assert.Equal(LoginThrottle.None, await store.GetLoginThrottleAsync(id, old, default));
+        Assert.Equal(1, (await store.GetLoginThrottleAsync(id, a, default)).FailedLogins);
+    }
+
+    [MySqlFact]
+    public async Task Owner_password_reset_clears_every_sign_in_lock()
+    {
+        var store = new UserStore(db.Db);
+        var id = (await store.CreateAsync("store-reset-locks", "hash", [Role.Operator], Now, default))!.Value;
+        const string a = "198.51.100.0/24";
+        await store.RecordLoginFailureAsync(id, a, Now, default);
+        await store.LockNetworkAsync(id, a, Now.AddHours(24), default);
+        await store.LockAsync(id, Now.AddHours(24), default);
+
+        Assert.Equal(UserUpdateStatus.Updated, (await store.UpdateAsync(id, new UserChange(null, null, "reset-hash"), null, Now, default)).Status);
+        var u = (await store.FindByIdAsync(id, default))!;
+        Assert.Equal(0, u.FailedLogins);
+        Assert.Null(u.LockedUntil);
+        var t = await store.GetLoginThrottleAsync(id, a, default);
+        Assert.Equal(0, t.FailedLogins);
+        Assert.Null(t.LockedUntil);
+        // The account counter restarts too.
+        Assert.Equal(new LoginFailureCounts(1, 1), await store.RecordLoginFailureAsync(id, a, Now.AddMinutes(1), default));
     }
 
     [MySqlFact]
@@ -133,16 +194,34 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
     }
 
     [MySqlFact]
-    public async Task Api_key_of_a_disabled_owner_is_flagged()
+    public async Task Api_key_of_a_disabled_or_demoted_owner_is_flagged()
     {
         var users = new UserStore(db.Db);
-        var uid = (await users.CreateAsync("store-keyowner", "hash", [Role.Operator], Now, default))!.Value;
+        var uid = (await users.CreateAsync("store-keyowner", "hash", [Role.Owner], Now, default))!.Value;
+        var other = (await users.CreateAsync("store-keyowner-2", "hash", [Role.Owner], Now, default))!.Value;
         var store = new ApiKeyStore(db.Db);
         var k = ApiKeyFormat.Generate();
         await store.CreateAsync("owned", k.Prefix, k.Hash, ["admin.operate"], uid, null, Now, default);
         Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
-        await users.UpdateAsync(uid, new UserChange(null, true, null), null, Now, default);
+
+        // Demoted (but still enabled): the key stops working.
+        await users.UpdateAsync(uid, new UserChange([Role.Auditor], null, null), other, Now, default);
         Assert.True((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+        // Promoted again: the key works again.
+        await users.UpdateAsync(uid, new UserChange([Role.Owner], null, null), other, Now, default);
+        Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+
+        await users.UpdateAsync(uid, new UserChange(null, true, null), other, Now, default);
+        Assert.True((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
+    }
+
+    [MySqlFact]
+    public async Task Api_key_without_an_owning_user_is_not_flagged()
+    {
+        var store = new ApiKeyStore(db.Db);
+        var k = ApiKeyFormat.Generate();
+        await store.CreateAsync("system", k.Prefix, k.Hash, ["admin.read"], null, null, Now, default);
+        Assert.False((await store.FindByHashAsync(k.Hash, default))!.OwnerDisabled);
     }
 }
 

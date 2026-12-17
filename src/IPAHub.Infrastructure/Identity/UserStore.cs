@@ -70,13 +70,54 @@ public sealed class UserStore(Db db) : IUserStore
             "SELECT EXISTS (SELECT 1 FROM UserRoles WHERE Role = @OwnerRole)", new { OwnerRole }, cancellationToken: ct)) == 1;
     }
 
-    public Task<int> IncrementFailedLoginsAsync(long id, CancellationToken ct) => db.InTransactionAsync(async (c, tx) =>
+    public async Task<LoginThrottle> GetLoginThrottleAsync(long id, string network, CancellationToken ct)
     {
-        await c.ExecuteAsync(new CommandDefinition("UPDATE Users SET FailedLogins = FailedLogins + 1 WHERE Id = @id", new { id }, tx,
-            cancellationToken: ct));
-        return await c.ExecuteScalarAsync<int>(new CommandDefinition("SELECT FailedLogins FROM Users WHERE Id = @id", new { id }, tx,
-            cancellationToken: ct));
-    }, ct);
+        await using var c = await db.OpenAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<ThrottleRow>(new CommandDefinition("""
+            SELECT FailedLogins, LockedUntil, LastFailureAt, LastSuccessAt FROM LoginThrottles WHERE UserId = @id AND Network = @network
+            """, new { id, network }, cancellationToken: ct));
+        return row?.ToRecord() ?? LoginThrottle.None;
+    }
+
+    public Task<LoginFailureCounts> RecordLoginFailureAsync(long id, string network, DateTimeOffset now, CancellationToken ct) =>
+        db.InTransactionAsync(async (c, tx) =>
+        {
+            var args = new
+            {
+                id,
+                network,
+                now = now.UtcDateTime,
+                windowStart = (now - LockoutPolicy.FailureWindow).UtcDateTime,
+                retentionStart = (now - LockoutPolicy.KnownNetworkRetention).UtcDateTime,
+            };
+            // Users first, then LoginThrottles: the same order as RecordSuccessfulLoginAsync, so the two never deadlock.
+            // MySQL evaluates single-table UPDATE assignments left to right, so FailedLogins reads the old LastFailedLoginAt.
+            await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE Users
+                SET FailedLogins = CASE WHEN LastFailedLoginAt IS NULL OR LastFailedLoginAt < @windowStart THEN 1 ELSE FailedLogins + 1 END,
+                    LastFailedLoginAt = @now
+                WHERE Id = @id
+                """, args, tx, cancellationToken: ct));
+            await c.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO LoginThrottles (UserId, Network, FailedLogins, LastFailureAt) VALUES (@id, @network, 1, @now)
+                ON DUPLICATE KEY UPDATE
+                    FailedLogins = CASE WHEN LastFailureAt IS NULL OR LastFailureAt < @windowStart THEN 1 ELSE FailedLogins + 1 END,
+                    LastFailureAt = @now
+                """, args, tx, cancellationToken: ct));
+            await PruneThrottlesAsync(c, tx, args, ct);
+            var counts = await c.QuerySingleAsync<(int Network, int Account)>(new CommandDefinition("""
+                SELECT t.FailedLogins, u.FailedLogins FROM LoginThrottles t JOIN Users u ON u.Id = t.UserId
+                WHERE t.UserId = @id AND t.Network = @network
+                """, args, tx, cancellationToken: ct));
+            return new LoginFailureCounts(counts.Network, counts.Account);
+        }, ct);
+
+    public async Task LockNetworkAsync(long id, string network, DateTimeOffset until, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET LockedUntil = @until WHERE UserId = @id AND Network = @network",
+            new { id, network, until = until.UtcDateTime }, cancellationToken: ct));
+    }
 
     public async Task LockAsync(long id, DateTimeOffset until, CancellationToken ct)
     {
@@ -85,16 +126,40 @@ public sealed class UserStore(Db db) : IUserStore
             new { id, until = until.UtcDateTime }, cancellationToken: ct));
     }
 
-    public async Task RecordSuccessfulLoginAsync(long id, DateTimeOffset now, string? newPasswordHash, CancellationToken ct)
-    {
-        await using var c = await db.OpenAsync(ct);
-        await c.ExecuteAsync(new CommandDefinition("""
-            UPDATE Users
-            SET FailedLogins = 0, LockedUntil = NULL, LastLoginAt = @now,
-                PasswordHash = COALESCE(@newPasswordHash, PasswordHash)
-            WHERE Id = @id
-            """, new { id, now = now.UtcDateTime, newPasswordHash }, cancellationToken: ct));
-    }
+    public Task RecordSuccessfulLoginAsync(long id, string network, DateTimeOffset now, string? newPasswordHash, CancellationToken ct) =>
+        db.InTransactionAsync(async (c, tx) =>
+        {
+            var args = new
+            {
+                id,
+                network,
+                now = now.UtcDateTime,
+                newPasswordHash,
+                retentionStart = (now - LockoutPolicy.KnownNetworkRetention).UtcDateTime,
+            };
+            await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE Users
+                SET FailedLogins = 0, LockedUntil = NULL, LastLoginAt = @now,
+                    PasswordHash = COALESCE(@newPasswordHash, PasswordHash)
+                WHERE Id = @id
+                """, args, tx, cancellationToken: ct));
+            await c.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO LoginThrottles (UserId, Network, FailedLogins, LastSuccessAt) VALUES (@id, @network, 0, @now)
+                ON DUPLICATE KEY UPDATE FailedLogins = 0, LockedUntil = NULL, LastSuccessAt = @now
+                """, args, tx, cancellationToken: ct));
+            await PruneThrottlesAsync(c, tx, args, ct);
+            return 0;
+        }, ct);
+
+    /// <summary>Deletes the user's throttle rows with no activity within the retention period and no lock in force.</summary>
+    private static Task PruneThrottlesAsync(MySqlConnection c, MySqlTransaction tx, object args, CancellationToken ct) =>
+        c.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM LoginThrottles
+            WHERE UserId = @id AND Network <> @network
+              AND (LastFailureAt IS NULL OR LastFailureAt < @retentionStart)
+              AND (LastSuccessAt IS NULL OR LastSuccessAt < @retentionStart)
+              AND (LockedUntil IS NULL OR LockedUntil <= @now)
+            """, args, tx, cancellationToken: ct));
 
     public async Task<bool> TryConsumeTotpStepAsync(long id, long step, CancellationToken ct)
     {
@@ -157,6 +222,7 @@ public sealed class UserStore(Db db) : IUserStore
                 SET IsDisabled = COALESCE(@disabled, IsDisabled),
                     PasswordHash = COALESCE(@hash, PasswordHash),
                     PasswordChangedAt = CASE WHEN @hash IS NULL THEN PasswordChangedAt ELSE @now END,
+                    LastFailedLoginAt = CASE WHEN @hash IS NULL THEN LastFailedLoginAt ELSE NULL END,
                     FailedLogins = CASE WHEN @hash IS NULL THEN FailedLogins ELSE 0 END,
                     LockedUntil = CASE WHEN @hash IS NULL THEN LockedUntil ELSE NULL END,
                     SecurityStamp = CASE WHEN @rotate THEN @stamp ELSE SecurityStamp END
@@ -170,6 +236,10 @@ public sealed class UserStore(Db db) : IUserStore
                 rotate,
                 stamp = NewSecurityStamp(),
             }, tx, cancellationToken: ct));
+
+            if (change.NewPasswordHash is not null)
+                await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET FailedLogins = 0, LockedUntil = NULL WHERE UserId = @id",
+                    new { id }, tx, cancellationToken: ct));
 
             if (change.Roles is not null)
             {
@@ -208,9 +278,11 @@ public sealed class UserStore(Db db) : IUserStore
                 id = found;
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Users SET PasswordHash = @passwordHash, SecurityStamp = @stamp, IsDisabled = 0, FailedLogins = 0, LockedUntil = NULL,
-                        PasswordChangedAt = @now
+                        LastFailedLoginAt = NULL, PasswordChangedAt = @now
                     WHERE Id = @id
                     """, new { id, passwordHash, stamp = NewSecurityStamp(), now = now.UtcDateTime }, tx, cancellationToken: ct));
+                await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET FailedLogins = 0, LockedUntil = NULL WHERE UserId = @id",
+                    new { id }, tx, cancellationToken: ct));
             }
             else
             {
@@ -249,6 +321,16 @@ public sealed class UserStore(Db db) : IUserStore
             .Where(r => Enum.TryParse<Role>(r.Role, ignoreCase: false, out _))
             .ToLookup(r => r.UserId, r => Enum.Parse<Role>(r.Role));
         return rows.Select(r => r.ToRecord(roles[r.Id].Distinct().Order().ToList())).ToList();
+    }
+
+    private sealed class ThrottleRow
+    {
+        public int FailedLogins { get; set; }
+        public DateTimeOffset? LockedUntil { get; set; }
+        public DateTimeOffset? LastFailureAt { get; set; }
+        public DateTimeOffset? LastSuccessAt { get; set; }
+
+        public LoginThrottle ToRecord() => new(FailedLogins, LockedUntil, LastFailureAt, LastSuccessAt);
     }
 
     private sealed class UserRow

@@ -1,4 +1,5 @@
 using Dapper;
+using IPAHub.Domain;
 using IPAHub.Infrastructure.Persistence;
 
 namespace IPAHub.Infrastructure.Identity;
@@ -47,12 +48,18 @@ public sealed class ApiKeyStore(Db db) : IApiKeyStore
     public async Task<ApiKeyMatch?> FindByHashAsync(string keyHash, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
+        // Keys are created by owners and act on their authority, so they stop working while the creator is disabled or
+        // no longer holds Owner (checked live, so re-promotion restores them). Keys without a creator are unaffected.
         var row = await c.QuerySingleOrDefaultAsync<KeyRow>(new CommandDefinition("""
             SELECT k.Id, k.Name, k.Prefix, k.Scopes, k.OwnerUserId, k.ExpiresAt, k.RevokedAt, k.LastUsedAt, k.CreatedAt,
-                   CAST(COALESCE(u.IsDisabled, 0) AS SIGNED) AS OwnerDisabled
+                   CAST(CASE
+                       WHEN k.OwnerUserId IS NULL THEN 0
+                       WHEN u.Id IS NULL OR u.IsDisabled = 1 THEN 1
+                       WHEN NOT EXISTS (SELECT 1 FROM UserRoles r WHERE r.UserId = k.OwnerUserId AND r.Role = @ownerRole) THEN 1
+                       ELSE 0 END AS SIGNED) AS OwnerDisabled
             FROM ApiKeys k LEFT JOIN Users u ON u.Id = k.OwnerUserId
             WHERE k.KeyHash = @keyHash
-            """, new { keyHash }, cancellationToken: ct));
+            """, new { keyHash, ownerRole = EnumText.Of(Role.Owner) }, cancellationToken: ct));
         return row is null ? null : new ApiKeyMatch(row.ToRecord(), row.OwnerDisabled != 0);
     }
 

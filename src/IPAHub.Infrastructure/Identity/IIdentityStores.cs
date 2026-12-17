@@ -13,11 +13,25 @@ public interface IUserStore
     Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct);
     Task<bool> AnyOwnerAsync(CancellationToken ct);
 
-    /// <summary>Adds one to the consecutive-failure counter and returns the new count.</summary>
-    Task<int> IncrementFailedLoginsAsync(long id, CancellationToken ct);
+    /// <summary>Throttle state of the account from <paramref name="network"/> (<see cref="LoginNetwork"/>);
+    /// <see cref="LoginThrottle.None"/> when there is none.</summary>
+    Task<LoginThrottle> GetLoginThrottleAsync(long id, string network, CancellationToken ct);
+
+    /// <summary>Counts one failed sign-in from <paramref name="network"/> on both the network and the account-wide
+    /// counter, each restarting at 1 when its previous failure is older than <see cref="LockoutPolicy.FailureWindow"/>.
+    /// Prunes the account's throttle rows idle for longer than <see cref="LockoutPolicy.KnownNetworkRetention"/>.</summary>
+    Task<LoginFailureCounts> RecordLoginFailureAsync(long id, string network, DateTimeOffset now, CancellationToken ct);
+
+    /// <summary>Locks <paramref name="network"/> out of the account until <paramref name="until"/>.</summary>
+    Task LockNetworkAsync(long id, string network, DateTimeOffset until, CancellationToken ct);
+
+    /// <summary>Sets the account-wide soft restriction (<see cref="UserRecord.LockedUntil"/>).</summary>
     Task LockAsync(long id, DateTimeOffset until, CancellationToken ct);
-    /// <summary>Resets failures and lock, stamps LastLoginAt, and stores <paramref name="newPasswordHash"/> when given (rehash).</summary>
-    Task RecordSuccessfulLoginAsync(long id, DateTimeOffset now, string? newPasswordHash, CancellationToken ct);
+
+    /// <summary>Resets the account-wide counter and restriction and the counter and lock of <paramref name="network"/>
+    /// (marking it known), stamps LastLoginAt, and stores <paramref name="newPasswordHash"/> when given (rehash).
+    /// Other networks keep their locks.</summary>
+    Task RecordSuccessfulLoginAsync(long id, string network, DateTimeOffset now, string? newPasswordHash, CancellationToken ct);
 
     /// <summary>Atomically records <paramref name="step"/> as used if it is later than the last used step. False on replay.</summary>
     Task<bool> TryConsumeTotpStepAsync(long id, long step, CancellationToken ct);
@@ -27,7 +41,8 @@ public interface IUserStore
     Task DisableTotpAsync(long id, string newSecurityStamp, CancellationToken ct);
 
     /// <summary>Applies an owner's change under row locks, enforcing <see cref="UserAdminRules"/>. Password or disable
-    /// changes rotate the security stamp (signs the user out everywhere).</summary>
+    /// changes rotate the security stamp (signs the user out everywhere). A password reset also clears every sign-in
+    /// lock of the user, per network and account-wide.</summary>
     Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>Creates the "owner" account, or restores it when it exists without the Owner role, unless some Owner
