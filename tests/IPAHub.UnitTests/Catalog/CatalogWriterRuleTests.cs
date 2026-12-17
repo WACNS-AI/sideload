@@ -167,6 +167,27 @@ public sealed class CatalogWriterRuleTests
         Assert.Equal(Other, verified.Display.DisplaySourceId);
     }
 
+    [Fact]
+    public void While_a_publishable_source_lists_the_application_an_unpublishable_one_changes_nothing()
+    {
+        // A provider recorded before providers were (NULL), with gaps a non-publishable source could fill.
+        var legacy = Stored with { DisplaySourceId = null, Description = null };
+        var fill = DisplayPrecedence.Decide(legacy, false, false, Incoming(), Other, false, false, publishableListingExists: true);
+        Assert.Equal(DisplayMode.None, fill.Mode);
+        Assert.Equal(legacy, fill.Display);
+
+        var verified = DisplayPrecedence.Decide(legacy, false, false, Incoming(), Other, false, true, publishableListingExists: true);
+        Assert.Equal(DisplayMode.None, verified.Mode);
+
+        // The recorded provider itself lost its rights while a publishable source still lists the application.
+        var ownRefresh = DisplayPrecedence.Decide(Stored, false, false, Incoming(), Provider, false, false, publishableListingExists: true);
+        Assert.Equal(DisplayMode.None, ownRefresh.Mode);
+        Assert.Equal(Stored, ownRefresh.Display);
+
+        // Nothing publishable lists it: the old rule.
+        Assert.Equal(DisplayMode.Fill, DisplayPrecedence.Decide(legacy, false, false, Incoming(), Other, false, false).Mode);
+    }
+
     // ------------------------------------------------------------------ screenshots
 
     [Fact]

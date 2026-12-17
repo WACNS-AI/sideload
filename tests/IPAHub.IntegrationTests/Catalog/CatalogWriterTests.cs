@@ -185,6 +185,31 @@ public sealed class CatalogWriterTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.True(await ScalarAsync("SELECT Revision FROM CatalogState WHERE Id = 1") > revision);
     }
 
+    [MySqlFact]
+    public async Task Failing_batch_keeps_earlier_batches_published_and_marks_nothing_absent()
+    {
+        var src = await SourceAsync();
+        var token = Guid.NewGuid().ToString("N")[..10];
+        var old = $"org.cw.part.{token}.old";
+        await ApplyAsync(src, Simple(old));
+
+        // Sorted by bundle id: the first batch is the BatchSize "a" bundles, the failing listing is alone in the next one.
+        var good = Enumerable.Range(0, CatalogWriter.BatchSize).Select(i => Simple($"org.cw.part.{token}.a{i:D4}")).ToList();
+        var failing = Simple($"org.cw.part.{token}.z") with { Name = null! }; // Applications.Name is NOT NULL
+        var revision = await ScalarAsync("SELECT Revision FROM CatalogState WHERE Id = 1");
+
+        await Assert.ThrowsAnyAsync<MySqlConnector.MySqlException>(() => ApplyAsync(src, [.. good, failing]));
+
+        var bundles = good.Select(l => l.CanonicalBundleId).ToList();
+        Assert.Equal(bundles.Count, await ScalarAsync("SELECT COUNT(*) FROM Applications WHERE CanonicalBundleId IN @bundles", new { bundles }));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM Applications WHERE CanonicalBundleId = @b", new { b = failing.CanonicalBundleId }));
+        Assert.True(await ScalarAsync("SELECT Revision FROM CatalogState WHERE Id = 1") > revision); // the committed batch is published
+        Assert.Null(await SingleAsync<DateTime?>(
+            "SELECT vs.AbsentSince FROM VersionSources vs WHERE vs.SourceId = @sid AND vs.FirstSeenAt = (SELECT MIN(FirstSeenAt) FROM VersionSources WHERE SourceId = @sid)",
+            new { sid = src.Id }));
+        Assert.NotNull(await SnapshotAppAsync(old));
+    }
+
     // ------------------------------------------------------------------ rights at write time
 
     [MySqlFact]
@@ -307,6 +332,60 @@ public sealed class CatalogWriterTests(MySqlFixture db) : IClassFixture<MySqlFix
         app = (await SnapshotAppAsync(bundle))!;
         Assert.Equal(("Mirror Name", "Mirror description"), (app.Name, app.Description));
         Assert.Equal(mirror.Id, (await DisplayAsync(bundle))!.DisplaySourceId);
+    }
+
+    [MySqlFact]
+    public async Task Applications_split_from_one_bundle_id_keep_their_own_metadata()
+    {
+        var src = await SourceAsync();
+        var bundle = Unique("split");
+        NormalizedListing[] Doc(string? description) =>
+        [
+            Listing(bundle, "One", Ver("1.0", $"https://dl.example.com/{bundle}/one.ipa")) with { VariantKey = "a-one", Description = description },
+            Listing(bundle, "Two", Ver("1.0", $"https://dl.example.com/{bundle}/two.ipa")) with { VariantKey = "b-two", Description = description },
+        ];
+        await ApplyAsync(src, Doc(null));
+
+        // An admin split: the second variant moves to an application of its own with the same bundle id.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            var created = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Applications (CanonicalBundleId, Name, Category, DisplaySourceId, CreatedAt, UpdatedAt)
+                VALUES (@bundle, 'Two', 'Games', @sid, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                SELECT LAST_INSERT_ID();
+                """, new { bundle, sid = src.Id });
+            await c.ExecuteAsync("""
+                UPDATE Variants v JOIN Applications a ON a.Id = v.ApplicationId SET v.ApplicationId = @created
+                WHERE a.CanonicalBundleId = @bundle AND v.VariantKey = 'b-two'
+                """, new { created, bundle });
+        }
+
+        await ApplyAsync(src, Doc("Shared description"));
+
+        await using var check = await db.Db.OpenAsync(CancellationToken.None);
+        var names = (await check.QueryAsync<(string, string?)>(
+            "SELECT Name, Description FROM Applications WHERE CanonicalBundleId = @bundle ORDER BY Id", new { bundle })).ToList();
+        Assert.Equal([("One", "Shared description"), ("Two", "Shared description")], names);
+    }
+
+    [MySqlFact]
+    public async Task Unpublishable_source_does_not_fill_a_legacy_application_a_publishable_source_lists()
+    {
+        var permitted = await SourceAsync();
+        var unpermitted = await SourceAsync(RightsState.Unknown);
+        var verifiedUnpermitted = await SourceAsync(RightsState.Unknown, TrustState.PublisherVerified);
+        var bundle = Unique("legacy");
+        var url = $"https://dl.example.com/{bundle}/1.0.ipa";
+        await ApplyAsync(permitted, Listing(bundle, "Legacy", Ver("1.0", url)));
+        // Written before providers were recorded.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Applications SET DisplaySourceId = NULL WHERE CanonicalBundleId = @bundle", new { bundle });
+
+        await ApplyAsync(unpermitted, Listing(bundle, "Unpermitted", Ver("1.0", url)) with { Description = "Unpermitted description" });
+        await ApplyAsync(verifiedUnpermitted, Listing(bundle, "Verified Unpermitted", Ver("1.0", url)) with { IconUrl = "https://img.example.com/x.png" });
+
+        var d = (await DisplayAsync(bundle))!;
+        Assert.Equal(("Legacy", null, null, (long?)null), (d.Name, d.Description, d.IconUrl, d.DisplaySourceId));
     }
 
     [MySqlFact]

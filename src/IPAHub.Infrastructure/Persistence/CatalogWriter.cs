@@ -156,43 +156,29 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var merges = await ApplicationMerges.LoadAsync(c, tx, ct);
         var moderation = await ModerationScope.LoadAsync(c, tx, sourceId, bundles, ct);
 
-        var displayByBundle = batch.GroupBy(l => l.CanonicalBundleId, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => CombinedDisplay(g.ToList(), developers), StringComparer.OrdinalIgnoreCase);
         var displayMode = new Dictionary<long, DisplayMode>();
         var seenVersions = new HashSet<long>();
         var mergeTargets = new SortedDictionary<long, (DateTime? Latest, bool AnyNew)>();
 
-        foreach (var l in batch)
+        // Display metadata first, once per application: a bundle id's listings are combined per application they land
+        // on (after an admin split one bundle id has several applications, each keeping its own metadata).
+        foreach (var group in batch.GroupBy(l => l.CanonicalBundleId, StringComparer.OrdinalIgnoreCase))
         {
-            ct.ThrowIfCancellationRequested();
-            var display = displayByBundle[l.CanonicalBundleId];
+            var resolved = new List<(NormalizedListing Listing, FoundApp? Found)>();
+            foreach (var l in group) resolved.Add((l, await FindAppAsync(c, tx, l, ct)));
 
-            // Application: by bundle ID, merged applications included (a merge moves nothing, so re-creating the
-            // merged one would duplicate its variants). When admins split one bundle ID into several applications, the
-            // one that already owns this variant key wins; then one that is not merged away; then the oldest.
-            var found = await c.QueryFirstOrDefaultAsync<FoundApp>(new CommandDefinition("""
-                SELECT a.Id AS AppId, v.Id AS VariantId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category,
-                       a.CategoryLocked, a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
-                FROM Applications a
-                LEFT JOIN Variants v ON v.ApplicationId = a.Id AND v.VariantKey = @VariantKey
-                LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId
-                WHERE a.CanonicalBundleId = @Bundle
-                ORDER BY (v.Id IS NOT NULL) DESC, (a.MergedIntoId IS NULL) DESC, a.Id
-                LIMIT 1
-                """, new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct));
-
-            long appId;
-            // The application this listing is published under: the end of the merge chain (itself when not merged).
-            long listedAppId;
-            if (found is null)
+            if (resolved.Any(r => r.Found is null))
             {
-                appId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                // A bundle id new to the catalog (the lookup is by bundle id, so no listing of it found anything): every
+                // listing of it lands on the application created here.
+                var display = CombinedDisplay(group.ToList(), developers);
+                var appId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
                     INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, DisplaySourceId, CreatedAt, UpdatedAt)
                     VALUES (@Bundle, @DeveloperId, @Name, @Subtitle, @Description, @IconUrl, @Category, @sourceId, @now, @now);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
-                    Bundle = l.CanonicalBundleId,
+                    Bundle = resolved[0].Listing.CanonicalBundleId,
                     display.DeveloperId,
                     display.Name,
                     display.Subtitle,
@@ -203,53 +189,68 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     now,
                 }, tx, cancellationToken: ct));
                 n.NewApps++;
-                listedAppId = appId;
                 displayMode[appId] = DisplayMode.Replace;
                 if (display.Screenshots.Count > 0) await ReplaceScreenshotsAsync(c, tx, appId, sourceId, display.Screenshots, ct);
+                continue;
             }
-            else
-            {
-                appId = found.AppId;
-                listedAppId = ApplicationMerges.Resolve(appId, merges) ?? appId;
-                if (!displayMode.ContainsKey(appId))
-                {
-                    var decision = DisplayPrecedence.Decide(found.Current, found.ProviderPublishable, found.ProviderAuthoritative,
-                        display, sourceId, publishable, authoritative);
-                    displayMode[appId] = decision.Mode;
-                    if (decision.Display != found.Current)
-                    {
-                        var d = decision.Display;
-                        await c.ExecuteAsync(new CommandDefinition("""
-                            UPDATE Applications SET Name = @Name, Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl,
-                              DeveloperId = @DeveloperId, Category = @Category, DisplaySourceId = @DisplaySourceId
-                            WHERE Id = @appId
-                            """, new
-                        {
-                            d.Name,
-                            d.Subtitle,
-                            d.Description,
-                            d.IconUrl,
-                            d.DeveloperId,
-                            Category = d.Category.ToString(),
-                            d.DisplaySourceId,
-                            appId,
-                        }, tx, cancellationToken: ct));
-                        n.DisplayChanges++;
-                    }
 
-                    var stored = (await c.QueryAsync<ScreenshotRow>(new CommandDefinition(
-                        "SELECT Url, SourceId FROM Screenshots WHERE ApplicationId = @appId ORDER BY SortOrder, Id",
-                        new { appId }, tx, cancellationToken: ct))).Select(s => (s.Url, s.SourceId)).ToList();
-                    if (DisplayPrecedence.Screenshots(decision, stored, display.Screenshots, sourceId) is { } shots)
+            foreach (var app in resolved.GroupBy(r => r.Found!.AppId))
+            {
+                var found = app.First().Found!;
+                var appId = found.AppId;
+                var display = CombinedDisplay(app.Select(r => r.Listing).ToList(), developers);
+                // Only needed when neither this source nor the recorded provider is publishable (a legacy NULL provider
+                // included): a publishable source that lists the application but has not taken over yet must win.
+                var publishableListing = !publishable && !found.ProviderPublishable && await PublishableListingExistsAsync(c, tx, appId, ct);
+                var decision = DisplayPrecedence.Decide(found.Current, found.ProviderPublishable, found.ProviderAuthoritative,
+                    display, sourceId, publishable, authoritative, publishableListing);
+                displayMode[appId] = decision.Mode;
+                if (decision.Display != found.Current)
+                {
+                    var d = decision.Display;
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE Applications SET Name = @Name, Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl,
+                          DeveloperId = @DeveloperId, Category = @Category, DisplaySourceId = @DisplaySourceId
+                        WHERE Id = @appId
+                        """, new
                     {
-                        await ReplaceScreenshotsAsync(c, tx, appId, sourceId, shots, ct);
-                        n.DisplayChanges++;
-                    }
+                        d.Name,
+                        d.Subtitle,
+                        d.Description,
+                        d.IconUrl,
+                        d.DeveloperId,
+                        Category = d.Category.ToString(),
+                        d.DisplaySourceId,
+                        appId,
+                    }, tx, cancellationToken: ct));
+                    n.DisplayChanges++;
+                }
+
+                var stored = (await c.QueryAsync<ScreenshotRow>(new CommandDefinition(
+                    "SELECT Url, SourceId FROM Screenshots WHERE ApplicationId = @appId ORDER BY SortOrder, Id",
+                    new { appId }, tx, cancellationToken: ct))).Select(r => (r.Url, r.SourceId)).ToList();
+                if (DisplayPrecedence.Screenshots(decision, stored, display.Screenshots, sourceId) is { } shots)
+                {
+                    await ReplaceScreenshotsAsync(c, tx, appId, sourceId, shots, ct);
+                    n.DisplayChanges++;
                 }
             }
+        }
+
+        foreach (var l in batch)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // Looked up again: an earlier listing of this batch may have created the application or the variant.
+            var found = await c.QueryFirstOrDefaultAsync<FoundVariant>(new CommandDefinition(
+                              FindSql("a.Id AS AppId, v.Id AS VariantId", ""), new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct))
+                          ?? throw new InvalidOperationException("The application of a listing was neither found nor created.");
+            var appId = found.AppId;
+            // The application this listing is published under: the end of the merge chain (itself when not merged).
+            var listedAppId = ApplicationMerges.Resolve(appId, merges) ?? appId;
 
             // The lookup above already returned the variant when this application owns the key.
-            var variantId = found?.VariantId;
+            var variantId = found.VariantId;
             if (variantId is null)
             {
                 variantId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
@@ -438,6 +439,48 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
     private static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
 
+    /// <summary>The application lookup by bundle id, merged applications included (a merge moves nothing, so
+    /// re-creating the merged one would duplicate its variants). When admins split one bundle id into several
+    /// applications, the one that already owns this variant key wins; then one that is not merged away; then the
+    /// oldest.</summary>
+    private static string FindSql(string columns, string joins) => $"""
+        SELECT {columns}
+        FROM Applications a
+        LEFT JOIN Variants v ON v.ApplicationId = a.Id AND v.VariantKey = @VariantKey
+        {joins}
+        WHERE a.CanonicalBundleId = @Bundle
+        ORDER BY (v.Id IS NOT NULL) DESC, (a.MergedIntoId IS NULL) DESC, a.Id
+        LIMIT 1
+        """;
+
+    private static readonly string FindAppSql = FindSql("""
+        a.Id AS AppId, v.Id AS VariantId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked,
+        a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
+        """, "LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId");
+
+    private static Task<FoundApp?> FindAppAsync(MySqlConnection c, MySqlTransaction tx, NormalizedListing l, CancellationToken ct) =>
+        c.QueryFirstOrDefaultAsync<FoundApp>(new CommandDefinition(FindAppSql, new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx,
+            cancellationToken: ct));
+
+    private static readonly string[] PublishingStatuses = Enum.GetValues<SourceStatus>()
+        .Where(st => PublicationPolicy.SourceIsPublishable(st, TrustState.Unreviewed, RightsState.Permitted)).Select(st => st.ToString()).ToArray();
+
+    private static readonly string[] PublishingTrusts = Enum.GetValues<TrustState>()
+        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted)).Select(t => t.ToString()).ToArray();
+
+    /// <summary>A publishable source currently lists a version of the application (not absent).</summary>
+    private static async Task<bool> PublishableListingExistsAsync(MySqlConnection c, MySqlTransaction tx, long appId, CancellationToken ct) =>
+        await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT EXISTS (
+              SELECT 1 FROM Variants v
+              JOIN Versions ver ON ver.VariantId = v.Id
+              JOIN VersionSources vs ON vs.VersionId = ver.Id
+              JOIN Sources s ON s.Id = vs.SourceId
+              WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
+                AND s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted)
+            """, new { appId, statuses = PublishingStatuses, trusts = PublishingTrusts, permitted = nameof(RightsState.Permitted) }, tx,
+            cancellationToken: ct)) == 1;
+
     private static string? TagSlug(string tag)
     {
         var slug = TextNormalizer.NameKey(tag);
@@ -445,8 +488,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         return slug.Length > 64 ? slug[..64] : slug;
     }
 
-    private static Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
-        c.ExecuteAsync(new CommandDefinition("""
+    private static async Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
+        await c.ExecuteAsync(new CommandDefinition("""
             UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1
             """, new { now }, tx, cancellationToken: ct));
 
@@ -632,6 +675,12 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public bool ProviderAuthoritative => DisplayTrust is not null && EnumText.Parse<TrustState>(DisplayTrust) == TrustState.PublisherVerified;
     }
 
+    private sealed class FoundVariant
+    {
+        public long AppId { get; set; }
+        public long? VariantId { get; set; }
+    }
+
     private sealed class ScreenshotRow
     {
         public string Url { get; set; } = "";
@@ -697,7 +746,8 @@ public sealed record DisplayDecision(DisplayMode Mode, bool KeepOld, AppDisplay 
 /// provider's values.</item>
 /// <item>Between publishable sources, a publisher-verified one replaces a provider that is not; otherwise the provider
 /// stays and the other source only fills unknown fields.</item>
-/// <item>A source that is not publishable never changes what a publishable provider supplied.</item>
+/// <item>A source that is not publishable never changes what a publishable provider supplied, nor anything while a
+/// publishable source lists the application.</item>
 /// <item>When neither is publishable (nothing of the application can be published from them), the old rule applies:
 /// publisher-verified replaces, others fill gaps.</item>
 /// </list>
@@ -705,14 +755,17 @@ public sealed record DisplayDecision(DisplayMode Mode, bool KeepOld, AppDisplay 
 /// </summary>
 public static class DisplayPrecedence
 {
+    /// <param name="publishableListingExists">A publishable source lists the application (consulted only when neither
+    /// this source nor the provider is publishable, e.g. a provider recorded before providers were, or one that lost its
+    /// rights while the publishable source's document did not change): this source then changes nothing.</param>
     public static DisplayDecision Decide(AppDisplay current, bool providerPublishable, bool providerAuthoritative, DisplayInput incoming, long sourceId,
-        bool sourcePublishable, bool sourceAuthoritative)
+        bool sourcePublishable, bool sourceAuthoritative, bool publishableListingExists = false)
     {
         var (mode, keepOld) =
-            current.DisplaySourceId == sourceId ? (DisplayMode.Replace, true)
+            current.DisplaySourceId == sourceId && (sourcePublishable || !publishableListingExists) ? (DisplayMode.Replace, true)
             : sourcePublishable && !providerPublishable ? (DisplayMode.Replace, false)
             : sourcePublishable ? (sourceAuthoritative && !providerAuthoritative ? (DisplayMode.Replace, true) : (DisplayMode.Fill, true))
-            : providerPublishable ? (DisplayMode.None, true)
+            : providerPublishable || publishableListingExists ? (DisplayMode.None, true)
             : sourceAuthoritative ? (DisplayMode.Replace, false)
             : (DisplayMode.Fill, true);
 
