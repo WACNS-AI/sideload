@@ -1,4 +1,5 @@
 using IPAHub.Application.Ports;
+using IPAHub.Application.Sources;
 using IPAHub.Infrastructure.Http;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
@@ -19,6 +20,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<Db>();
         services.AddSingleton<MigrationRunner>();
         services.AddSingleton<ISourceRepository, SourceRepository>();
+        // Adapters that need per-source settings (GitHub releases) read them through this port.
+        services.AddSingleton<ISourceSettingsReader, SourceSettingsReader>();
         services.AddSingleton<ICatalogWriter, CatalogWriter>();
         services.AddSingleton<CatalogReader>();
         services.AddSingleton<ICatalogReader>(sp => sp.GetRequiredService<CatalogReader>());

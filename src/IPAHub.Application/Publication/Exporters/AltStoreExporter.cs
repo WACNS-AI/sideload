@@ -11,7 +11,7 @@ namespace IPAHub.Application.Publication.Exporters;
 /// the most recently updated one is kept here; the others remain in formats that allow duplicates.
 /// Real-device compatibility is not verified by this code (spec §11).
 /// </summary>
-public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
+public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter
 {
     public virtual string Key => "altstore";
     public virtual string AdapterVersion => "altstore-export/1";
@@ -31,9 +31,17 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
     protected virtual bool UnknownSizeAsZero => true;
 
     public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot) =>
-        Write(output, apps, identity, snapshot, ExportJson.SourceUrl(identity, Key));
+        WriteSource(output, apps, identity, ExportJson.SourceUrl(identity, Key));
 
-    public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot, string sourceUrl)
+    public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot, string sourceUrl) =>
+        WriteSource(output, apps, identity, sourceUrl);
+
+    /// <summary>Writes the file and returns how many listings it holds (after <see cref="Prepare"/> and
+    /// <see cref="Select"/> dropped what this format cannot carry).</summary>
+    public int WriteCounted(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot) =>
+        WriteSource(output, apps, identity, ExportJson.SourceUrl(identity, Key));
+
+    private int WriteSource(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, string sourceUrl)
     {
         using var w = new Utf8JsonWriter(output, ExportJson.WriterOptions);
         w.WriteStartObject();
@@ -48,13 +56,20 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter
 
         w.WritePropertyName("apps");
         w.WriteStartArray();
-        foreach (var app in Select(Prepare(apps, identity))) WriteApp(w, app);
+        var written = 0;
+        foreach (var app in Select(Prepare(apps, identity)))
+        {
+            WriteApp(w, app);
+            written++;
+        }
+
         w.WriteEndArray();
 
         w.WritePropertyName("news");
         w.WriteStartArray();
         w.WriteEndArray();
         w.WriteEndObject();
+        return written;
     }
 
     /// <summary>Applies <see cref="RequireVersionDates"/> and <see cref="RequireIcon"/>. Order is preserved.</summary>

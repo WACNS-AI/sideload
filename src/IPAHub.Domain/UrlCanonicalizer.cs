@@ -6,7 +6,9 @@ namespace IPAHub.Domain;
 /// <summary>
 /// Canonical form of source and download URLs, for de-duplicating aliases (spec §5). Lower-cases scheme and host,
 /// drops a default port, the fragment and an empty path. The query string is kept byte-for-byte: signed URLs depend on
-/// it and parameter order may matter.
+/// it and parameter order may matter. An IPv6 literal host keeps its brackets and is written in its compressed
+/// lower-case form (<c>https://[2606:4700::1]/x</c>); a zone/scope id (<c>%eth0</c>) is rejected, it only has meaning
+/// on one machine.
 /// </summary>
 public static class UrlCanonicalizer
 {
@@ -23,8 +25,20 @@ public static class UrlCanonicalizer
         if (!string.IsNullOrEmpty(uri.UserInfo)) return false; // spec §14: reject userinfo
         if (string.IsNullOrEmpty(uri.Host)) return false;
 
+        string host;
+        if (uri.HostNameType == UriHostNameType.IPv6)
+        {
+            // IdnHost drops the brackets (and keeps a zone id); Host is the bracketed, normalized literal.
+            if (uri.IdnHost.Contains('%')) return false;
+            host = uri.Host.ToLowerInvariant();
+        }
+        else
+        {
+            host = uri.IdnHost.ToLowerInvariant().TrimEnd('.');
+        }
+
         var sb = new StringBuilder(raw.Length);
-        sb.Append(uri.Scheme.ToLowerInvariant()).Append("://").Append(uri.IdnHost.ToLowerInvariant().TrimEnd('.'));
+        sb.Append(uri.Scheme.ToLowerInvariant()).Append("://").Append(host);
         if (!uri.IsDefaultPort) sb.Append(':').Append(uri.Port);
         var path = uri.AbsolutePath;
         sb.Append(string.IsNullOrEmpty(path) ? "/" : path);

@@ -44,7 +44,7 @@ public class PublishedFilterTests
         Assert.Contains("(x_vs.AbsentSince IS NULL OR x_vs.AbsentSince > @grace)", listing, StringComparison.Ordinal);
         Assert.Contains("x_l.State IN ('Unknown','Available','Unavailable')", listing, StringComparison.Ordinal);
         Assert.Contains("x_l.RightsState IN ('Unknown','Permitted')", listing, StringComparison.Ordinal);
-        Assert.StartsWith("a.MergedIntoId IS NULL AND EXISTS", PublishedFilter.AppPublished("a"), StringComparison.Ordinal);
+        Assert.StartsWith("a.MergedIntoId IS NULL AND (EXISTS", PublishedFilter.AppPublished("a"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -77,7 +77,6 @@ public class SubmissionValidationTests
     [InlineData("https://169.254.169.254/latest/meta-data")]
     [InlineData("https://100.64.0.1/a.json")]
     [InlineData("https://[::1]/a.json")]
-    [InlineData("https://[2001:4860:4860::8888]/a.json")]
     [InlineData("https://localhost/a.json")]
     [InlineData("https://api.localhost/a.json")]
     [InlineData("not a url")]
