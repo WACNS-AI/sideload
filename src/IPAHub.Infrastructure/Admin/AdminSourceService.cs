@@ -200,6 +200,14 @@ public sealed class AdminSourceService(
                     now = now.UtcDateTime,
                     id,
                 }, tx, cancellationToken: ct));
+
+                // Granting rights publishes what was already observed. Ingestion only promotes PendingReview listings
+                // when it applies new content, so an unchanged upstream (304 or same hash) would otherwise keep them
+                // unpublished. Moderation decisions (Excluded, TakenDown) are left alone, as the writer does.
+                if (a.RightsState == RightsState.Permitted && b.RightsState != RightsState.Permitted)
+                    await c.ExecuteAsync(new CommandDefinition(
+                        "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'",
+                        new { id }, tx, cancellationToken: ct));
                 return (b, a);
             }, ct);
         }

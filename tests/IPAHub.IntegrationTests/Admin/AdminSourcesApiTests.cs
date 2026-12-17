@@ -150,6 +150,23 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
     }
 
     [MySqlFact]
+    public async Task Granting_rights_makes_already_observed_pending_listings_eligible()
+    {
+        using var factory = new HostFactory(db);
+        using var op = factory.ClientAs("op", "Operator");
+        var source = await SourceAsync(db.Db, SourceStatus.Active, RightsState.Unknown);
+        var app = await AppAsync(db.Db, Unique("com.rights."));
+        var variant = await VariantAsync(db.Db, app, "default");
+        var (pending, _) = await ObservationAsync(db.Db, variant, source, "1.0", Eligibility.PendingReview);
+        var (excluded, _) = await ObservationAsync(db.Db, variant, source, "0.9", Eligibility.Excluded);
+
+        await (await op.PatchJson($"/sources/{source}", new { rights = "Permitted", rightsEvidence = "license file", reason = "publisher allows it" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("Eligible", await EligibilityAsync(db.Db, pending));
+        Assert.Equal("Excluded", await EligibilityAsync(db.Db, excluded)); // a moderation decision is never overridden
+    }
+
+    [MySqlFact]
     public async Task Approving_a_candidate_creates_an_active_source_and_queues_its_fetch()
     {
         using var factory = new HostFactory(db);
