@@ -1,8 +1,70 @@
-/* Admin sources (spec §13): search, filters, badges, bulk actions with a previewed count, per-source panel. */
+/* Admin sources (spec §13): search, filters, badges, bulk actions with a previewed count, per-source panel, and the
+   adapter settings (SettingsJson, keys C.sourceSettingsKeys) that GitHub releases sources need. */
 (function (IH, $, window) {
   'use strict';
   var h = IH.h;
   var C = IH.C;
+  var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+
+  /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub releases. */
+  var settingsFields = [
+    { key: 'bundleId', label: 'Bundle ID', placeholder: 'com.example.app', requiredForGitHub: true,
+      help: 'GitHub release lists carry no bundle ID, so it must be stated here.' },
+    { key: 'name', label: 'App name', requiredForGitHub: true },
+    { key: 'developer', label: 'Developer', help: 'Only if the publisher says so; a build is never labelled with a guessed developer.' },
+    { key: 'iconUrl', label: 'Icon URL', type: 'url', placeholder: 'https://' },
+    { key: 'category', label: 'Category', type: 'select', options: C.categories },
+    { key: 'modification', label: 'Modification', type: 'select', options: C.modifications, help: 'An explicit statement about the builds this source publishes.' },
+    { key: 'includePrereleases', label: 'Prereleases', type: 'select', options: [{ value: 'true', label: 'Listed as a beta variant' }, { value: 'false', label: 'Not listed' }],
+      unsetLabel: 'Default (listed as a beta variant)' },
+    { key: 'assetPattern', label: 'Asset name pattern', placeholder: 'Example-*.ipa', help: 'Picks the .ipa asset when a release has several. * and ? are wildcards.' }
+  ];
+
+  function parseSettings(json) {
+    if (IH.isBlank(json)) return {};
+    try {
+      var o = JSON.parse(json);
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch (e) { return {}; }
+  }
+
+  /** Settings object from raw input strings: blanks are omitted, includePrereleases becomes a boolean. */
+  function settingsObject(raw) {
+    var out = {};
+    C.sourceSettingsKeys.forEach(function (k) {
+      var v = raw[k];
+      if (IH.isBlank(v)) return;
+      out[k] = k === 'includePrereleases' ? v === 'true' : String(v).trim();
+    });
+    return out;
+  }
+
+  /** Key-ordered JSON so two settings objects compare equal regardless of the order the server stored them in. */
+  function canonicalSettings(obj) {
+    var ordered = {};
+    C.sourceSettingsKeys.forEach(function (k) { if (obj[k] !== undefined && obj[k] !== null) ordered[k] = obj[k]; });
+    return JSON.stringify(ordered);
+  }
+
+  /** Client-side mirror of the server rules (the server re-validates everything). */
+  function settingsProblem(obj, format) {
+    if (format === C.sourceSettingsFormat) {
+      if (!obj.bundleId) return 'A GitHub releases source needs a bundle ID.';
+      if (!obj.name) return 'A GitHub releases source needs an app name.';
+    }
+    if (obj.bundleId && !bundlePattern.test(obj.bundleId)) return 'The bundle ID must look like com.example.app.';
+    if (obj.iconUrl && !/^https:\/\/\S+$/i.test(obj.iconUrl)) return 'The icon URL must start with https://.';
+    var tooLong = ['name', 'developer', 'assetPattern'].filter(function (k) { return obj[k] && obj[k].length > C.sourceSettingsTextMax; });
+    if (tooLong.length) return tooLong[0] + ' must be at most ' + C.sourceSettingsTextMax + ' characters.';
+    return null;
+  }
+
+  function settingsSummary(json) {
+    var obj = parseSettings(json);
+    var keys = C.sourceSettingsKeys.filter(function (k) { return obj[k] !== undefined; });
+    if (!keys.length) return null;
+    return IH.definitionList(keys.map(function (k) { return [k, String(obj[k])]; }));
+  }
 
   IH.page({
     id: 'sources',
@@ -24,7 +86,7 @@
       var bulkAction = IH.byId('bulk-action');
       var bulkBtn = IH.byId('btn-bulk');
       var bulkClear = IH.byId('btn-bulk-clear');
-      IH.fillSelect(bulkAction, C.bulkActions);
+      IH.fillSelect(bulkAction, C.bulkActions.map(function (a) { return { value: a, label: C.bulkActionInfo[a].label }; }));
       bulkBar.hidden = !canOperate;
       IH.byId('btn-add-source').hidden = !canOperate;
 
@@ -105,9 +167,9 @@
       $(bulkBtn).on('click', function () {
         var ids = selectedIds();
         if (!ids.length) return;
-        var action = null;
-        C.bulkActions.forEach(function (a) { if (a.value === bulkAction.value) action = a; });
-        if (!action) return;
+        var info = C.bulkActionInfo[bulkAction.value];
+        if (!info) return;
+        var action = { value: bulkAction.value, label: info.label, effect: info.effect, destructive: !!info.destructive };
         var previewed = null;
         var applyLabel = function (n) { return action.label + ' ' + n + ' source' + (n === 1 ? '' : 's'); };
         IH.formDialog({
@@ -147,18 +209,49 @@
 
       // ------------------------------------------------ add source
       $('#btn-add-source').on('click', function () {
+        var fields = [
+          { name: 'url', label: 'Repository URL', type: 'url', required: true, placeholder: 'https://', autocomplete: 'off', spellcheck: false,
+            validate: function (v) { return /^https:\/\/[^\s]+$/i.test(v) ? null : 'Enter an https:// URL.'; } },
+          { name: 'name', label: 'Source name', maxLength: C.nameMaxLength },
+          { name: 'format', label: 'Format', type: 'select', options: C.sourceFormats, placeholderOption: 'Detect automatically' }
+        ];
+        settingsFields.forEach(function (f) {
+          fields.push({
+            name: 'settings_' + f.key, label: f.label + (f.requiredForGitHub ? ' (required for GitHub releases)' : ''), optionalHint: !f.requiredForGitHub,
+            type: f.type || 'text', options: f.options, placeholderOption: f.type === 'select' ? (f.unsetLabel || 'Not set') : undefined,
+            placeholder: f.placeholder, help: f.help, maxLength: f.type === 'select' ? null : C.sourceSettingsTextMax, spellcheck: false,
+            validate: function (v, all) {
+              if (all.format !== C.sourceSettingsFormat) return null;
+              if (f.requiredForGitHub && IH.isBlank(v)) return 'Required for GitHub releases sources.';
+              if (f.key === 'bundleId' && !bundlePattern.test(v)) return 'Enter a bundle ID such as com.example.app.';
+              if (f.key === 'iconUrl' && v && !/^https:\/\/\S+$/i.test(v)) return 'Enter an https:// URL or leave it empty.';
+              return null;
+            }
+          });
+        });
         IH.formDialog({
           title: 'Add a source',
-          intro: 'The source enters review (Pending approval) and is not published until its rights are set to Permitted and it is approved.',
-          fields: [
-            { name: 'url', label: 'Repository URL', type: 'url', required: true, placeholder: 'https://', autocomplete: 'off', spellcheck: false,
-              validate: function (v) { return /^https:\/\/[^\s]+$/i.test(v) ? null : 'Enter an https:// URL.'; } },
-            { name: 'name', label: 'Name', maxLength: 200 },
-            { name: 'format', label: 'Format', type: 'select', options: C.sourceFormats, placeholderOption: 'Detect automatically' }
-          ],
+          size: 'lg',
+          intro: 'The source enters review (Pending approval) and is not published until its rights are set to Permitted and it is approved. A GitHub releases source also needs adapter settings.',
+          fields: fields,
           submitLabel: 'Add source',
+          onShown: function (ctx) {
+            function toggle() {
+              var show = ctx.field('format').get() === C.sourceSettingsFormat;
+              settingsFields.forEach(function (f) { ctx.field('settings_' + f.key).wrap.hidden = !show; });
+            }
+            $(ctx.field('format').control).on('change', toggle);
+            toggle();
+          },
           onSubmit: function (v) {
-            return IH.api('POST', '/admin/sources', { body: { url: v.url, name: v.name || null, format: v.format || null, reason: v.reason } });
+            var settingsJson = null;
+            if (v.format === C.sourceSettingsFormat) {
+              var raw = {};
+              settingsFields.forEach(function (f) { raw[f.key] = v['settings_' + f.key]; });
+              var obj = settingsObject(raw);
+              settingsJson = Object.keys(obj).length ? JSON.stringify(obj) : null;
+            }
+            return IH.api('POST', '/admin/sources', { body: { url: v.url, name: v.name || null, format: v.format || null, reason: v.reason, settingsJson: settingsJson } });
           }
         }).then(function (s) {
           if (!s) return;
@@ -215,7 +308,8 @@
             ['Consecutive failures', IH.fmtNumber(s.consecutiveFailures)],
             ['Entries', IH.fmtNumber(s.entryCount)],
             ['Quality score', IH.fmtScore(s.qualityScore)],
-            ['Added', IH.fmtDate(s.createdAt)]
+            ['Added', IH.fmtDate(s.createdAt)],
+            ['Adapter settings', settingsSummary(s.settingsJson)]
           ]),
           canOperate ? editForm(s) : null,
           h('h3', { text: 'Fetch history' }),
@@ -272,7 +366,27 @@
         var evidence = h('textarea', { 'class': 'form-control', rows: '3', maxlength: '2000' });
         evidence.value = s.rightsEvidence || '';
         var format = IH.fillSelect(h('select', { 'class': 'form-select' }), C.sourceFormats, { selected: s.format });
-        var poll = h('input', { 'class': 'form-control', type: 'number', min: '1', max: '10080', step: '1', inputmode: 'numeric', value: IH.isBlank(s.pollOverrideMinutes) ? '' : String(s.pollOverrideMinutes) });
+        var poll = h('input', { 'class': 'form-control', type: 'number', min: String(C.pollOverrideMin), max: String(C.pollOverrideMax), step: '1', inputmode: 'numeric', value: IH.isBlank(s.pollOverrideMinutes) ? '' : String(s.pollOverrideMinutes) });
+        var currentSettings = parseSettings(s.settingsJson);
+        var settingInputs = {};
+        var settingsBox = h('fieldset', { 'class': 'ih-card mb-3' }, h('legend', { 'class': 'h6', text: 'Adapter settings' }),
+          h('p', { 'class': 'small ih-muted', text: 'Values the upstream feed does not carry. GitHub releases sources need at least a bundle ID and an app name. Leave a field empty to unset it.' }));
+        settingsFields.forEach(function (f) {
+          var control;
+          var current = currentSettings[f.key];
+          if (f.type === 'select') {
+            control = IH.fillSelect(h('select', { 'class': 'form-select' }), f.options, { anyLabel: f.unsetLabel || 'Not set' });
+            control.value = current === undefined || current === null ? '' : String(current);
+          } else {
+            control = h('input', { 'class': 'form-control', type: f.type || 'text', maxlength: String(C.sourceSettingsTextMax), placeholder: f.placeholder || null, spellcheck: 'false', autocomplete: 'off' });
+            control.value = current === undefined || current === null ? '' : String(current);
+          }
+          settingInputs[f.key] = control;
+          settingsBox.appendChild(field('settings-' + f.key, f.label, control, f.help));
+        });
+        function settingsShown() { return format.value === C.sourceSettingsFormat || Object.keys(currentSettings).length > 0; }
+        settingsBox.hidden = !settingsShown();
+        $(format).on('change', function () { settingsBox.hidden = !settingsShown(); });
         var clearPoll = h('input', { 'class': 'form-check-input', type: 'checkbox', id: base + '-clearpoll', name: 'clearPollOverride' });
         var reason = h('textarea', { 'class': 'form-control', rows: '2', maxlength: '1000', required: true });
         var problem = h('div');
@@ -289,7 +403,8 @@
             h('div', { 'class': 'col-sm-4' }, field('rights', 'Rights', rights))),
           field('rightsEvidence', 'Rights evidence', evidence, 'Where permission to list this source comes from (a link, a message, a license). Required in practice for Permitted.'),
           field('format', 'Format', format),
-          field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. 1 to 10080 minutes.'),
+          settingsBox,
+          field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. ' + C.pollOverrideMin + ' to ' + C.pollOverrideMax + ' minutes.'),
           h('div', { 'class': 'form-check mb-3' }, clearPoll, h('label', { 'class': 'form-check-label', 'for': clearPoll.id, text: 'Remove the override and use adaptive polling' })),
           field('reason', 'Reason', reason, 'Recorded in the audit log. At least ' + C.reasonMinLength + ' characters.'),
           save);
@@ -299,7 +414,7 @@
           IH.clear(problem);
           var body = {
             name: null, status: null, trust: null, rights: null, rightsEvidence: null, format: null,
-            pollOverrideMinutes: null, clearPollOverride: null, reason: String(reason.value).trim()
+            pollOverrideMinutes: null, clearPollOverride: null, reason: String(reason.value).trim(), settingsJson: null
           };
           var changes = [];
           var nameV = String(name.value).trim();
@@ -314,12 +429,27 @@
             if (!IH.isBlank(s.pollOverrideMinutes)) { body.clearPollOverride = true; changes.push('poll override removed'); }
           } else if (String(poll.value).trim() !== '') {
             var minutes = Number(poll.value);
-            if (!isFinite(minutes) || Math.floor(minutes) !== minutes || minutes < 1 || minutes > 10080) {
-              IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: 'Poll interval override must be a whole number from 1 to 10080.' }));
+            if (!isFinite(minutes) || Math.floor(minutes) !== minutes || minutes < C.pollOverrideMin || minutes > C.pollOverrideMax) {
+              IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: 'Poll interval override must be a whole number from ' + C.pollOverrideMin + ' to ' + C.pollOverrideMax + '.' }));
               poll.focus();
               return;
             }
             if (minutes !== s.pollOverrideMinutes) { body.pollOverrideMinutes = minutes; changes.push('poll override ' + minutes + ' min'); }
+          }
+          if (!settingsBox.hidden) {
+            var raw = {};
+            settingsFields.forEach(function (f) { raw[f.key] = settingInputs[f.key].value; });
+            var wanted = settingsObject(raw);
+            var settingsError = settingsProblem(wanted, format.value);
+            if (settingsError) {
+              IH.replace(problem, h('div', { 'class': 'alert alert-danger', role: 'alert', text: settingsError }));
+              settingInputs.bundleId.focus();
+              return;
+            }
+            if (canonicalSettings(wanted) !== canonicalSettings(currentSettings)) {
+              body.settingsJson = Object.keys(wanted).length ? JSON.stringify(wanted) : '';
+              changes.push(Object.keys(wanted).length ? 'adapter settings' : 'adapter settings removed');
+            }
           }
           if (!changes.length) {
             IH.replace(problem, h('div', { 'class': 'alert alert-info', role: 'status', text: 'Nothing has changed.' }));

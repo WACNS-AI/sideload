@@ -128,24 +128,19 @@
         }
       });
 
-      var scopeList = h('datalist', { id: 'scope-suggestions' }, C.apiKeyScopeSuggestions.map(function (s) { return h('option', { value: s }); }));
-      document.body.appendChild(scopeList);
-
       $('#btn-add-key').on('click', function () {
         IH.formDialog({
           title: 'Create an API key',
           intro: 'The key is shown once, right after it is created. Only a hash is stored.',
           fields: [
             { name: 'name', label: 'Name', required: true, maxLength: 100, help: 'Who or what uses this key, e.g. "status dashboard".' },
-            { name: 'scopes', label: 'Scopes', required: true, list: 'scope-suggestions', spellcheck: false,
-              help: 'Comma-separated, e.g. ' + C.apiKeyScopeSuggestions.join(', ') + '. Grant the fewest scopes that work.',
-              validate: function (v) { return /^[A-Za-z0-9._:-]+(\s*,\s*[A-Za-z0-9._:-]+)*$/.test(v) ? null : 'Use letters, digits, dots, colons, dashes or underscores, separated by commas.'; } },
+            { name: 'scopes', label: 'Scopes', type: 'checkboxes', required: true, help: 'Grant the fewest scopes that work. A key never carries the Owner role.',
+              options: C.apiKeyScopes.map(function (s) { return { value: s, label: s, help: C.apiKeyScopeHelp[s] }; }) },
             { name: 'expiresInDays', label: 'Expires after (days)', type: 'number', min: 1, max: 3650, inputMode: 'numeric', help: 'Leave empty for a key that does not expire.' }
           ],
           submitLabel: 'Create key',
           onSubmit: function (v) {
-            var scopes = v.scopes.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
-            return IH.api('POST', '/admin/apikeys', { body: { name: v.name, scopes: scopes, expiresInDays: v.expiresInDays, reason: v.reason } });
+            return IH.api('POST', '/admin/apikeys', { body: { name: v.name, scopes: v.scopes, expiresInDays: v.expiresInDays, reason: v.reason } });
           }
         }).then(function (created) {
           if (!created) return;

@@ -1,19 +1,20 @@
 using System.Text.RegularExpressions;
+using IPAHub.Contracts.Admin;
 
 namespace IPAHub.Infrastructure.Admin;
 
 /// <summary>Input rules shared by every admin use case. Pure, so they are unit-tested without a database.</summary>
 public static partial class AdminValidation
 {
-    public const int ReasonMin = 3;
-    public const int ReasonMax = 1000;
-    public const int NameMax = 200;
+    public const int ReasonMin = AdminLimits.ReasonMin;
+    public const int ReasonMax = AdminLimits.ReasonMax;
+    public const int NameMax = AdminLimits.NameMax;
     public const int BulkMax = 500;
     /// <summary>Poll override bounds: the 5-minute floor of <see cref="Domain.PollingPolicy"/> up to one day.</summary>
-    public const int PollOverrideMin = 5;
-    public const int PollOverrideMax = 1440;
+    public const int PollOverrideMin = AdminLimits.PollOverrideMin;
+    public const int PollOverrideMax = AdminLimits.PollOverrideMax;
     public const int DescriptionMax = 20_000;
-    public const int SettingValueMax = 4000;
+    public const int SettingValueMax = AdminLimits.SettingValueMax;
 
     [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$", RegexOptions.CultureInvariant)]
     private static partial Regex SettingKeyPattern();
@@ -46,6 +47,21 @@ public static partial class AdminValidation
         result = parsed;
         return true;
     }
+
+    /// <summary>Optional string filter over a fixed set: null/blank means "no filter"; otherwise matched case-insensitively and
+    /// returned in its canonical spelling.</summary>
+    public static bool TryOneOf(string? value, IReadOnlyList<string> allowed, out string? canonical)
+    {
+        canonical = null;
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        canonical = allowed.FirstOrDefault(a => a.Equals(value.Trim(), StringComparison.OrdinalIgnoreCase));
+        return canonical is not null;
+    }
+
+    /// <summary>A stored value in its canonical spelling when it matches one of <paramref name="known"/> case-insensitively,
+    /// otherwise unchanged (data written outside the admin API is shown as it is).</summary>
+    public static string Canonical(string value, IReadOnlyList<string> known) =>
+        known.FirstOrDefault(k => k.Equals(value, StringComparison.OrdinalIgnoreCase)) ?? value;
 
     public static string? CheckName(string? name, string field = "name")
     {

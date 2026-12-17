@@ -1,13 +1,11 @@
-/* Admin audit log: cursor-paged ("Load more"), filtered on the client over everything loaded (the contract defines no
-   server-side audit filters). Before/after JSON is shown as text. */
+/* Admin audit log: cursor-paged, filtered on the server (GET /admin/audit?actor=&action=&targetType=&targetId=; actor,
+   target type and target ID match exactly, action by prefix). Before/after JSON is shown as text. */
 (function (IH, $, window) {
   'use strict';
   var h = IH.h;
   var C = IH.C;
 
-  function contains(haystack, needle) {
-    return !needle || (haystack !== null && haystack !== undefined && String(haystack).toLowerCase().indexOf(needle.toLowerCase()) >= 0);
-  }
+  var filterNames = ['actor', 'action', 'targetType', 'targetId'];
 
   IH.page({
     id: 'audit',
@@ -15,21 +13,25 @@
     init: function () {
       var form = IH.byId('audit-filters');
       var params = new window.URLSearchParams(window.location.search);
-      ['actor', 'action', 'target', 'targetId'].forEach(function (k) { if (params.get(k)) $(form).find('[name=' + k + ']').val(params.get(k)); });
+      filterNames.forEach(function (k) { if (params.get(k)) $(form).find('[name=' + k + ']').val(params.get(k)); });
 
-      function filters() { return IH.formValues(form); }
+      function filters() {
+        var v = IH.formValues(form);
+        var q = {};
+        filterNames.forEach(function (k) { q[k] = v[k] || null; });
+        return q;
+      }
 
       var list = IH.pagedView({
         container: IH.byId('audit-list'),
-        mode: 'append',
         noun: 'Audit entries',
-        emptyText: 'The audit log is empty.',
-        filter: function (a) {
-          var f = filters();
-          return contains(a.actor, f.actor) && contains(a.action, f.action) && contains(a.targetType, f.target) &&
-            (!f.targetId || String(a.targetId) === f.targetId) && contains(a.reason, f.text);
+        emptyText: 'No audit entries match these filters.',
+        fetch: function (cursor) {
+          var q = filters();
+          q.cursor = cursor;
+          q.limit = C.pageLimit;
+          return IH.api('GET', '/admin/audit', { query: q });
         },
-        fetch: function (cursor) { return IH.api('GET', '/admin/audit', { query: { cursor: cursor, limit: C.pageLimit } }); },
         render: function (items) {
           return IH.dataTable({
             caption: 'Audit entries',
@@ -51,11 +53,9 @@
         }
       });
 
-      var timer = null;
-      $(form).on('submit', function (ev) { ev.preventDefault(); list.redraw(); });
-      $(form).on('input', 'input', function () { window.clearTimeout(timer); timer = window.setTimeout(function () { list.redraw(); }, 250); });
-      $(form).on('reset', function () { window.setTimeout(function () { list.redraw(); }, 0); });
-      $('#btn-refresh').on('click', function () { list.reload(); });
+      $(form).on('submit', function (ev) { ev.preventDefault(); list.reload(); });
+      $(form).on('reset', function () { window.setTimeout(function () { list.reload(); }, 0); });
+      $('#btn-refresh').on('click', function () { list.refresh(); });
       list.reload();
     }
   });

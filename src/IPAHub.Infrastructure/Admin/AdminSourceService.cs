@@ -60,14 +60,22 @@ public sealed class AdminSourceService(
             take = page.Limit + 1,
         }, cancellationToken: ct))).ToList();
         var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
+        var ids = items.Select(r => r.Id).ToArray();
+        var settings = ids.Length == 0
+            ? new Dictionary<long, string?>()
+            : (await c.QueryAsync<(long Id, string? SettingsJson)>(new CommandDefinition(
+                "SELECT Id, SettingsJson FROM Sources WHERE Id IN @ids", new { ids }, cancellationToken: ct))).ToDictionary(r => r.Id, r => r.SettingsJson);
         var revision = await AdminSupport.CatalogRevisionAsync(c, ct);
-        return AdminResult<Page<AdminSourceDto>>.Ok(new Page<AdminSourceDto>(items.Select(r => AdminSupport.ToDto(r.ToRecord())).ToList(), next, revision));
+        return AdminResult<Page<AdminSourceDto>>.Ok(new Page<AdminSourceDto>(
+            items.Select(r => AdminSupport.ToDto(r.ToRecord(), settings.GetValueOrDefault(r.Id))).ToList(), next, revision));
     }
 
-    public async Task<AdminResult<AdminSourceDto>> GetAsync(long id, CancellationToken ct) =>
-        await sources.GetAsync(id, ct) is { } s
-            ? AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(s))
-            : AdminResult<AdminSourceDto>.NotFound($"Source {id} not found.");
+    public async Task<AdminResult<AdminSourceDto>> GetAsync(long id, CancellationToken ct)
+    {
+        if (await sources.GetAsync(id, ct) is not { } s) return AdminResult<AdminSourceDto>.NotFound($"Source {id} not found.");
+        await using var c = await db.OpenAsync(ct);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(s, await AdminSupport.SettingsJsonAsync(c, id, null, ct)));
+    }
 
     /// <summary>Adds a source directly. It enters PendingApproval with unknown rights and unreviewed trust.</summary>
     public async Task<AdminResult<AdminSourceDto>> CreateAsync(CreateSourceRequest req, AdminActor actor, CancellationToken ct)
@@ -80,6 +88,8 @@ public sealed class AdminSourceService(
             return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
         var name = string.IsNullOrWhiteSpace(req.Name) ? new Uri(canonical).Host : req.Name.Trim();
         if (AdminValidation.CheckName(name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
+        var settings = SourceSettings.Check(req.SettingsJson);
+        if (settings.Error is { } settingsError) return AdminResult<AdminSourceDto>.Invalid(settingsError);
 
         if (await sources.FindByUrlHashAsync(UrlCanonicalizer.Hash(canonical), ct) is { } existing)
             return AdminResult<AdminSourceDto>.Conflict($"This URL is already registered as source {existing.Id}.");
@@ -105,18 +115,28 @@ public sealed class AdminSourceService(
             return AdminResult<AdminSourceDto>.Conflict("This URL is already registered.");
         }
 
+        string? storedSettings = null;
+        await using (var c = await db.OpenAsync(CancellationToken.None))
+        {
+            if (settings.Json is not null)
+                await c.ExecuteAsync(new CommandDefinition("UPDATE Sources SET SettingsJson = @json WHERE Id = @id", new { json = settings.Json, id }));
+            storedSettings = await AdminSupport.SettingsJsonAsync(c, id, null, CancellationToken.None);
+        }
+
         var created = (await sources.GetAsync(id, CancellationToken.None))!;
         await audit.AuditAsync(actor, "source.create", "Source", id.ToString(System.Globalization.CultureInfo.InvariantCulture), req.Reason, null,
-            AdminSupport.AuditView(created), now);
-        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created));
+            AdminSupport.AuditView(created, storedSettings), now);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(created, storedSettings));
     }
 
     public async Task<AdminResult<AdminSourceDto>> UpdateAsync(long id, UpdateSourceRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
         if (req.Name is null && req.Status is null && req.Trust is null && req.Rights is null && req.RightsEvidence is null && req.Format is null
-            && req.PollOverrideMinutes is null && req.ClearPollOverride is not true)
+            && req.PollOverrideMinutes is null && req.ClearPollOverride is not true && req.SettingsJson is null)
             return AdminResult<AdminSourceDto>.Invalid("Nothing to change.");
+        var settings = SourceSettings.Check(req.SettingsJson);
+        if (settings.Error is { } settingsError) return AdminResult<AdminSourceDto>.Invalid(settingsError);
 
         // Validate everything that does not depend on the current row before taking a lock.
         if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
@@ -158,9 +178,11 @@ public sealed class AdminSourceService(
         var now = clock.GetUtcNow();
         SourceRecord before;
         SourceRecord after;
+        string? settingsBefore;
+        string? settingsAfter;
         try
         {
-            (before, after) = await db.InTransactionAsync(async (c, tx) =>
+            (before, after, settingsBefore, settingsAfter) = await db.InTransactionAsync(async (c, tx) =>
             {
                 var row = await c.QuerySingleOrDefaultAsync<SourceRepository.Row>(new CommandDefinition(
                     $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -208,7 +230,17 @@ public sealed class AdminSourceService(
                     await c.ExecuteAsync(new CommandDefinition(
                         "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'",
                         new { id }, tx, cancellationToken: ct));
-                return (b, a);
+
+                var oldSettings = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
+                var newSettings = oldSettings;
+                if (settings.Provided && !SourceSettings.SameSettings(oldSettings, settings.Json))
+                {
+                    await c.ExecuteAsync(new CommandDefinition("UPDATE Sources SET SettingsJson = @json WHERE Id = @id", new { json = settings.Json, id }, tx,
+                        cancellationToken: ct));
+                    newSettings = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
+                }
+
+                return (b, a, oldSettings, newSettings);
             }, ct);
         }
         catch (AdminRejection r)
@@ -217,8 +249,9 @@ public sealed class AdminSourceService(
         }
 
         if (AffectsPublication(before, after)) await catalog.MarkDirtyAsync(now, CancellationToken.None);
-        await audit.AuditAsync(actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(before), AdminSupport.AuditView(after), now);
-        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!));
+        await audit.AuditAsync(actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(before, settingsBefore),
+            AdminSupport.AuditView(after, settingsAfter), now);
+        return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!, settingsAfter));
     }
 
     /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, or any rights change.</summary>
@@ -232,18 +265,18 @@ public sealed class AdminSourceService(
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<BulkResultDto>.Invalid(reasonError);
         var action = req.Action?.Trim().ToLowerInvariant();
-        if (action is null || !BulkActions.All.Contains(action))
-            return AdminResult<BulkResultDto>.Invalid($"action must be one of: {string.Join(", ", BulkActions.All)}.");
+        if (action is null || !SourceBulkActions.All.Contains(action))
+            return AdminResult<BulkResultDto>.Invalid($"action must be one of: {string.Join(", ", SourceBulkActions.All)}.");
         var ids = (req.Ids ?? []).Where(i => i > 0).Distinct().ToArray();
         if (ids.Length == 0) return AdminResult<BulkResultDto>.Invalid("ids must contain at least one source id.");
         if (ids.Length > AdminValidation.BulkMax) return AdminResult<BulkResultDto>.Invalid($"At most {AdminValidation.BulkMax} sources per bulk action.");
 
         SourceStatus? target = action switch
         {
-            BulkActions.Enable => SourceStatus.Active,
-            BulkActions.Disable => SourceStatus.Disabled,
-            BulkActions.Quarantine => SourceStatus.Quarantined,
-            BulkActions.Retire => SourceStatus.Retired,
+            SourceBulkActions.Enable => SourceStatus.Active,
+            SourceBulkActions.Disable => SourceStatus.Disabled,
+            SourceBulkActions.Quarantine => SourceStatus.Quarantined,
+            SourceBulkActions.Retire => SourceStatus.Retired,
             _ => null,
         };
 

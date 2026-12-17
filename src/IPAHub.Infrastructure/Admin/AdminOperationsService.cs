@@ -10,10 +10,6 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Admin;
 
-/// <summary>Rollback outcome. When takedowns were recorded after the restored generation was built, a publication is
-/// queued at once so the takedowns are re-applied (spec §11: emergency takedown overrides rollback eligibility).</summary>
-public sealed record RollbackView(PublicationDto Publication, bool RepublishQueued);
-
 /// <summary>
 /// Operations views and actions (spec §13 admin): overview, publications, jobs, audit, incidents, settings,
 /// notification channels and backups.
@@ -28,7 +24,7 @@ public sealed class AdminOperationsService(
     IAuditLog audit,
     TimeProvider clock)
 {
-    public const string HiddenValue = "(hidden)";
+    public const string HiddenValue = SettingValues.Hidden;
 
     // ------------------------------------------------------------------ overview
 
@@ -279,7 +275,8 @@ public sealed class AdminOperationsService(
         public DateTime LastSeenAt { get; set; }
         public DateTime? ResolvedAt { get; set; }
 
-        public IncidentDto ToDto() => new(Id, Kind, Severity, State, Title, Evidence, AdminSupport.Utc(OpenedAt), AdminSupport.Utc(LastSeenAt),
+        public IncidentDto ToDto() => new(Id, Kind, AdminValidation.Canonical(Severity, IncidentSeverities.All),
+            AdminValidation.Canonical(State, IncidentStates.All), Title, Evidence, AdminSupport.Utc(OpenedAt), AdminSupport.Utc(LastSeenAt),
             AdminSupport.Utc(ResolvedAt));
     }
 
@@ -289,12 +286,13 @@ public sealed class AdminOperationsService(
     {
         var take = limit ?? 200;
         if (take is < 1 or > 500) return AdminResult<IReadOnlyList<IncidentDto>>.Invalid("limit must be between 1 and 500.");
-        if (state is { Length: > 16 }) return AdminResult<IReadOnlyList<IncidentDto>>.Invalid("Unknown incident state.");
+        if (!AdminValidation.TryOneOf(state, IncidentStates.All, out var st))
+            return AdminResult<IReadOnlyList<IncidentDto>>.Invalid($"state must be one of: {string.Join(", ", IncidentStates.All)}.");
         await using var c = await db.OpenAsync(ct);
         var rows = await c.QueryAsync<IncidentRow>(new CommandDefinition($"""
-            SELECT {IncidentColumns} FROM Incidents WHERE (@state IS NULL OR State = @state)
-            ORDER BY (State = 'Resolved'), OpenedAt DESC, Id DESC LIMIT @take
-            """, new { state = Blank(state), take }, cancellationToken: ct));
+            SELECT {IncidentColumns} FROM Incidents WHERE (@st IS NULL OR State = @st)
+            ORDER BY (State = @resolved), OpenedAt DESC, Id DESC LIMIT @take
+            """, new { st, resolved = IncidentStates.Resolved, take }, cancellationToken: ct));
         return AdminResult<IReadOnlyList<IncidentDto>>.Ok(rows.Select(r => r.ToDto()).ToList());
     }
 
@@ -310,9 +308,9 @@ public sealed class AdminOperationsService(
                 var i = await c.QuerySingleOrDefaultAsync<IncidentRow>(new CommandDefinition(
                     $"SELECT {IncidentColumns} FROM Incidents WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
                     ?? throw AdminRejection.NotFound($"Incident {id} not found.");
-                if (i.State == "Resolved") throw AdminRejection.Conflict($"Incident {id} is already resolved.");
-                await c.ExecuteAsync(new CommandDefinition("UPDATE Incidents SET State = 'Resolved', ResolvedAt = @now WHERE Id = @id",
-                    new { now = now.UtcDateTime, id }, tx, cancellationToken: ct));
+                if (i.State == IncidentStates.Resolved) throw AdminRejection.Conflict($"Incident {id} is already resolved.");
+                await c.ExecuteAsync(new CommandDefinition("UPDATE Incidents SET State = @resolved, ResolvedAt = @now WHERE Id = @id",
+                    new { resolved = IncidentStates.Resolved, now = now.UtcDateTime, id }, tx, cancellationToken: ct));
                 return i;
             }, ct);
         }
@@ -322,7 +320,7 @@ public sealed class AdminOperationsService(
         }
 
         await audit.AuditAsync(actor, "incident.resolve", "Incident", id.ToString(CultureInfo.InvariantCulture), reason!, new { before.State },
-            new { State = "Resolved" }, now);
+            new { State = IncidentStates.Resolved }, now);
         await using var conn = await db.OpenAsync(CancellationToken.None);
         return AdminResult<IncidentDto>.Ok((await conn.QuerySingleAsync<IncidentRow>(new CommandDefinition(
             $"SELECT {IncidentColumns} FROM Incidents WHERE Id = @id", new { id }))).ToDto());
@@ -409,7 +407,8 @@ public sealed class AdminOperationsService(
         await using var c = await db.OpenAsync(ct);
         var rows = await c.QueryAsync<(long Id, string Kind, string Name, string SecretRef, string? Target, bool IsEnabled)>(new CommandDefinition(
             "SELECT Id, Kind, Name, SecretRef, Target, IsEnabled FROM NotificationChannels ORDER BY Id", cancellationToken: ct));
-        return rows.Select(r => new NotificationChannelDto(r.Id, r.Kind, r.Name, r.SecretRef, r.Target, r.IsEnabled)).ToList();
+        return rows.Select(r => new NotificationChannelDto(r.Id, AdminValidation.Canonical(r.Kind, NotificationChannelKinds.All), r.Name, r.SecretRef, r.Target,
+            r.IsEnabled)).ToList();
     }
 
     public async Task<IReadOnlyList<BackupDto>> ListBackupsAsync(int? limit, CancellationToken ct)
@@ -420,7 +419,8 @@ public sealed class AdminOperationsService(
             SELECT Id, StartedAt, FinishedAt, State, SizeBytes, Sha256, RestoreTestedAt, RestoreStatus, Note
             FROM BackupHistory ORDER BY StartedAt DESC, Id DESC LIMIT @take
             """, new { take = Math.Clamp(limit ?? 100, 1, 500) }, cancellationToken: ct));
-        return rows.Select(r => new BackupDto(r.Id, AdminSupport.Utc(r.StartedAt), AdminSupport.Utc(r.FinishedAt), r.State, r.SizeBytes, r.Sha256,
-            AdminSupport.Utc(r.RestoreTestedAt), r.RestoreStatus, r.Note)).ToList();
+        return rows.Select(r => new BackupDto(r.Id, AdminSupport.Utc(r.StartedAt), AdminSupport.Utc(r.FinishedAt),
+            AdminValidation.Canonical(r.State, BackupStates.All), r.SizeBytes, r.Sha256, AdminSupport.Utc(r.RestoreTestedAt),
+            r.RestoreStatus is null ? null : AdminValidation.Canonical(r.RestoreStatus, RestoreStatuses.All), r.Note)).ToList();
     }
 }

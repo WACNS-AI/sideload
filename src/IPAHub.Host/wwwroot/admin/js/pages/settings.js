@@ -1,8 +1,12 @@
-/* Admin settings: versioned key/value editor. PATCH sends ExpectedVersion; on 409 the newer value is reloaded and shown
-   before the owner decides whether to save again. Editing is owner-only; other roles see the list read-only. */
+/* Admin settings: versioned key/value editor. PATCH /admin/settings sends ExpectedVersion; ExpectedVersion 0 creates a
+   new key (409 if it already exists). On 409 the newer value is reloaded and shown before the owner decides whether to
+   save again. Editing is owner-only; other roles see the list read-only. Secret-looking keys come back as
+   C.hiddenSettingValue and are never prefilled. */
 (function (IH, $) {
   'use strict';
   var h = IH.h;
+  var C = IH.C;
+  var keyPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 
   IH.page({
     id: 'settings',
@@ -12,6 +16,7 @@
       if (!canEdit) {
         IH.replace(IH.byId('settings-note'), h('p', { 'class': 'alert alert-info', role: 'note', text: 'Only owners can change settings. You can view them.' }));
       }
+      IH.byId('btn-new-setting').hidden = !canEdit;
 
       var list = IH.listView({
         container: IH.byId('settings-list'),
@@ -33,14 +38,34 @@
         }
       });
 
+      function create() {
+        IH.formDialog({
+          title: 'New setting',
+          size: 'lg',
+          intro: 'The key is created at version 1. If it already exists, nothing is changed and you are told so.',
+          fields: [
+            { name: 'key', label: 'Key', required: true, maxLength: 100, spellcheck: false,
+              help: 'Letters, digits and . _ : - (up to 100 characters, starting with a letter or digit).',
+              validate: function (v) { return keyPattern.test(v) ? null : 'Use letters, digits and . _ : - only, starting with a letter or digit.'; } },
+            { name: 'value', label: 'Value', type: 'textarea', rows: 6, mono: true, maxLength: C.settingValueMax, trim: false, spellcheck: false, optionalHint: false }
+          ],
+          submitLabel: 'Create',
+          onSubmit: function (v) {
+            return IH.api('PATCH', '/admin/settings', { body: { key: v.key, value: v.value, expectedVersion: 0, reason: v.reason } });
+          }
+        }).then(function (r) { if (r) { IH.flash('Created ' + r.key + '.'); list.reload(); } });
+      }
+
       function edit(setting) {
         var expected = setting.version;
+        var hidden = setting.value === C.hiddenSettingValue;
         IH.formDialog({
           title: 'Edit ' + setting.key,
           size: 'lg',
           intro: h('p', null, 'Editing version ', h('strong', { text: String(setting.version) }), '. If someone saves this setting before you, their value is shown here first.'),
           fields: [
-            { name: 'value', label: 'Value', type: 'textarea', rows: 6, mono: true, value: setting.value, maxLength: 4000, trim: false, spellcheck: false, optionalHint: false }
+            { name: 'value', label: 'Value', type: 'textarea', rows: 6, mono: true, value: hidden ? '' : setting.value, maxLength: C.settingValueMax, trim: false, spellcheck: false, optionalHint: false,
+              help: hidden ? 'The current value is secret and is not shown. Whatever you enter replaces it.' : null }
           ],
           submitLabel: 'Save',
           onSubmit: function (v, ctx) {
@@ -52,7 +77,7 @@
                 if (!newer) throw err;
                 var mine = v.value;
                 expected = newer.version;
-                ctx.field('value').control.value = newer.value;
+                ctx.field('value').control.value = newer.value === C.hiddenSettingValue ? '' : newer.value;
                 ctx.setIntro(h('p', null, 'Editing version ', h('strong', { text: String(newer.version) }), '.'));
                 ctx.showNote(h('div', { 'class': 'alert alert-warning', role: 'alert' },
                   h('p', { 'class': 'fw-semibold mb-1', text: 'This setting was changed while you were editing it.' }),
@@ -67,6 +92,7 @@
         }).then(function (r) { if (r) { IH.flash('Saved ' + setting.key + '.'); list.reload(); } });
       }
 
+      $('#btn-new-setting').on('click', create);
       $('#btn-refresh').on('click', function () { list.reload(); });
       list.reload();
     }

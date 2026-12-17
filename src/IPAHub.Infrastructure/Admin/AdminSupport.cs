@@ -27,7 +27,7 @@ internal static class AdminSupport
             CancellationToken.None);
 
     /// <summary>Audit-safe view of a source: URLs are redacted (spec §14: never log signed query strings).</summary>
-    public static object AuditView(SourceRecord s) => new
+    public static object AuditView(SourceRecord s, string? settingsJson = null) => new
     {
         s.Name,
         Url = UrlCanonicalizer.Redact(s.CanonicalUrl),
@@ -37,9 +37,14 @@ internal static class AdminSupport
         s.RightsEvidence,
         Format = s.Format.ToString(),
         s.PollOverrideMinutes,
+        Settings = SourceSettings.AuditView(settingsJson),
     };
 
-    public static AdminSourceDto ToDto(SourceRecord s) => new(
+    /// <summary>Sources.SettingsJson is not part of <see cref="SourceRecord"/>; the admin services read it themselves.</summary>
+    public static async Task<string?> SettingsJsonAsync(MySqlConnection c, long id, MySqlTransaction? tx, CancellationToken ct) =>
+        await c.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT SettingsJson FROM Sources WHERE Id = @id", new { id }, tx, cancellationToken: ct));
+
+    public static AdminSourceDto ToDto(SourceRecord s, string? settingsJson = null) => new(
         s.Id,
         s.Name,
         UrlCanonicalizer.Redact(s.CanonicalUrl),
@@ -57,5 +62,6 @@ internal static class AdminSupport
         s.ConsecutiveFailures,
         s.EntryCount,
         s.QualityScore,
-        s.CreatedAt);
+        s.CreatedAt,
+        string.IsNullOrWhiteSpace(settingsJson) ? null : settingsJson);
 }

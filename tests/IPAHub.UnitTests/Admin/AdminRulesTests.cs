@@ -1,4 +1,5 @@
 using IPAHub.Application.Ports;
+using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Admin;
 
@@ -121,18 +122,18 @@ public sealed class AdminModerationRuleTests
     [Fact]
     public void Takedown_overrides_exclusion_and_include_never_lifts_a_takedown()
     {
-        var (takeFrom, takeTo) = AdminCatalogService.EligibilityChange(ModerationActionNames.Takedown);
+        var (takeFrom, takeTo) = AdminCatalogService.EligibilityChange(ModerationActions.Takedown);
         Assert.Equal(Eligibility.TakenDown, takeTo);
         Assert.Contains(Eligibility.Excluded, takeFrom);
 
-        var (exFrom, _) = AdminCatalogService.EligibilityChange(ModerationActionNames.Exclude);
+        var (exFrom, _) = AdminCatalogService.EligibilityChange(ModerationActions.Exclude);
         Assert.DoesNotContain(Eligibility.TakenDown, exFrom);
 
-        var (inFrom, inTo) = AdminCatalogService.EligibilityChange(ModerationActionNames.Include);
+        var (inFrom, inTo) = AdminCatalogService.EligibilityChange(ModerationActions.Include);
         Assert.Equal(Eligibility.Eligible, inTo);
         Assert.DoesNotContain(Eligibility.TakenDown, inFrom);
 
-        var (restoreFrom, restoreTo) = AdminCatalogService.EligibilityChange(ModerationActionNames.Restore);
+        var (restoreFrom, restoreTo) = AdminCatalogService.EligibilityChange(ModerationActions.Restore);
         Assert.Equal([Eligibility.TakenDown], restoreFrom);
         Assert.Equal(Eligibility.Eligible, restoreTo);
     }
