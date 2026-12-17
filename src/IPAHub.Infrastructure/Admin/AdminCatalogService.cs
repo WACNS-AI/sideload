@@ -189,6 +189,8 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public string Category { get; set; } = "";
         public bool CategoryLocked { get; set; }
         public long? MergedIntoId { get; set; }
+        /// <summary>The source that supplied the display metadata and screenshots (null: unknown, legacy).</summary>
+        public long? DisplaySourceId { get; set; }
         public DateTime UpdatedAt { get; set; }
         public int VariantCount { get; set; }
 
@@ -213,7 +215,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
     private const string AppSelect = """
         SELECT a.Id, a.CanonicalBundleId, a.DeveloperId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.Category, a.CategoryLocked, a.MergedIntoId,
-               a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount
+               a.DisplaySourceId, a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount
         FROM Applications a
         """;
 
@@ -346,8 +348,10 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     throw AdminRejection.Conflict("A split must leave at least one variant in the original application.");
 
                 var created = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, CategoryLocked, CreatedAt, UpdatedAt)
-                    VALUES (@CanonicalBundleId, @DeveloperId, @name, @Subtitle, @Description, @IconUrl, @Category, @CategoryLocked, @now, @now);
+                    INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, CategoryLocked,
+                      DisplaySourceId, CreatedAt, UpdatedAt)
+                    VALUES (@CanonicalBundleId, @DeveloperId, @name, @Subtitle, @Description, @IconUrl, @Category, @CategoryLocked,
+                      @DisplaySourceId, @now, @now);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
@@ -359,12 +363,16 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     app.IconUrl,
                     app.Category,
                     app.CategoryLocked,
+                    // The copied metadata keeps its provider: readers and the writer's display precedence judge it by that
+                    // source (a NULL here would make it legacy metadata, shown even when its source lost the right).
+                    app.DisplaySourceId,
                     now = now.UtcDateTime,
                 }, tx, cancellationToken: ct));
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Variants SET ApplicationId = @created, UpdatedAt = @now WHERE Id IN @variantIds AND ApplicationId = @id",
                     new { created, now = now.UtcDateTime, variantIds, id = app.Id }, tx, cancellationToken: ct));
-                // Same upstream application metadata: tags and screenshots apply to both halves.
+                // Same upstream application metadata: tags and screenshots (with their provider, DisplaySourceId above)
+                // apply to both halves.
                 await c.ExecuteAsync(new CommandDefinition(
                     "INSERT IGNORE INTO ApplicationTags (ApplicationId, TagId) SELECT @created, TagId FROM ApplicationTags WHERE ApplicationId = @id",
                     new { created, id = app.Id }, tx, cancellationToken: ct));

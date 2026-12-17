@@ -184,9 +184,22 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public string Name { get; set; } = "";
     }
 
-    private const string AppColumns = """
-        a.Id, a.Name, a.CanonicalBundleId AS Bundle, d.Name AS Developer, a.Subtitle, a.Description, a.IconUrl, a.Category,
-        a.CreatedAt, a.UpdatedAt
+    /// <summary>
+    /// The display metadata of application alias <paramref name="app"/> may be shown: its provider
+    /// (<c>Applications.DisplaySourceId</c>) is unknown (NULL: written before providers were recorded, shown as is) or a
+    /// source that is publishable now (<see cref="PublishedFilter.Source"/>). A provider that was deleted or is no longer
+    /// publishable is not: its subtitle, description and icon are left out (null is unknown, spec §8) until a publishable
+    /// source supplies them, the same rule as the exports (<see cref="CatalogReader"/>).
+    /// </summary>
+    internal static string DisplayPublishable(string app) =>
+        $"({app}.DisplaySourceId IS NULL OR EXISTS (SELECT 1 FROM Sources ds WHERE ds.Id = {app}.DisplaySourceId AND {PublishedFilter.Source("ds")}))";
+
+    /// <summary>A display column of application alias <paramref name="app"/>, NULL unless <see cref="DisplayPublishable"/>.</summary>
+    internal static string DisplayColumn(string app, string column) => $"CASE WHEN {DisplayPublishable(app)} THEN {app}.{column} END";
+
+    private static readonly string AppColumns = $"""
+        a.Id, a.Name, a.CanonicalBundleId AS Bundle, d.Name AS Developer, {DisplayColumn("a", "Subtitle")} AS Subtitle,
+        {DisplayColumn("a", "Description")} AS Description, {DisplayColumn("a", "IconUrl")} AS IconUrl, a.Category, a.CreatedAt, a.UpdatedAt
         """;
 
     private DateTime Grace() => PublishedFilter.Grace(clock.GetUtcNow(), options.Value);
@@ -341,16 +354,20 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         {
             if (s.BooleanQuery is not null) p.Add("terms", s.BooleanQuery);
             if (s.ExactBundleId is not null) p.Add("bundle", s.ExactBundleId);
-            if (s.BooleanQuery is not null && s.ExactBundleId is not null)
+            if (s.ExactBundleId is not null)
             {
-                from = "(SELECT m1.Id FROM Applications m1 WHERE MATCH(m1.Name, m1.CanonicalBundleId, m1.Description) AGAINST (@terms IN BOOLEAN MODE) " +
-                       "UNION SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle) m JOIN Applications a ON a.Id = m.Id";
+                // The candidates are read from the indexes (FULLTEXT, bundle ID, merge chain) as a union: an OR could use
+                // none of them. The bundle ID also finds the application a merged application is listed under.
+                var words = s.BooleanQuery is null
+                    ? ""
+                    : "SELECT m1.Id FROM Applications m1 WHERE MATCH(m1.Name, m1.CanonicalBundleId, m1.Description) AGAINST (@terms IN BOOLEAN MODE) UNION ";
+                from = $"({words}{BundleCandidatesSql}) m JOIN Applications a ON a.Id = m.Id";
                 // The merge arm is a handful of rows read by primary key: a per-row test is cheaper than the union.
-                mergeSearch = $" AND (a.CanonicalBundleId = @bundle OR {MatchExpr})";
+                mergeSearch = $" AND ({BundleMatch("a")}{(s.BooleanQuery is null ? "" : " OR " + MatchExpr)})";
             }
             else
             {
-                ownSearch = " AND " + (s.BooleanQuery is not null ? MatchExpr : "a.CanonicalBundleId = @bundle");
+                ownSearch = " AND " + MatchExpr;
                 mergeSearch = ownSearch;
             }
         }
@@ -438,11 +455,25 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     internal static bool WalksSortIndex(AppListQuery q) =>
         q.Search is null && q.SourceId is null && q.Tag is null && !q.VerifiedOnly && q.Modification is null;
 
-    /// <summary>Exact bundle-ID match first, then FULLTEXT relevance quantized to an integer so the cursor key compares
-    /// exactly (no float equality).</summary>
+    /// <summary>The ids of the applications an exact bundle-ID search (<c>@bundle</c>) finds: those with that bundle ID,
+    /// and the application each merged application with that bundle ID is listed under (the end of its merge chain,
+    /// <see cref="PublishedFilter.ListedUnder"/>; a cyclic or too long chain finds nothing). Both read
+    /// <c>IX_Applications_Bundle</c>; the chain is primary-key lookups.</summary>
+    internal static readonly string BundleCandidatesSql =
+        "SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle " +
+        $"UNION SELECT {PublishedFilter.ListedUnder("bm_")} FROM Applications m3 {PublishedFilter.ListedUnderJoins("m3.Id", "bm_")} " +
+        "WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL";
+
+    /// <summary>Application alias <paramref name="app"/> is found by the exact bundle ID <c>@bundle</c>: its own, or that
+    /// of an application merged into it (<see cref="BundleCandidatesSql"/>).</summary>
+    internal static string BundleMatch(string app) =>
+        $"({app}.CanonicalBundleId = @bundle OR {app}.Id IN (SELECT bmx.Id FROM ({BundleCandidatesSql}) bmx WHERE bmx.Id IS NOT NULL))";
+
+    /// <summary>Exact bundle-ID match first (the application's own bundle ID or that of an application merged into it),
+    /// then FULLTEXT relevance quantized to an integer so the cursor key compares exactly (no float equality).</summary>
     private static string RelevanceExpr(SearchTerms s)
     {
-        var exact = s.ExactBundleId is null ? "0" : "(CASE WHEN a.CanonicalBundleId = @bundle THEN 1000000000000 ELSE 0 END)";
+        var exact = s.ExactBundleId is null ? "0" : $"(CASE WHEN {BundleMatch("a")} THEN 1000000000000 ELSE 0 END)";
         var relevance = s.BooleanQuery is null ? "0" : $"LEAST(CAST(ROUND({MatchExpr} * 1000000) AS SIGNED), 999999999999)";
         return $"CAST({exact} + {relevance} AS SIGNED)";
     }
@@ -665,6 +696,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             var more = rows.Count > q.Limit;
             if (more) rows.RemoveAt(rows.Count - 1);
 
+            // Published links only: PublishedFilter.Listing also requires l.RetiredAt IS NULL (a link the source replaced
+            // for a version it still lists is never shown).
             var links = rows.Count == 0
                 ? []
                 : (await c.QueryAsync<LinkRow>(new CommandDefinition($"""
@@ -785,7 +818,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         var sql = new StringBuilder($"""
             SELECT {IndexWalkHint} ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt, ver.UpdateKey AS SortKey,
                    v.Id AS VariantId, v.Label AS VariantLabel, a.Id AS AppId, a.Name AS AppName, lu_o.CanonicalBundleId AS Bundle,
-                   a.IconUrl, a.Category
+                   {DisplayColumn("a", "IconUrl")} AS IconUrl, a.Category
             FROM Versions ver
             STRAIGHT_JOIN Variants v ON v.Id = ver.VariantId
             {PublishedFilter.ListedUnderJoins("v.ApplicationId", "lu_", "STRAIGHT_JOIN")}

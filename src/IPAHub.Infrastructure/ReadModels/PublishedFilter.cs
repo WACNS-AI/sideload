@@ -10,7 +10,8 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// never from user input. Every query using it must pass the <c>@grace</c> parameter (see <see cref="Grace"/>).
 /// <para>A listing (a version as offered by one source through one link) is published when the source is approved
 /// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted; the provenance row is Eligible and not absent
-/// longer than the grace period; and the link is not Blocked/Expired with Permitted/Unknown rights. An application is
+/// longer than the grace period; and the link is not Blocked/Expired with Permitted/Unknown rights and not retired
+/// (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this URL). An application is
 /// published when it is not merged away and has at least one published listing, its own or one of an application
 /// merged into it (<see cref="ApplicationMerges"/>: merged applications are listed under their target).</para>
 /// </summary>
@@ -56,7 +57,7 @@ public static class PublishedFilter
     /// <summary>The listing rows joined by <see cref="ListingJoins"/> with prefix <paramref name="p"/> are published.</summary>
     public static string Listing(string p) =>
         $"{Source(p + "s")} AND {p}vs.Eligibility IN ({EligibilityList}) AND ({p}vs.AbsentSince IS NULL OR {p}vs.AbsentSince > @grace) " +
-        $"AND {p}l.State IN ({LinkStateList}) AND {p}l.RightsState IN ({LinkRightsList})";
+        $"AND {p}l.State IN ({LinkStateList}) AND {p}l.RightsState IN ({LinkRightsList}) AND {p}l.RetiredAt IS NULL";
 
     /// <summary>Version alias <paramref name="version"/> has at least one published listing.</summary>
     public static string VersionPublished(string version, string p = "pv_") =>

@@ -23,16 +23,37 @@ public class ModerationReplayTests
     [InlineData(new[] { "takedown", "exclude" }, Eligibility.TakenDown)]
     [InlineData(new[] { "takedown", "include" }, Eligibility.TakenDown)]
     [InlineData(new[] { "exclude", "include", "exclude" }, Eligibility.Excluded)]
-    [InlineData(new[] { "exclude", "takedown", "restore", "exclude" }, Eligibility.Excluded)]
     public void Actions_replay_like_the_admin_module(string[] actions, Eligibility expected) => Assert.Equal(expected, Replay(actions));
 
     [Theory]
     [InlineData("exclude,include")]
-    [InlineData("takedown,restore")]
-    [InlineData("exclude,takedown,restore")]
     [InlineData("include")]
     [InlineData("restore")]
     public void Lifted_decisions_leave_the_normal_rules(string actions) => Assert.Null(Replay(actions.Split(',')));
+
+    [Theory]
+    // A restore lifts only by reversing its own target's takedowns (they are then no longer loaded); replayed, it would
+    // lift a standing takedown of another scope (ModerationRestore.Imposed, the admin side, does not replay it either).
+    [InlineData(new[] { "takedown", "restore" }, Eligibility.TakenDown)]
+    [InlineData(new[] { "exclude", "takedown", "restore" }, Eligibility.TakenDown)]
+    [InlineData(new[] { "exclude", "restore" }, Eligibility.Excluded)]
+    public void Restores_are_not_replayed(string[] actions, Eligibility expected)
+    {
+        Assert.Equal(expected, Replay(actions));
+        var covering = actions.Select((a, i) => (T0.AddMinutes(i), (long)i + 1, a)).ToList();
+        Assert.Equal(ModerationRestore.Imposed(covering), ModerationReplay.Replay(covering));
+    }
+
+    [Fact]
+    public void Merge_chain_of_the_writer_matches_the_admin_side()
+    {
+        var merges = new Dictionary<long, long> { [3] = 2, [2] = 1, [5] = 6, [6] = 5 };
+        foreach (var id in new long[] { 1, 2, 3, 5, 6, 9 })
+            Assert.Equal(ModerationRestore.MergeChain(id, merges), ModerationScope.MergeChain(id, merges));
+        Assert.Equal([3L, 2L, 1L], ModerationScope.MergeChain(3, merges));
+        var longChain = Enumerable.Range(1, ApplicationMerges.MaxDepth + 3).ToDictionary(i => (long)i, i => (long)i + 1);
+        Assert.Equal(ApplicationMerges.MaxDepth + 1, ModerationScope.MergeChain(1, longChain).Count);
+    }
 
     [Fact]
     public void Order_is_by_time_then_id_not_by_input_order()
@@ -56,7 +77,9 @@ public class ModerationReplayTests
     [Fact]
     public void Action_names_match_the_admin_module()
     {
-        Assert.Equal(ModerationActions.All.OrderBy(a => a), ModerationReplay.Actions.OrderBy(a => a));
+        Assert.Equal(ModerationActions.All.Where(a => a != ModerationActions.Restore).OrderBy(a => a), ModerationReplay.Actions.OrderBy(a => a));
+        Assert.Equal(ModerationActions.Restore, ModerationReplay.Restore);
+        Assert.Equal(ModerationActions.Include, ModerationReplay.Include);
         Assert.Equal(ModerationActions.Exclude, ModerationReplay.Exclude);
         Assert.Equal(ModerationActions.Takedown, ModerationReplay.Takedown);
     }

@@ -184,4 +184,68 @@ public sealed class MergedApplicationReadModelTests(MySqlFixture db) : IClassFix
         var page = await h.Catalog.ListAppsAsync(AppListQuery.Parse(q: k.Token, sort: "score"), CancellationToken.None);
         Assert.Equal(new[] { k.X, k.W, k.E }.Order(), page.Items.Select(a => a.Id).Order());
     }
+
+    [MySqlFact]
+    public async Task Exact_bundle_search_finds_the_target_of_a_merged_application()
+    {
+        using var h = new ReadModelHarness(db);
+        var k = await SeedAsync();
+        await MergeAsync(h, k);
+        string Bundle(string name) => $"com.{k.Token}.{name}";
+
+        async Task<long[]> SearchAsync(string q, string? sort = null) =>
+            (await h.Catalog.ListAppsAsync(sort is null ? AppListQuery.Parse(q: q, searchRequired: true) : AppListQuery.Parse(q: q, sort: sort),
+                CancellationToken.None)).Items.Select(a => a.Id).ToArray();
+
+        // Bundle ID and words (the token): the application a merged bundle is listed under ranks first, through its own
+        // listings (X, own arm; E, two hops) or only through the merged ones (Z, merge arm). Merged-away applications and
+        // the cycle are never found.
+        foreach (var (bundle, target) in new[] { (Bundle("y"), k.X), (Bundle("w"), k.Z), (Bundle("c"), k.E), (Bundle("d"), k.E) })
+        {
+            var found = await SearchAsync(bundle);
+            Assert.Equal(target, found[0]);
+            Assert.DoesNotContain(found, id => id == k.Y || id == k.W || id == k.C || id == k.D || id == k.P || id == k.Q);
+            foreach (var sort in new[] { "updated", "score", "name" })
+                Assert.Contains(target, await SearchAsync(bundle, sort));
+        }
+
+        Assert.DoesNotContain(await SearchAsync(Bundle("p")), id => id == k.P || id == k.Q);
+    }
+
+    [MySqlFact]
+    public async Task Bundle_only_search_finds_the_target_of_a_merged_application()
+    {
+        using var h = new ReadModelHarness(db);
+        var t = Token();
+        var src = await _seed.SourceAsync($"Bundle only {t}", RightsState.Permitted);
+        // Segments shorter than a FULLTEXT word: the search is the bundle ID alone.
+        const string merged = "mq.zx.a1";
+        const string target = "mq.zx.b2";
+        const string own = "mq.zx.c3";
+        await _seed.ObserveAsync(src, Listing(merged, $"{t} Merged"), Listing(target, $"{t} Target"), Listing(own, $"{t} Own"));
+        var (mergedId, targetId, ownId) = (await _seed.AppIdAsync(merged), await _seed.AppIdAsync(target), await _seed.AppIdAsync(own));
+        Assert.Null(AppListQuery.Parse(q: merged, searchRequired: true).Search!.BooleanQuery);
+        await h.ExecuteAsync("UPDATE Applications SET MergedIntoId = @targetId WHERE Id = @mergedId", new { mergedId, targetId });
+        await h.BumpRevisionAsync();
+
+        foreach (var sort in new string?[] { null, "updated", "score", "name", "created" })
+        {
+            var query = sort is null ? AppListQuery.Parse(q: merged, searchRequired: true) : AppListQuery.Parse(q: merged, sort: sort);
+            Assert.Equal([targetId], (await h.Catalog.ListAppsAsync(query, CancellationToken.None)).Items.Select(a => a.Id));
+        }
+
+        Assert.Equal([targetId], (await h.Catalog.ListAppsAsync(AppListQuery.Parse(q: target, searchRequired: true), CancellationToken.None))
+            .Items.Select(a => a.Id));
+        Assert.Equal([ownId], (await h.Catalog.ListAppsAsync(AppListQuery.Parse(q: own, searchRequired: true), CancellationToken.None))
+            .Items.Select(a => a.Id));
+
+        // Published only through the merged application (its own listing excluded): found through the merge arm.
+        await h.ExecuteAsync("""
+            UPDATE VersionSources vs JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId
+            SET vs.Eligibility = 'Excluded' WHERE v.ApplicationId = @targetId
+            """, new { targetId });
+        await h.BumpRevisionAsync();
+        Assert.Equal([targetId], (await h.Catalog.ListAppsAsync(AppListQuery.Parse(q: merged, searchRequired: true), CancellationToken.None))
+            .Items.Select(a => a.Id));
+    }
 }

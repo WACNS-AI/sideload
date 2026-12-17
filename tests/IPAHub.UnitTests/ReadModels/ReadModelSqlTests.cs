@@ -26,6 +26,26 @@ public class ReadModelSqlTests
     }
 
     [Fact]
+    public void Exact_bundle_search_also_reads_the_targets_of_merged_applications_from_the_bundle_index()
+    {
+        // Bundle ID only (no FULLTEXT word) and bundle ID with words: both read their candidates as a union.
+        foreach (var q in new[] { "mq.zx.a1", "com.spotify.client" })
+        {
+            var (sql, p) = AppList(AppListQuery.Parse(q: q, searchRequired: true));
+            Assert.Contains("SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle UNION SELECT (CASE WHEN bm_o.MergedIntoId IS NULL", sql);
+            Assert.Contains("FROM Applications m3 JOIN Applications bm_o ON bm_o.Id = m3.Id", sql);
+            Assert.Contains("WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL) m JOIN Applications a ON a.Id = m.Id", sql);
+            Assert.DoesNotContain(" OR a.CanonicalBundleId", sql);
+            Assert.Equal(q, p.Get<string>("bundle"));
+        }
+
+        var (bundleOnly, _) = AppList(AppListQuery.Parse(q: "mq.zx.a1", searchRequired: true));
+        Assert.DoesNotContain("MATCH(", bundleOnly);
+        // The exact-match boost of the relevance sort uses the same rule as the filter.
+        Assert.Contains($"CASE WHEN {CatalogQueries.BundleMatch("a")} THEN 1000000000000", bundleOnly);
+    }
+
+    [Fact]
     public void Single_kind_search_filters_directly()
     {
         var (words, _) = AppList(AppListQuery.Parse(q: "spotify", searchRequired: true));

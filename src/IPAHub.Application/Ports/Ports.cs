@@ -130,9 +130,13 @@ public sealed record ObservationResult(int Listings, int NewApplications, int Ne
 public interface ICatalogWriter
 {
     /// <summary>
-    /// Records one successful observation of a source, in one transaction: upserts applications, variants, versions,
-    /// links and provenance; marks listings this source no longer lists as absent (not deleted, spec §8); bumps the
-    /// catalog revision and dirty flag when anything publishable changed.
+    /// Records one successful observation of a source in batches, not one transaction: the listings are applied in
+    /// batches of whole bundle ids, each in its own short transaction (retried as a whole on a deadlock or lock wait
+    /// timeout) that upserts applications, variants, versions, links and provenance and bumps the catalog revision and
+    /// dirty flag when it changed anything, so batches already committed stay published when a later one fails. Only
+    /// after every batch committed are the listings this source no longer lists marked absent (not deleted, spec §8),
+    /// so an interrupted observation never marks anything absent. Not atomic as a whole: a failure leaves the earlier
+    /// batches applied, and applying the same observation again completes it (idempotent).
     /// </summary>
     Task<ObservationResult> ApplyObservationAsync(SourceRecord source, IReadOnlyList<NormalizedListing> listings, DateTimeOffset observedAt,
         CancellationToken ct);
@@ -148,7 +152,9 @@ public interface ICatalogState
 {
     Task<(long Revision, DateTimeOffset? DirtySince)> GetAsync(CancellationToken ct);
     Task MarkDirtyAsync(DateTimeOffset now, CancellationToken ct);
-    /// <summary>Clears the dirty flag only if the revision is still <paramref name="publishedRevision"/>.</summary>
+    /// <summary>Clears the dirty flag if the revision is still <paramref name="publishedRevision"/>. Otherwise (the
+    /// catalog changed while the publication ran) the catalog stays dirty, but from now rather than from its first change,
+    /// so the next publication waits a full coalescing window instead of starting at once.</summary>
     Task ClearDirtyAsync(long publishedRevision, CancellationToken ct);
 }
 
