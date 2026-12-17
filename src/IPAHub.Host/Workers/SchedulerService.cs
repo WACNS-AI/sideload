@@ -6,9 +6,9 @@ using Microsoft.Extensions.Options;
 namespace IPAHub.Host.Workers;
 
 /// <summary>
-/// Turns due work into durable jobs once a minute (spec §6): due sources become FetchSource jobs; a dirty catalog
-/// becomes a coalesced Publish job; expired leases are recovered. Several instances may run: idempotency keys stop
-/// duplicates.
+/// Turns due work into durable jobs every tick (spec §6): due sources become FetchSource jobs; a dirty catalog
+/// becomes a coalesced Publish job unless a rollback pins publication; a current generation missing on disk is
+/// regenerated; expired leases are recovered. Several instances may run: idempotency keys stop duplicates.
 /// </summary>
 public sealed class SchedulerService(
     IServiceScopeFactory scopes,
@@ -55,17 +55,25 @@ public sealed class SchedulerService(
         foreach (var (id, dueAt) in await sources.ListDueAsync(now, 200, ct))
             await queue.EnqueueAsync(JobType.FetchSource, id, FetchKey(id), dueAt < now ? now : dueAt, 100, null, ct, mode: EnqueueMode.Recurring);
 
-        var (revision, dirtySince) = await catalog.GetAsync(ct);
-        if (dirtySince is { } since)
+        await using var scope = scopes.CreateAsyncScope();
+        var gate = await PublishGateAsync(scope.ServiceProvider, ct);
+        if (gate == PublishGate.PublishNow)
         {
-            var o = publication.Value;
-            var quietFor = TimeSpan.FromSeconds(o.CoalesceSeconds);
-            var waited = now - since;
-            if (waited >= quietFor || waited >= TimeSpan.FromSeconds(o.MaxDelaySeconds))
-                await queue.EnqueueAsync(JobType.Publish, null, PublishKey, now, 10, null, ct, maxAttempts: 3, mode: EnqueueMode.Recurring);
+            await queue.EnqueueAsync(JobType.Publish, null, PublishKey, now, 10, null, ct, maxAttempts: 3, mode: EnqueueMode.Recurring);
+        }
+        else if (gate == PublishGate.Open)
+        {
+            var (_, dirtySince) = await catalog.GetAsync(ct);
+            if (dirtySince is { } since)
+            {
+                var o = publication.Value;
+                var quietFor = TimeSpan.FromSeconds(o.CoalesceSeconds);
+                var waited = now - since;
+                if (waited >= quietFor || waited >= TimeSpan.FromSeconds(o.MaxDelaySeconds))
+                    await queue.EnqueueAsync(JobType.Publish, null, PublishKey, now, 10, null, ct, maxAttempts: 3, mode: EnqueueMode.Recurring);
+            }
         }
 
-        await using var scope = scopes.CreateAsyncScope();
         foreach (var task in scope.ServiceProvider.GetServices<IScheduledTask>())
         {
             try
@@ -77,8 +85,25 @@ public sealed class SchedulerService(
                 log.LogError(ex, "Scheduled task {Task} failed", task.GetType().Name);
             }
         }
+    }
 
-        _ = revision;
+    /// <summary>
+    /// Whether to publish this tick (spec §11): <see cref="PublishGate.Held"/> while a rollback pins the current generation
+    /// (a dirty catalog does not undo the rollback), <see cref="PublishGate.PublishNow"/> when the live generation is
+    /// missing on disk or a takedown released the pin. When the check itself fails, the dirty-catalog rule applies as
+    /// before: the publisher re-checks the pin under its lock, so a queued publication never replaces a pinned generation.
+    /// </summary>
+    private async Task<PublishGate> PublishGateAsync(IServiceProvider services, CancellationToken ct)
+    {
+        try
+        {
+            return services.GetService<PublicationService>() is { } publisher ? await publisher.CheckGateAsync(ct) : PublishGate.Open;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError(ex, "Checking the publication pin failed; falling back to the dirty-catalog rule this tick");
+            return PublishGate.Open;
+        }
     }
 }
 

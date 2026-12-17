@@ -73,21 +73,28 @@ public sealed class AdminOperationsService(
     }
 
     /// <summary>Queues a publication. The catalog is marked dirty first so the publisher builds a new generation even
-    /// when nothing changed since the last one (an explicit operator request).</summary>
+    /// when nothing changed since the last one (an explicit operator request). Refused while a rollback pins publication:
+    /// the publisher would keep the pinned generation, so the operator unpins instead (which also re-publishes).</summary>
     public async Task<AdminResult<QueuedView>> GenerateAsync(string? reason, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
+        if (await publisher.GetPinAsync(ct) is { } pin)
+            return AdminResult<QueuedView>.Conflict(
+                $"Publication is pinned to publication {pin.PublicationId} by a rollback; unpin it (POST /api/v1/admin/publications/unpin) to publish again.");
         var now = clock.GetUtcNow();
         await catalog.MarkDirtyAsync(now, CancellationToken.None);
         var created = await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
             CancellationToken.None, maxAttempts: 3);
         await audit.AuditAsync(actor, "publication.generate", "Publication", null, reason!, null, new { Queued = AdminCatalogService.PublishKey }, now);
-        _ = ct;
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.Publish), null, created));
     }
 
-    /// <summary>Restores an earlier generation (spec §11). The rollback marks the catalog dirty, so the next publication
-    /// re-applies current eligibility; takedowns recorded after the restored generation queue that publication now.</summary>
+    /// <summary>
+    /// Restores an earlier generation and pins it (spec §11 rollback): the scheduler does not republish until an operator
+    /// unpins. Refused with 409 when a takedown, exclusion or source revocation was recorded after that generation was
+    /// built (an emergency takedown overrides rollback eligibility), while a publication is being generated, or when the
+    /// generation was pruned. Nothing is republished by a rollback, so <c>republishQueued</c> is always false.
+    /// </summary>
     public async Task<AdminResult<RollbackView>> RollbackAsync(long id, string? reason, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<RollbackView>.Invalid(reasonError);
@@ -95,7 +102,7 @@ public sealed class AdminOperationsService(
         PublicationOutcome outcome;
         try
         {
-            outcome = await publisher.RollbackAsync(id, ct);
+            outcome = await publisher.RollbackAsync(id, actor.Name, ct);
         }
         catch (KeyNotFoundException ex)
         {
@@ -108,19 +115,25 @@ public sealed class AdminOperationsService(
 
         var now = clock.GetUtcNow();
         var restored = (await publications.GetAsync(id, CancellationToken.None))!;
-        await using var c = await db.OpenAsync(CancellationToken.None);
-        var laterTakedowns = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
-            SELECT COUNT(*) FROM ModerationActions WHERE Action = 'takedown' AND ReversedAt IS NULL AND At >= @since
-            """, new { since = restored.CreatedAt.UtcDateTime }));
-        var republish = laterTakedowns > 0;
-        if (republish)
-            await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
-                CancellationToken.None, maxAttempts: 3);
-
         await audit.AuditAsync(actor, "publication.rollback", "Publication", id.ToString(CultureInfo.InvariantCulture), reason!,
             new { CurrentId = previous?.Id, CurrentGeneration = previous?.Generation },
-            new { CurrentId = outcome.PublicationId, CurrentGeneration = outcome.Generation, RepublishQueued = republish }, now);
-        return AdminResult<RollbackView>.Ok(new RollbackView(ToDto(restored), republish));
+            new { CurrentId = outcome.PublicationId, CurrentGeneration = outcome.Generation, Pinned = true }, now);
+        return AdminResult<RollbackView>.Ok(new RollbackView(ToDto(restored), false));
+    }
+
+    /// <summary>Ends a rollback: removes the pin, marks the catalog dirty and queues a publication now, so the live
+    /// catalog is published again. 409 when publication is not pinned.</summary>
+    public async Task<AdminResult<QueuedView>> UnpinAsync(string? reason, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(reason) is { } reasonError) return AdminResult<QueuedView>.Invalid(reasonError);
+        var pin = await publisher.UnpinAsync(ct);
+        if (pin is null) return AdminResult<QueuedView>.Conflict("Publication is not pinned.");
+        var now = clock.GetUtcNow();
+        var created = await jobs.EnqueueAsync(JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority, null,
+            CancellationToken.None, maxAttempts: 3);
+        await audit.AuditAsync(actor, "publication.unpin", "Publication", pin.PublicationId.ToString(CultureInfo.InvariantCulture), reason!,
+            new { PinnedId = pin.PublicationId, pin.PinnedAt, pin.PinnedBy }, new { Queued = AdminCatalogService.PublishKey }, now);
+        return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.Publish), null, created));
     }
 
     // ------------------------------------------------------------------ jobs

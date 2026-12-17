@@ -12,13 +12,17 @@ namespace IPAHub.Application.Publication.Exporters;
 /// holds one build per item (the latest). The samples repeat bundle IDs, so every variant is kept.
 /// See docs/compatibility.md. Not tested on devices.
 /// </summary>
-public sealed class ScarletExporter : ICatalogExporter
+public sealed class ScarletExporter : ICatalogExporter, IShapedCatalogExporter
 {
     public string Key => "scarlet";
     public string AdapterVersion => "scarlet-export/1";
 
     /// <summary>Section order in the document.</summary>
     public static readonly IReadOnlyList<string> Sections = ["Games", "Emulators", "Tweaked", "Other"];
+
+    /// <summary>A <c>META</c> object and one array per non-empty section; every item is one listing.</summary>
+    public ExportDocumentShape Shape { get; } = new(new Dictionary<string, JsonValueKind>(StringComparer.Ordinal) { ["META"] = JsonValueKind.Object },
+        Sections, EntryArraysRequired: false);
 
     public static string SectionOf(ExportApp app) => app.Category switch
     {
