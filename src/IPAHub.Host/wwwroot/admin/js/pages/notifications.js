@@ -257,7 +257,11 @@
           fields.push({ name: 'target', label: 'Chat id', optionalHint: false, maxLength: 100, spellcheck: false, mono: true, value: c.target,
             placeholder: kindInfo.Telegram.targetPlaceholder, help: kindInfo.Telegram.targetHelp, validate: function (v) { return targetProblem('Telegram', v); } });
         }
-        fields.push({ name: 'events', label: 'Events', type: 'checkboxes', required: true, options: eventOptions(c.events), value: c.events || [] });
+        // A channel set up earlier may have no subscriptions. Its events stay optional so it can be renamed or corrected
+        // without ticking an event (which would start real alerts); left empty, they are unchanged and sent as null.
+        var subscribed = (c.events || []).length > 0;
+        fields.push({ name: 'events', label: 'Events', type: 'checkboxes', required: subscribed, optionalHint: false, options: eventOptions(c.events), value: c.events || [],
+          help: subscribed ? null : 'This channel has no events and receives nothing. Leave them all unticked to keep it that way; ticking an event starts sending those alerts to it.' });
         fields.push(secretField(c.kind, {
           label: 'Replace secret',
           help: c.hasSecret

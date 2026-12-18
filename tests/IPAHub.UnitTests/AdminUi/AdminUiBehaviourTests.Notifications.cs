@@ -145,4 +145,40 @@ public partial class AdminUiBehaviourTests
         Assert.DoesNotContain("stored outside the database", html, StringComparison.Ordinal);
         Assert.Contains("stored encrypted", html, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Editing_a_channel_without_events_does_not_force_a_subscription()
+    {
+        // A channel with no subscriptions (possible from an earlier setup) must be editable without ticking an event:
+        // the built-in "Choose at least one." check would otherwise block a rename and force real alerts on.
+        var js = NotificationsScript;
+        var start = js.IndexOf("function edit(c)", StringComparison.Ordinal);
+        var end = js.IndexOf("function replaceSecret(c)", StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start);
+        var edit = js[start..end];
+        Assert.Contains("var subscribed = (c.events || []).length > 0;", edit, StringComparison.Ordinal);
+        Assert.Contains("type: 'checkboxes', required: subscribed, optionalHint: false,", edit, StringComparison.Ordinal);
+        Assert.DoesNotMatch(new Regex(@"name: 'events'[^\n]*required: true"), edit);
+        Assert.Contains("ticking an event starts sending those alerts to it.", edit, StringComparison.Ordinal);
+        // An unchanged empty set compares equal and is sent as events: null, so the subscriptions stay as they are.
+        Assert.Contains("if (!sameSet(v.events, c.events)) changes.events = v.events;", edit, StringComparison.Ordinal);
+        Assert.Contains("var x = (a || []).slice().sort();", js, StringComparison.Ordinal);
+        // Adding a channel still requires at least one event.
+        Assert.Contains("{ name: 'events', label: 'Events', type: 'checkboxes', required: true, options: eventOptions(), value: C.notificationEvents.slice() }", js,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Telegram_chat_id_help_works_with_bot_privacy_mode()
+    {
+        // A new bot has privacy mode on: in a group it sees only commands addressed to it, so "send any message" never
+        // reaches getUpdates. The help asks for an addressed command and names the fallbacks.
+        var html = AdminUiFiles.Read("notifications.html");
+        Assert.DoesNotContain("send any message in the group", html, StringComparison.Ordinal);
+        Assert.Contains("send a command addressed to the bot in the group, for example <code>/start@your_bot_name</code>", html, StringComparison.Ordinal);
+        Assert.Contains("privacy mode", html, StringComparison.Ordinal);
+        Assert.Contains("<code>my_chat_member</code>", html, StringComparison.Ordinal);
+        Assert.Contains("remove the bot from the group, add it again", html, StringComparison.Ordinal);
+        Assert.Contains("getUpdates answers with an error while a webhook is set on the bot.", html, StringComparison.Ordinal);
+    }
 }
