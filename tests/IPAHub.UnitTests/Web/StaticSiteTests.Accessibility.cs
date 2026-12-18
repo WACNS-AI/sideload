@@ -178,12 +178,17 @@ public sealed partial class StaticSiteTests
         Assert.True(SearchTerms.Stopwords.SetEquals(words), "ui.js stopwords differ from SearchTerms.Stopwords");
         Assert.Equal(AppListQuery.MaxUpdatedWithinDays, Const("UPDATED_WITHIN_MAX_DAYS"));
         Assert.Equal(64, Const("TAG_MAX_LENGTH")); // AppListQuery.Parse: "'tag' must be at most 64 characters."
+
+        var slugs = Regex.Matches(Regex.Match(ui, @"var CATEGORY_SLUGS = \[(?<s>[^\]]*)\]").Groups["s"].Value, @"'([^']*)'").Select(m => m.Groups[1].Value);
+        Assert.Equal(Enum.GetValues<IPAHub.Domain.AppCategory>().Select(IPAHub.Application.Normalization.Classifier.Slug).Order(), slugs.Order());
     }
 
     [Fact]
-    public void Home_search_field_has_an_error_hint()
+    public void Home_search_field_has_an_error_hint_and_uses_the_shared_search_rules()
     {
         Assert.Contains(@"aria-describedby=""home-q-error""", Page("index"), StringComparison.Ordinal);
+        // Wiring only: the rules themselves are run against SearchTerms.Parse in SiteScriptBehaviourTests.
+        Assert.Contains("ui.searchProblem(input.value)", Asset("js/pages/home.js"), StringComparison.Ordinal);
     }
 
     [Fact]

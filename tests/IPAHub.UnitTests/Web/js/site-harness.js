@@ -210,7 +210,7 @@ function builder(doc) {
       if (k === 'checked') n.checked = !!attrs[k];
       n.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
     });
-    (children || []).forEach(c => n.appendChild(typeof c === 'string' ? doc.createTextNode(c) : c));
+    (children || []).forEach(c => { if (c) n.appendChild(typeof c === 'string' ? doc.createTextNode(c) : c); });
     return n;
   };
 }
@@ -420,7 +420,7 @@ function exploreDom(page, preset) {
     h('form', { id: 'filters' }, [
       h('input', { id: 'f-q', name: 'q', type: 'search' }),
       h('div', { id: 'f-q-error', class: 'invalid-feedback' }),
-      h('select', { id: 'f-category', name: 'category' }, [opt('', 'All')]),
+      preset ? null : h('select', { id: 'f-category', name: 'category' }, [opt('', 'All')]), // category pages have no category field
       h('input', { id: 'f-tag', name: 'tag', type: 'text' }),
       h('datalist', { id: 'tag-options' }),
       h('select', { id: 'f-mod', name: 'modification' }, [opt('', 'Any'), opt('Original', 'Original')]),
@@ -595,7 +595,7 @@ const scenarios = {
         announcements: page.announcements,
         summary: page.text('result-summary'),
         results: stateSummary(page, 'results'),
-        invalid: ['q', 'minOS', 'tag', 'updatedWithin', 'minScore'].filter(n => f[n].getAttribute('aria-invalid') === 'true')
+        invalid: ['q', 'category', 'minOS', 'tag', 'updatedWithin', 'minScore'].filter(n => f[n] && f[n].getAttribute('aria-invalid') === 'true')
       });
     }
     return out;

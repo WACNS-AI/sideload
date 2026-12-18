@@ -47,7 +47,8 @@ public sealed class SiteScriptBehaviourTests
         }
     }
 
-    public sealed record FilterCase(string? Q = null, string? MinOS = null, string? Tag = null, string? UpdatedWithin = null, string? MinScore = null);
+    public sealed record FilterCase(string? Q = null, string? MinOS = null, string? Tag = null, string? UpdatedWithin = null, string? MinScore = null,
+        string? Category = null);
 
     public static readonly FilterCase[] FilterCases =
     [
@@ -61,13 +62,15 @@ public sealed class SiteScriptBehaviourTests
         new(MinScore: "0"), new(MinScore: "100"), new(MinScore: "100.5"), new(MinScore: "-1"), new(MinScore: "-0"), new(MinScore: "60.5"),
         new(MinScore: "5."), new(MinScore: ".5"), new(MinScore: "."), new(MinScore: "1e2"), new(MinScore: "abc"), new(MinScore: "+60"),
         new(Q: "a"), new(Q: "the"), new(Q: "com.example.app"),
+        new(Category: "games"), new(Category: "Games"), new(Category: "developer-tools"), new(Category: "DeveloperTools"), new(Category: "unknown"),
+        new(Category: "bogus"), new(Category: " apps "), new(Category: "game"),
     ];
 
     private static string? ApiRejects(FilterCase c)
     {
         try
         {
-            AppListQuery.Parse(q: c.Q, tag: c.Tag, minOS: c.MinOS, updatedWithin: c.UpdatedWithin, minScore: c.MinScore);
+            AppListQuery.Parse(q: c.Q, category: c.Category, tag: c.Tag, minOS: c.MinOS, updatedWithin: c.UpdatedWithin, minScore: c.MinScore);
             return null;
         }
         catch (QueryValidationException e)
@@ -79,7 +82,7 @@ public sealed class SiteScriptBehaviourTests
     [NodeFact]
     public void App_filters_are_judged_exactly_as_the_api_judges_them()
     {
-        var states = FilterCases.Select(c => new { q = c.Q, minOS = c.MinOS, tag = c.Tag, updatedWithin = c.UpdatedWithin, minScore = c.MinScore }).ToArray();
+        var states = FilterCases.Select(c => new { q = c.Q, category = c.Category, minOS = c.MinOS, tag = c.Tag, updatedWithin = c.UpdatedWithin, minScore = c.MinScore }).ToArray();
         var results = SiteScripts.Run("filters", new { cases = states }).AsArray();
         Assert.Equal(FilterCases.Length, results.Count);
         for (var i = 0; i < FilterCases.Length; i++)
@@ -152,6 +155,7 @@ public sealed class SiteScriptBehaviourTests
             ("/explore?tag=" + new string('t', 65), "tag", "Check the filters"),
             ("/explore?updatedWithin=0", "updatedWithin", "Check the filters"),
             ("/explore?minScore=abc", "minScore", "Check the filters"),
+            ("/explore?category=bogus", "category", "Check the filters"),
             ("/explore?q=a", "q", "Refine your search"),
             ("/explore?q=the", "q", "Refine your search"),
         };
@@ -180,6 +184,7 @@ public sealed class SiteScriptBehaviourTests
         var results = Explore(
             new ExploreCase("/explore"),
             new ExploreCase("/games", Preset: "games"),
+            new ExploreCase("/games?minOS=0", Preset: "games"),
             new ExploreCase("/explore?minOS=16.4&tag=arcade&updatedWithin=30&minScore=60&q=hello"),
             new ExploreCase("/explore?minOS=15", Apps: ["One"]));
 
@@ -189,7 +194,11 @@ public sealed class SiteScriptBehaviourTests
         Assert.Equal("No games are published yet", Str(results[1]!["results"]!["title"]));
         Assert.Equal("games", Str(results[1]!["appsRequests"]![0]!["category"]));
 
-        var filtered = results[2]!;
+        // A category page (no category field) still checks the other filters from its URL.
+        Assert.Empty(results[2]!["appsRequests"]!.AsArray());
+        Assert.Equal(["minOS"], results[2]!["invalid"]!.AsArray().Select(Str));
+
+        var filtered = results[3]!;
         var sent = filtered["appsRequests"]![0]!;
         Assert.Equal("16.4", Str(sent["minOS"]));
         Assert.Equal("arcade", Str(sent["tag"]));
@@ -199,8 +208,8 @@ public sealed class SiteScriptBehaviourTests
         Assert.Equal("No apps match these filters", Str(filtered["results"]!["title"]));
         Assert.Empty(filtered["invalid"]!.AsArray());
 
-        Assert.Equal("Showing 1 app.", Str(results[3]!["summary"]));
-        Assert.Equal(["ARTICLE"], results[3]!["results"]!["childTags"]!.AsArray().Select(Str));
+        Assert.Equal("Showing 1 app.", Str(results[4]!["summary"]));
+        Assert.Equal(["ARTICLE"], results[4]!["results"]!["childTags"]!.AsArray().Select(Str));
     }
 
     [NodeFact]

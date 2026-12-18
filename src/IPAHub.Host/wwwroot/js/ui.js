@@ -420,13 +420,15 @@
   // OsVersion: up to three dot-separated parts of 1-2 digits, major version 1-99 ("0" and "00" are rejected).
   var MIN_OS = /^(?!0{1,2}(?:\.|$))\d{1,2}(\.\d{1,2}){0,2}$/;
   var TAG_MAX_LENGTH = 64, UPDATED_WITHIN_MAX_DAYS = 3650, MIN_SCORE_MAX = 100;
+  // Classifier.Slug of every AppCategory; the API rejects any other category.
+  var CATEGORY_SLUGS = ['unknown', 'games', 'apps', 'emulators', 'utilities', 'developer-tools'];
   var WHOLE_NUMBER = /^[+-]?\d+$/;
   var DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)$/;
 
   function inRange(value, min, max) { return isFinite(value) && value >= min && value <= max; }
 
   /**
-   * The first filter in state ({ q, tag, minOS, updatedWithin, minScore } as strings) that the API would reject with
+   * The first filter in state ({ q, category, tag, minOS, updatedWithin, minScore } as strings) that the API would reject with
    * 400, as { field, message }, or null when all are acceptable. Empty values mean "not set". Filters can come from a
    * shared link or history, not only from the form controls, so every one is checked.
    */
@@ -435,6 +437,8 @@
     var text = function (name) { return String(state[name] === undefined || state[name] === null ? '' : state[name]).trim(); };
     var q = searchProblem(text('q'));
     if (q) return { field: 'q', message: q };
+    var category = text('category').toLowerCase();
+    if (category && CATEGORY_SLUGS.indexOf(category) < 0) return { field: 'category', message: 'Choose a category from the list.' };
     var minOS = text('minOS');
     if (minOS && !MIN_OS.test(minOS)) return { field: 'minOS', message: 'Use a version number such as 15 or 16.4.' };
     if (text('tag').length > TAG_MAX_LENGTH) return { field: 'tag', message: 'A tag can be at most ' + TAG_MAX_LENGTH + ' characters.' };

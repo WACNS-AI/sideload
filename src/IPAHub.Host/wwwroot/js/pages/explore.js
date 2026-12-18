@@ -8,7 +8,7 @@
   var PAGE_SIZE = 24;
   var FIELDS = ['q', 'category', 'tag', 'modification', 'minOS', 'updatedWithin', 'minScore', 'verified', 'sort', 'order'];
   var SORTS = { updated: 'desc', name: 'asc', score: 'desc', created: 'desc' };
-  var CHECKED = ['q', 'minOS', 'tag', 'updatedWithin', 'minScore'];
+  var CHECKED = ['q', 'category', 'minOS', 'tag', 'updatedWithin', 'minScore'];
   var ERROR_IDS = { q: 'f-q-error', minOS: 'f-minos-error' };
   var CATEGORY_NAMES = { games: 'games', apps: 'apps', emulators: 'emulators', utilities: 'utilities' };
 
@@ -79,7 +79,7 @@
       var only = {};
       only[name] = state[name];
       var problem = ui.appFilterProblem(only);
-      markField(f.elements[name], problem ? problem.message : null, ERROR_IDS[name]);
+      if (f.elements[name]) markField(f.elements[name], problem ? problem.message : null, ERROR_IDS[name]);
       if (problem && !first) first = problem;
     });
     return first;
