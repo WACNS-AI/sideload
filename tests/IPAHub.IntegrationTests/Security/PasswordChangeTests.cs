@@ -215,6 +215,31 @@ public sealed class PasswordChangeTests(MySqlFixture db) : IClassFixture<MySqlFi
     }
 
     [MySqlFact]
+    public async Task Revalidation_applies_a_changed_flag_to_a_live_session()
+    {
+        using var f = new SecurityHostFactory(db, Revalidate);
+        using (var owner = f.NewClientFrom("192.0.2.1"))
+        {
+            await owner.SignInAsync("owner", OwnerPw);
+            await CreateUserAsync(owner, "pc-revalidate", "Auditor");
+        }
+
+        await TestUsers.SkipPasswordChangeAsync(db, "pc-revalidate");
+        using var c = f.NewClientFrom("192.0.2.90");
+        await c.SignInAsync("pc-revalidate", InitialPw);
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/v1/admin/overview")).StatusCode);
+
+        // The flag set without rotating the stamp (the session stays valid) reaches the session's claims at re-validation.
+        await using (var conn = await db.Db.OpenAsync(default))
+            await conn.ExecuteAsync("UPDATE Users SET MustChangePassword = 1 WHERE UserName = 'pc-revalidate'");
+        await AssertProblemAsync(await c.GetAsync("/api/v1/admin/overview"), HttpStatusCode.Forbidden, AuthErrors.PasswordChangeRequired);
+        Assert.True((await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!.MustChangePassword);
+
+        await TestUsers.SkipPasswordChangeAsync(db, "pc-revalidate");
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/v1/admin/overview")).StatusCode);
+    }
+
+    [MySqlFact]
     public async Task A_wrong_current_password_counts_toward_the_sign_in_lockout()
     {
         using var f = new SecurityHostFactory(db);
@@ -226,7 +251,9 @@ public sealed class PasswordChangeTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         using var c = f.NewClientFrom("192.0.2.66");
         await c.SignInAsync("pc-guess", InitialPw);
-        for (var i = 0; i < 5; i++)
+        // A weak new password does not hide a wrong current one: it is still a counted failure.
+        await AssertProblemAsync(await ChangeAsync(c, "guess-number-0", "short"), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        for (var i = 1; i < 5; i++)
             await AssertProblemAsync(await ChangeAsync(c, "guess-number-" + i, NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
         // The network is locked now: even the right current password is refused, and so is signing in from there.
         await AssertProblemAsync(await ChangeAsync(c, InitialPw, NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);

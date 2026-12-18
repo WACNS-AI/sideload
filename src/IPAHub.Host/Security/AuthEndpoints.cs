@@ -115,11 +115,6 @@ public static class AuthEndpoints
             return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid request",
                 detail: "Send the current password and the new password.");
 
-        // The policy depends only on the request and the user name, so checking it first reveals nothing and does not use
-        // up a one-time code on a request that would be refused anyway.
-        if (PasswordService.Validate(req.NewPassword, user.UserName, req.CurrentPassword) is { } weak)
-            return Coded(StatusCodes.Status400BadRequest, "Weak password", weak, AuthErrors.WeakPassword);
-
         switch (await login.VerifyForPasswordChangeAsync(user, req.CurrentPassword, req.TotpCode, ct))
         {
             case PasswordChangeCheck.InvalidPassword:
@@ -128,6 +123,11 @@ public static class AuthEndpoints
                 return Coded(StatusCodes.Status400BadRequest, "Code not accepted",
                     "Enter a current code from your authenticator app. Each code works once.", AuthErrors.InvalidCode);
         }
+
+        // Only after the current password (and code) checked out, so every wrong current password counts as a failed
+        // sign-in whatever the new password is.
+        if (PasswordService.Validate(req.NewPassword, user.UserName, req.CurrentPassword) is { } weak)
+            return Coded(StatusCodes.Status400BadRequest, "Weak password", weak, AuthErrors.WeakPassword);
 
         var now = clock.GetUtcNow();
         if (!await users.ChangeOwnPasswordAsync(user.Id, user.PasswordHash, passwords.Hash(req.NewPassword), UserStore.NewSecurityStamp(), now, ct))
