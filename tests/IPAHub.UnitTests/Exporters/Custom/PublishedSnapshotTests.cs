@@ -346,8 +346,10 @@ public sealed class PublishedSnapshotTests : IDisposable
         return new WeakReference(lease.Snapshot);
     }
 
-    [Fact]
-    public async Task An_unreadable_stored_snapshot_falls_back_to_the_live_catalog()
+    [Theory]
+    [InlineData(1000)] // held: the whole file is read up front
+    [InlineData(0)] // streamed: only the header is read up front; the damage shows during the first build
+    public async Task An_unreadable_stored_snapshot_falls_back_to_the_live_catalog(int maxHeldListings)
     {
         using (var staging = _store.Begin("broken"))
         {
@@ -358,10 +360,12 @@ public sealed class PublishedSnapshotTests : IDisposable
 
         _store.Activate("broken");
         _live.Apps = [App(1, "Live")];
-        var (service, cache, _) = StreamingService(maxHeldListings: 1000);
+        var (service, cache, _) = StreamingService(maxHeldListings);
         using var _s = service;
         using var _c = cache;
         Assert.Equal(["Live"], Names(await service.GetAsync(Q("altstore"), CancellationToken.None)));
+        Assert.Equal(["Live"], Names(await service.GetAsync(Q("altstore", "limit=5"), CancellationToken.None)));
         Assert.Equal(1, _live.Loads);
+        Assert.True(cache.StreamedReads <= 1); // a broken file is not re-read on every build
     }
 }

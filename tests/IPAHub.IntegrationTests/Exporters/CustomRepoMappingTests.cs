@@ -66,12 +66,12 @@ public sealed class CustomRepoMappingTests
             // Empty storage root: nothing published yet, so 503 without reading the catalog.
             Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/custom/esign.json")).StatusCode);
 
-            // The path form (canonical URL): same validation, a dotted value and ';' route to it, a query on top is refused.
+            // The path form (canonical URL): same validation, a dotted value and '_' route to it, a query on top is refused.
             Assert.Contains(PathRoute, openApi, StringComparison.Ordinal);
-            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/custom/esign/categories=games,developer-tools;minScore=72.5;limit=10.json")).StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/custom/esign/categories=games,developer-tools_minScore=72.5_limit=10.json")).StatusCode);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/custom/altstore/limit=1000.json")).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/custom/esign/limit=0.json")).StatusCode);
-            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/custom/esign/limit=10;;verified=true.json")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/custom/esign/limit=10__verified=true.json")).StatusCode);
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/custom/esign/limit=10.json?limit=5")).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/custom/unknown/limit=10.json")).StatusCode);
         }

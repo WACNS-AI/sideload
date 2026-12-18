@@ -134,8 +134,9 @@ public class CustomRepoQueryTests
     public void The_canonical_path_parses_back_to_the_same_query(string installer, string query)
     {
         var q = Valid(installer, query);
-        Assert.Matches("^[A-Za-z0-9.,=;-]+$", q.CanonicalPath); // nothing that needs percent-encoding
+        Assert.Matches("^[A-Za-z0-9.,=_-]+$", q.CanonicalPath); // nothing that needs percent-encoding
         Assert.DoesNotContain('&', q.CanonicalPath);
+        Assert.DoesNotContain(';', q.CanonicalPath); // RFC 1808 parsers cut a path at ';'
         var back = CustomRepoQueryParser.ParsePath(installer, q.CanonicalPath);
         Assert.True(back.IsValid);
         Assert.Equal(q.CacheKey, back.Query!.CacheKey);
@@ -153,12 +154,12 @@ public class CustomRepoQueryTests
     }
 
     [Theory]
-    [InlineData("limit=5;;categories=games", "filters")]
+    [InlineData("limit=5__categories=games", "filters")]
     [InlineData("limit", "filters")]
     [InlineData("=5", "filters")]
     [InlineData("", "filters")]
-    [InlineData("limit=1;limit=2", "limit")]
-    [InlineData("limit=1;LIMIT=2", "limit")]
+    [InlineData("limit=1_limit=2", "limit")]
+    [InlineData("limit=1_LIMIT=2", "limit")]
     [InlineData("limit=0", "limit")]
     [InlineData("format=xml", "format")]
     [InlineData("categories=games,shoes", "categories")]

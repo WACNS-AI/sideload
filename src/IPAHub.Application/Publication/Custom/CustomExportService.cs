@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Publication.Exporters;
 using Microsoft.Extensions.Caching.Memory;
@@ -106,15 +107,10 @@ public sealed class CustomExportService : IDisposable
             throw new InvalidOperationException($"No exporter is registered for installer '{query.Installer}'.");
 
         var started = _clock.GetTimestamp();
-        var lease = await _snapshots.GetForGenerationAsync(generation, ct);
-        var (snapshot, published) = (lease.Snapshot, lease.Published);
         var now = _clock.GetUtcNow();
-        // The generation's own snapshot is used as published, so "updatedWithin" is relative to the publication time and
-        // agrees with the static files of the same X-Generation. The live fallback is relative to the time of this build.
+        var (lease, apps) = await SelectAsync(query.ToFilter(), generation, now, ct);
+        var (snapshot, published) = (lease.Snapshot, lease.Published);
         var view = published ? snapshot : snapshot with { GeneratedAt = now };
-        var filter = query.ToFilter();
-        // A catalog too large to hold is read from the stored file one listing at a time, holding at most one output.
-        var apps = lease.Streamed ? await StreamingFilter.ApplyAsync(filter, view, lease.ReadListingsAsync(ct), ct) : filter.Apply(view);
         var identity = Identity(query);
         var sourceUrl = SourceUrl(query);
 
@@ -135,6 +131,30 @@ public sealed class CustomExportService : IDisposable
             snapshot.CatalogRevision, apps.Count, body.Length,
             (int)_clock.GetElapsedTime(started).TotalMilliseconds);
         return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
+    }
+
+    /// <summary>The listings of one output, from the generation's snapshot. The generation's own snapshot is used as
+    /// published, so "updatedWithin" is relative to the publication time and agrees with the static files of the same
+    /// X-Generation; the live fallback is relative to the time of this build. A catalog too large to hold is read from the
+    /// stored file one listing at a time, holding at most one output; if that file proves unreadable past its header, the
+    /// generation is marked so and this build (and later ones) use the live catalog.</summary>
+    private async Task<(SnapshotLease Lease, IReadOnlyList<ExportApp> Apps)> SelectAsync(ExportFilter filter, string generation, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        var lease = await _snapshots.GetForGenerationAsync(generation, ct);
+        if (!lease.Streamed) return (lease, filter.Apply(lease.Published ? lease.Snapshot : lease.Snapshot with { GeneratedAt = now }));
+        try
+        {
+            return (lease, await StreamingFilter.ApplyAsync(filter, lease.Snapshot, lease.ReadListingsAsync(ct), ct));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException)
+        {
+            _snapshots.MarkUnreadable(generation, ex);
+        }
+
+        lease = await _snapshots.GetForGenerationAsync(generation, ct);
+        if (lease.Streamed) throw new InvalidOperationException($"The catalog snapshot of generation {generation} is unreadable.");
+        return (lease, filter.Apply(lease.Published ? lease.Snapshot : lease.Snapshot with { GeneratedAt = now }));
     }
 
     /// <summary>

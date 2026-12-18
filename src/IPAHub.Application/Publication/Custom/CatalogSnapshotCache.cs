@@ -156,6 +156,19 @@ public sealed class CatalogSnapshotCache(
         return new PublishedEntry(generation, loaded, false, loaded?.Apps.Count ?? 0);
     }
 
+    /// <summary>
+    /// Records that the streamed snapshot of <paramref name="generation"/> turned out unreadable past its header (found
+    /// only while a build read it), so later requests use the live catalog like a generation without a readable snapshot
+    /// instead of failing every build until the next generation.
+    /// </summary>
+    public void MarkUnreadable(string generation, Exception error)
+    {
+        if (_published is not { Streamed: true } entry || entry.Generation != generation) return;
+        _published = new PublishedEntry(generation, null, false, 0);
+        log.LogWarning(error, "Catalog snapshot of generation {Generation} is unreadable; custom repositories use the live catalog until the next generation",
+            generation);
+    }
+
     private async IAsyncEnumerable<ExportApp> StreamAsync(string generation, [EnumeratorCancellation] CancellationToken ct)
     {
         Interlocked.Increment(ref _streamedReads);

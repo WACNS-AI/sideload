@@ -103,7 +103,7 @@ public sealed class CustomExportServiceTests : IDisposable
         Assert.Equal(CustomExportStatus.Ok, e.Status);
         var root = Json(e);
         Assert.Equal(["Delta", "Pixel Quest"], root.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("name").GetString()).ToList());
-        Assert.Equal("https://hub.example.com/custom/feather/categories=emulators,games;limit=1000.json", root.GetProperty("sourceURL").GetString());
+        Assert.Equal("https://hub.example.com/custom/feather/categories=emulators,games_limit=1000.json", root.GetProperty("sourceURL").GetString());
         Assert.StartsWith("com.ipahub.repo.custom.feather.", root.GetProperty("identifier").GetString(), StringComparison.Ordinal);
         Assert.Equal("IPAHub (custom)", root.GetProperty("name").GetString());
         Assert.Equal(2, e.Entries);

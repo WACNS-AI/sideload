@@ -44,9 +44,11 @@ public sealed record CustomRepoQuery
 
     /// <summary>
     /// The canonical query as one path segment: the same name=value pairs separated by
-    /// <see cref="CustomRepoQueryParser.PathSeparator"/>, e.g. "categories=apps,games;limit=1000". It uses only letters,
-    /// digits and "-.,=;", which need no percent-encoding, and stays distinct per filter when lowercased (AltStore and
-    /// SideStore lowercase host and path when they derive a source's identity).
+    /// <see cref="CustomRepoQueryParser.PathSeparator"/>, e.g. "categories=apps,games_limit=1000". It uses only letters,
+    /// digits and "-._,=", which need no percent-encoding, and stays distinct per filter when lowercased (AltStore and
+    /// SideStore lowercase host and path when they derive a source's identity). The separator is the unreserved "_",
+    /// not ";": URL parsers that follow RFC 1808 (such as NSURL.path on older systems) split ";" off as a parameter
+    /// string, which would drop every filter after the first from the identity.
     /// </summary>
     public string CanonicalPath => CanonicalQuery.Replace('&', CustomRepoQueryParser.PathSeparator);
 
@@ -82,7 +84,7 @@ public static class CustomRepoQueryParser
     private const int MaxValueLength = 1024;
 
     /// <summary>Separates name=value pairs in the path form.</summary>
-    public const char PathSeparator = ';';
+    public const char PathSeparator = '_';
 
     /// <summary>Unknown parameter names reported individually; further ones are only counted.</summary>
     public const int MaxUnknownListed = 3;

@@ -163,11 +163,11 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
 
         // The path form is the canonical URL: same output and ETag as the query form, and both name it.
         var byQuery = await client.GetAsync("/custom/altstore.json?verified=false&categories=games,apps");
-        var byPath = await client.GetAsync("/custom/altstore/categories=apps,games;limit=1000.json");
+        var byPath = await client.GetAsync("/custom/altstore/categories=apps,games_limit=1000.json");
         Assert.Equal(HttpStatusCode.OK, byPath.StatusCode);
         Assert.Equal(byQuery.Headers.ETag, byPath.Headers.ETag);
         Assert.Equal(await byQuery.Content.ReadAsByteArrayAsync(), await byPath.Content.ReadAsByteArrayAsync());
-        const string canonical = "https://hub.test/custom/altstore/categories=apps,games;limit=1000.json";
+        const string canonical = "https://hub.test/custom/altstore/categories=apps,games_limit=1000.json";
         Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byQuery.Headers.GetValues("Link")));
         Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byPath.Headers.GetValues("Link")));
         Assert.Equal(canonical, JsonDocument.Parse(await byPath.Content.ReadAsStringAsync()).RootElement.GetProperty("sourceURL").GetString());
