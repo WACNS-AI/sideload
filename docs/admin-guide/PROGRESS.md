@@ -14,4 +14,4 @@ Checkpoint file. Each step is marked when it finishes, so work can resume from h
 | 08 Commit and push | git | pending |
 | 09 E2E rerun against the live site | report | pending |
 
-Workflow run id: (filled in when launched)
+Workflow run id: wf_4140d276-102 (script: ~/.claude/projects/C--Users-ABU-LAYLA-RiderProjects-AIO-Multi/29b03fc6-6ce1-4cd5-9a79-dab58c2e6f96/workflows/scripts/sideload-admin-guide-and-e2e-wf_4140d276-102.js). Resume: Workflow({scriptPath, resumeFromRunId: "wf_4140d276-102"}); finished agents come back from cache. A section is done when its file exists. E2E report: docs/testing/e2e-2026-12-18.md.
