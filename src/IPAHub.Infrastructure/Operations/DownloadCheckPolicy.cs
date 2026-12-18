@@ -73,6 +73,34 @@ public static class DownloadCheckPolicy
     /// <summary>True when a state change moves a link between publishable and non-publishable, so exports change.</summary>
     public static bool ChangesPublication(LinkState before, LinkState after) => IsPublishable(before) != IsPublishable(after);
 
+    /// <summary>
+    /// True when a state change keeps the link publishable but moves it into or out of Available. Exports carry one link
+    /// per version and prefer an Available one (<c>CatalogReader</c>), so when the version has another link this can change
+    /// which URL is exported (a dead link losing to a working one, or a newly confirmed link winning) even though the
+    /// publishable set is the same. Moves across the publishable boundary are <see cref="ChangesPublication"/>.
+    /// </summary>
+    public static bool MayChangeExportedLink(LinkState before, LinkState after) =>
+        IsPublishable(before) && IsPublishable(after) && (before == LinkState.Available) != (after == LinkState.Available);
+
+    /// <summary>A retired link (its source no longer lists the URL) is not looked at again for about this long (± up to
+    /// 10 %), so it leaves the due range instead of being re-read by every scan. A link listed again is checked at the latest
+    /// then. Retirement is usually final (re-uploads, rotating CDN URLs), hence the long interval.</summary>
+    public static readonly TimeSpan RetiredRecheck = MaxBackoff;
+
+    /// <summary>A link that cannot be checked for now (its source is not polled, is quarantined or blocked, or no listing
+    /// of the link's version by that source can be published) is looked at again after about this long (± up to 10 %).</summary>
+    public static readonly TimeSpan IdleRecheck = Healthy;
+
+    /// <summary>When a link that cannot be checked now is looked at again: <see cref="RetiredRecheck"/> for a retired link,
+    /// otherwise <see cref="IdleRecheck"/>, from 90 % to 110 % of it by link id (whole seconds) so parked links do not come
+    /// back all at once. The scan parks links in one statement with the same integer formula
+    /// (<c>seconds * (9000 + id MOD 2001) DIV 10000</c>), see <see cref="ParkSeconds"/>.</summary>
+    public static TimeSpan ParkDelay(bool retired, long linkId) =>
+        TimeSpan.FromSeconds(ParkSeconds((long)(retired ? RetiredRecheck : IdleRecheck).TotalSeconds, linkId));
+
+    /// <summary><paramref name="intervalSeconds"/> scaled to 90–110 % by link id, in whole seconds (mirrored in SQL).</summary>
+    public static long ParkSeconds(long intervalSeconds, long linkId) => intervalSeconds * (9000 + Math.Abs(linkId % 2001)) / 10000;
+
     /// <summary>Deterministic value in [-1, 1] from the link id.</summary>
     internal static double Spread(long linkId)
     {

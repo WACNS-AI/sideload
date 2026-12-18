@@ -53,6 +53,14 @@ public sealed class RetentionTests(MySqlFixture db) : IClassFixture<MySqlFixture
             await Exec("""
                 INSERT INTO ScheduledJobs (JobType, IdempotencyKey, State, DueAt, CreatedAt, UpdatedAt) VALUES ('Publish', @key, @state, @t, @t, @t)
                 """, new { key = "ret-" + key, state, t = now.UtcDateTime.AddDays(-age) });
+        // Cancelled recurring work (an operator's pause): kept while its source exists, so the cancel is not undone.
+        var deletedSource = await OpsTestData.SourceAsync(db.Db, now);
+        await Exec("DELETE FROM Sources WHERE Id = @deletedSource", new { deletedSource });
+        foreach (var (type, entity, key) in new[] { ("FetchSource", (long?)src, $"fetch:{src}"), ("FetchSource", deletedSource, $"fetch:{deletedSource}"),
+                     ("Publish", null, "publish"), ("Discovery", src, $"discover-from:{src}") })
+            await Exec("""
+                INSERT INTO ScheduledJobs (JobType, EntityId, IdempotencyKey, State, DueAt, CreatedAt, UpdatedAt) VALUES (@type, @entity, @key, 'Cancelled', @t, @t, @t)
+                """, new { type, entity, key, t = now.UtcDateTime.AddDays(-40) });
         for (var i = 0; i < 12; i++)
             await Exec("""
                 INSERT INTO JobExecutions (JobId, JobType, Attempt, StartedAt, WorkerId) VALUES (1, 'Publish', 1, @t, 'w')
@@ -101,6 +109,13 @@ public sealed class RetentionTests(MySqlFixture db) : IClassFixture<MySqlFixture
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
             Assert.Equal(["ret-new-ok", "ret-old-dead"],
                 (await c.QueryAsync<string>("SELECT IdempotencyKey FROM ScheduledJobs WHERE IdempotencyKey LIKE 'ret-%' ORDER BY IdempotencyKey")).ToArray());
+        // Regression: Cancelled "fetch:{id}" and "publish" rows were deleted after FinishedJobDays, so fetching or publication
+        // resumed by itself a week after an operator cancelled it. A cancelled one-off job and the fetch job of a deleted
+        // source still go.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            Assert.Equal(new[] { $"fetch:{src}", "publish" }.Order(StringComparer.Ordinal),
+                (await c.QueryAsync<string>("SELECT IdempotencyKey FROM ScheduledJobs WHERE State = 'Cancelled'")).Order(StringComparer.Ordinal));
+        Assert.Equal(4, report.FinishedJobsDeleted); // ret-old-ok, ret-old-cancel, the deleted source's fetch, discover-from
         Assert.Equal(3, await Count("SELECT COUNT(*) FROM JobExecutions WHERE JobId = 1"));
         Assert.Equal(9, report.JobExecutionsDeleted); // more than one batch of 7
         Assert.Equal(2, await Count("SELECT COUNT(*) FROM DownloadChecks WHERE DownloadId = @link", new { link }));

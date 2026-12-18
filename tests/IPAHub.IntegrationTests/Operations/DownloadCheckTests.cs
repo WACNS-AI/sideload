@@ -225,10 +225,109 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Null(stale.LastCheckedAt);
         Assert.Equal("Unknown", stale.State);
 
-        // Listed again by its source (RetiredAt cleared): checked again.
+        // The scan parked it out of the due range (about a week), so later scans no longer walk past it.
+        Assert.InRange((await LinkAsync(retired)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromDays(6.3), TimeSpan.FromDays(7.7));
+
+        // Listed again by its source (RetiredAt cleared): checked again once its parked time comes.
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
             await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = NULL WHERE Id = @retired", new { retired });
-        Assert.Contains(retired, await Service().ListDueAsync(now, 100_000, CancellationToken.None));
+        Assert.DoesNotContain(retired, await Service().ListDueAsync(now.AddDays(1), 100_000, CancellationToken.None));
+        Assert.Contains(retired, await Service().ListDueAsync(now.AddDays(8), 100_000, CancellationToken.None));
+    }
+
+    /// <summary>Regression: links that are never checked (retired, source not polled, quarantined or blocked, listing
+    /// absent) kept a past NextCheckAt for ever, so every scan (each minute) walked past all of them before reaching a due
+    /// link. The scan now parks them out of the due range, re-testing the condition in the same statement.</summary>
+    [MySqlFact]
+    public async Task Scan_parks_links_that_cannot_be_checked_and_returns_the_due_ones()
+    {
+        _clock.Advance(TimeSpan.FromDays(20));
+        var now = _clock.GetUtcNow();
+        var src = await OpsTestData.SourceAsync(db.Db, now);
+        var disabled = await OpsTestData.SourceAsync(db.Db, now, status: SourceStatus.Disabled);
+        var quarantined = await OpsTestData.SourceAsync(db.Db, now);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET TrustState = 'Quarantined' WHERE Id = @quarantined", new { quarantined });
+
+        var ver = await OpsTestData.ListingAsync(db.Db, src, now);
+        var absentVer = await OpsTestData.ListingAsync(db.Db, src, now, absentSince: now.AddDays(-30), eligibility: Eligibility.Absent);
+        var pendingVer = await OpsTestData.ListingAsync(db.Db, src, now, eligibility: Eligibility.PendingReview);
+        var old = now.AddYears(-1); // ahead of every other link of this database in the due order
+
+        var retired = new List<long>();
+        for (var i = 0; i < 5; i++) retired.Add(await OpsTestData.LinkAsync(db.Db, ver, src, now, nextCheckAt: old.AddMinutes(i)));
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = @now WHERE Id IN @retired", new { now = now.UtcDateTime, retired });
+        var ofDisabled = await OpsTestData.LinkAsync(db.Db, await OpsTestData.ListingAsync(db.Db, disabled, now), disabled, now, nextCheckAt: old.AddMinutes(10));
+        var ofQuarantined = await OpsTestData.LinkAsync(db.Db, await OpsTestData.ListingAsync(db.Db, quarantined, now), quarantined, now,
+            nextCheckAt: old.AddMinutes(11));
+        var ofAbsent = await OpsTestData.LinkAsync(db.Db, absentVer, src, now, nextCheckAt: old.AddMinutes(12));
+        var ofPending = await OpsTestData.LinkAsync(db.Db, pendingVer, src, now, nextCheckAt: old.AddMinutes(13));
+        var due = await OpsTestData.LinkAsync(db.Db, ver, src, now, nextCheckAt: old.AddMinutes(14));
+        var neverChecked = await OpsTestData.LinkAsync(db.Db, ver, src, now);
+
+        var first = await Service().ListDueAsync(now, 100_000, CancellationToken.None);
+        Assert.Contains(neverChecked, first);
+        Assert.Contains(ofPending, first);    // awaiting review: checked, so its state is known once approved
+        Assert.Contains(due, first);
+        Assert.DoesNotContain(first, id => retired.Contains(id) || id == ofDisabled || id == ofQuarantined || id == ofAbsent);
+
+        foreach (var id in retired)
+            Assert.InRange((await LinkAsync(id)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromDays(6.3), TimeSpan.FromDays(7.7));
+        foreach (var id in new[] { ofDisabled, ofQuarantined, ofAbsent })
+            Assert.InRange((await LinkAsync(id)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromHours(21.6), TimeSpan.FromHours(26.4));
+        // Due links are not touched by the scan.
+        Assert.Equal(old.AddMinutes(14).UtcDateTime, (await LinkAsync(due)).NextCheckAt);
+        Assert.Null((await LinkAsync(neverChecked)).NextCheckAt);
+
+        // The source is enabled again: its link is checked when its parked time comes (within about a day).
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET Status = 'Active' WHERE Id = @disabled", new { disabled });
+        Assert.DoesNotContain(ofDisabled, await Service().ListDueAsync(now.AddHours(1), 100_000, CancellationToken.None));
+        Assert.Contains(ofDisabled, await Service().ListDueAsync(now.AddHours(27), 100_000, CancellationToken.None));
+        // Still quarantined then: parked again from that time.
+        Assert.True((await LinkAsync(ofQuarantined)).NextCheckAt!.Value > now.AddHours(27).UtcDateTime);
+    }
+
+    /// <summary>Regression: Available → Unavailable stays publishable, so the catalog was not marked dirty and repo.json
+    /// kept the dead URL although the version had a working link from another source (exports prefer Available links).</summary>
+    [MySqlFact]
+    public async Task Leaving_available_marks_dirty_when_the_version_has_another_link()
+    {
+        _clock.Advance(TimeSpan.FromDays(25));
+        var now = _clock.GetUtcNow();
+        var src1 = await OpsTestData.SourceAsync(db.Db, now);
+        var src2 = await OpsTestData.SourceAsync(db.Db, now);
+        var ver = await OpsTestData.ListingAsync(db.Db, src1, now);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("""
+                INSERT INTO VersionSources (VersionId, SourceId, ExternalEntryId, FirstSeenAt, LastSeenAt, Eligibility)
+                VALUES (@ver, @src2, '', @now, @now, 'Eligible')
+                """, new { ver, src2, now = now.UtcDateTime });
+        var exported = await OpsTestData.LinkAsync(db.Db, ver, src1, now, LinkState.Available);
+        await OpsTestData.LinkAsync(db.Db, ver, src2, now, LinkState.Available, nextCheckAt: now.AddHours(12));
+        _fetcher.Probe = _ => Probe(LinkState.Unavailable, 404);
+
+        var revision = await OpsTestData.RevisionAsync(db.Db);
+        var r = await Service().RunBatchAsync([exported], 600, CancellationToken.None);
+        Assert.Equal(1, r.StateChanges);
+        Assert.True(r.CatalogMarkedDirty);
+        Assert.True(await OpsTestData.RevisionAsync(db.Db) > revision);
+
+        // Back to Available: the export may switch back to it, so dirty again.
+        _clock.Advance((await LinkAsync(exported)).NextCheckAt!.Value - now.UtcDateTime);
+        _fetcher.Probe = _ => Probe(LinkState.Available, 200);
+        Assert.True((await Service().RunBatchAsync([exported], 600, CancellationToken.None)).CatalogMarkedDirty);
+
+        // A retired sibling does not count: it is never exported.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = @now WHERE VersionId = @ver AND Id <> @exported",
+                new { now = _clock.GetUtcNow().UtcDateTime, ver, exported });
+        _clock.Advance((await LinkAsync(exported)).NextCheckAt!.Value - _clock.GetUtcNow().UtcDateTime);
+        _fetcher.Probe = _ => Probe(LinkState.Unavailable, 404);
+        var alone = await Service().RunBatchAsync([exported], 600, CancellationToken.None);
+        Assert.Equal(1, alone.StateChanges);
+        Assert.False(alone.CatalogMarkedDirty);
     }
 
     [MySqlFact]

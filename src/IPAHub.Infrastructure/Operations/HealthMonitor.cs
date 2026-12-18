@@ -11,7 +11,29 @@ namespace IPAHub.Infrastructure.Operations;
 public sealed record HealthEvaluation(IReadOnlyList<IncidentCondition> Active, IReadOnlySet<string> EvaluatedKinds, DiskUsageSample? Disk);
 
 /// <summary>
-/// Evaluates the alert conditions of spec §15 and reconciles incidents: repeated source failure, no successful
+/// Many sources failing at once (section <c>Health:SourceFailureAggregation</c>). A shared cause (DNS, egress, the server's
+/// network) makes every polled source fail; one incident per source would then send one message per source and channel on
+/// opening and again on resolving. When more than <see cref="MaxSeparateIncidents"/> failing sources had a fetch within
+/// <see cref="WindowHours"/>, they are reported as one incident instead.
+/// </summary>
+public sealed class SourceFailureAggregationOptions
+{
+    public const string Section = "Health:SourceFailureAggregation";
+
+    /// <summary>Failing sources reported one incident each, at most; more than this (within the window) become one
+    /// aggregate incident. 0 or less turns aggregation off.</summary>
+    public int MaxSeparateIncidents { get; set; } = 5;
+
+    /// <summary>A failing source counts towards the aggregate when its last fetch (a failed one, since it is failing) is at
+    /// most this old. The default is longer than the 24 h cap of the fetch backoff plus its 20 % jitter, so a source that keeps
+    /// failing through a long outage stays counted between its attempts and the aggregate does not resolve (and fan out
+    /// into separate incidents) in the middle of the outage. Sources not fetched for longer keep separate incidents.</summary>
+    public double WindowHours { get; set; } = 30;
+}
+
+/// <summary>
+/// Evaluates the alert conditions of spec §15 and reconciles incidents: repeated source failure (one incident per source,
+/// or one aggregate incident when many fail at once, see <see cref="SourceFailureAggregationOptions"/>), no successful
 /// publication while the catalog is dirty, disk high-water marks (spec §3), dead jobs and a stale backup. Each check
 /// is independent: one that fails to run leaves its incidents untouched instead of resolving them. Database failure
 /// cannot be reported from here (every check and the outbox need MySQL); <see cref="DatabaseOutageTracker"/> covers it.
@@ -23,9 +45,17 @@ public sealed class HealthMonitor(
     IHostEnvironment env,
     IOptions<HealthOptions> options,
     TimeProvider clock,
-    ILogger<HealthMonitor> log)
+    ILogger<HealthMonitor> log,
+    IOptions<SourceFailureAggregationOptions>? aggregation = null)
 {
+    /// <summary>Dedup key of the aggregate incident for many failing sources (kind <see cref="IncidentKinds.SourceFailing"/>).</summary>
+    public const string ManySourcesFailingKey = IncidentKinds.SourceFailing + ":many";
+
+    /// <summary>Source ids listed in the aggregate incident's evidence, at most (the evidence column holds 4000 characters).</summary>
+    public const int MaxListedSourceIds = 200;
+
     private readonly HealthOptions _o = options.Value;
+    private readonly SourceFailureAggregationOptions _aggregation = aggregation?.Value ?? new SourceFailureAggregationOptions();
 
     /// <summary>One evaluation and reconciliation, with hysteresis (<see cref="HealthOptions.OpenAfterEvaluations"/>,
     /// <see cref="HealthOptions.ResolveAfterEvaluations"/>); streaks are stored, so restarts and several evaluators share them.</summary>
@@ -46,7 +76,7 @@ public sealed class HealthMonitor(
         var evaluated = new HashSet<string>(StringComparer.Ordinal);
         DiskUsageSample? diskSample = null;
 
-        await Check(IncidentKinds.SourceFailing, async () => active.AddRange(await FailingSourcesAsync(ct)));
+        await Check(IncidentKinds.SourceFailing, async () => active.AddRange(await FailingSourcesAsync(now, ct)));
         await Check(IncidentKinds.PublicationStale, async () =>
         {
             if (await PublicationStaleAsync(now, ct) is { } c) active.Add(c);
@@ -83,22 +113,67 @@ public sealed class HealthMonitor(
         }
     }
 
-    private async Task<IReadOnlyList<IncidentCondition>> FailingSourcesAsync(CancellationToken ct)
+    private sealed record FailingSource(long Id, int Failures, string Status, DateTime? LastFetchAt);
+
+    /// <summary>
+    /// One condition per failing source, unless more than <see cref="SourceFailureAggregationOptions.MaxSeparateIncidents"/>
+    /// of them had a fetch within the window: then those become one aggregate condition (<see cref="ManySourcesFailingKey"/>).
+    /// A source whose own incident is already open keeps it (it would otherwise "resolve" while still failing), so an outage
+    /// sends at most MaxSeparateIncidents + 1 messages per channel when it starts and as many when it ends, whatever the
+    /// number of sources. Failing sources outside the window (not fetched for a long time) keep separate incidents.
+    /// </summary>
+    private async Task<IReadOnlyList<IncidentCondition>> FailingSourcesAsync(DateTimeOffset now, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
-        var rows = await c.QueryAsync<(long Id, int Failures, string Status)>(new CommandDefinition("""
-            SELECT Id, ConsecutiveFailures, Status FROM Sources
-            WHERE ConsecutiveFailures >= @threshold AND Status IN ('Active','Degraded','Offline','Validating')
-            ORDER BY Id
-            """, new { threshold = Math.Max(1, _o.SourceFailureThreshold) }, cancellationToken: ct));
+        List<FailingSource> rows;
+        await using (var c = await db.OpenAsync(ct))
+        {
+            rows = (await c.QueryAsync<FailingSource>(new CommandDefinition("""
+                SELECT Id, ConsecutiveFailures AS Failures, Status, LastFetchAt FROM Sources
+                WHERE ConsecutiveFailures >= @threshold AND Status IN ('Active','Degraded','Offline','Validating')
+                ORDER BY Id
+                """, new { threshold = Math.Max(1, _o.SourceFailureThreshold) }, cancellationToken: ct))).ToList();
+        }
+
+        var max = _aggregation.MaxSeparateIncidents;
+        var windowStart = now - TimeSpan.FromHours(Math.Clamp(_aggregation.WindowHours, 0.1, 24 * 30));
+        var recent = rows.Where(r => r.LastFetchAt is { } at && SourceRepository.Utc(at)!.Value >= windowStart).ToList();
+        if (max <= 0 || recent.Count <= max) return rows.Select(SourceCondition).ToList();
+
+        var openKeys = (await incidents.ListOpenAsync(ct))
+            .Where(i => i.Kind == IncidentKinds.SourceFailing)
+            .Select(i => i.DedupKey)
+            .ToHashSet(StringComparer.Ordinal);
+        var recentIds = recent.Select(r => r.Id).ToHashSet();
+        var conditions = rows
+            .Where(r => !recentIds.Contains(r.Id) || openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id)))
+            .Select(SourceCondition)
+            .ToList();
+        var hours = string.Create(CultureInfo.InvariantCulture, $"{_aggregation.WindowHours:0.#}");
         // Only ids and counts: source names come from upstream documents and stay out of incident text.
-        return rows.Select(r => new IncidentCondition(
+        conditions.Add(new IncidentCondition(
             IncidentKinds.SourceFailing,
-            Key(IncidentKinds.SourceFailing, r.Id),
-            IncidentSeverity.Warning,
-            Inv($"Source #{r.Id} failed {r.Failures} consecutive fetches"),
-            Json(new { sourceId = r.Id, consecutiveFailures = r.Failures, status = r.Status }))).ToList();
+            ManySourcesFailingKey,
+            IncidentSeverity.Major,
+            Inv($"{recent.Count} sources failing at once (likely a shared cause such as DNS or the network)"),
+            Json(new
+            {
+                failingSources = recent.Count,
+                windowHours = _aggregation.WindowHours,
+                failureThreshold = Math.Max(1, _o.SourceFailureThreshold),
+                sourceIds = recent.Select(r => r.Id).Take(MaxListedSourceIds).ToArray(),
+                moreSourceIds = Math.Max(0, recent.Count - MaxListedSourceIds),
+                separateIncidents = recent.Count(r => openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id))),
+            })));
+        log.LogWarning("{Count} sources failed within {Hours} h; reported as one incident", recent.Count, hours);
+        return conditions;
     }
+
+    private static IncidentCondition SourceCondition(FailingSource r) => new(
+        IncidentKinds.SourceFailing,
+        Key(IncidentKinds.SourceFailing, r.Id),
+        IncidentSeverity.Warning,
+        Inv($"Source #{r.Id} failed {r.Failures} consecutive fetches"),
+        Json(new { sourceId = r.Id, consecutiveFailures = r.Failures, status = r.Status }));
 
     private async Task<IncidentCondition?> PublicationStaleAsync(DateTimeOffset now, CancellationToken ct)
     {
@@ -126,11 +201,28 @@ public sealed class HealthMonitor(
             DiskLevel.Major => IncidentSeverity.Major,
             _ => IncidentSeverity.Warning,
         };
-        var paused = DiskPressure.PausesNonessentialWork(level) ? "; discovery and download checks paused" : "";
+        var paused = level switch
+        {
+            DiskLevel.Critical => "; source fetching, publication, discovery and download checks paused",
+            _ when DiskPressure.PausesNonessentialWork(level) => "; discovery and download checks paused",
+            _ => "",
+        };
         return new IncidentCondition(IncidentKinds.DiskUsage, IncidentKinds.DiskUsage, severity,
             Inv($"Storage disk {sample.UsedPercent:0.0}% used{paused}"),
-            Json(new { usedPercent = sample.UsedPercent, totalBytes = sample.TotalBytes, freeBytes = sample.FreeBytes }));
+            Json(new
+            {
+                usedPercent = sample.UsedPercent,
+                totalBytes = sample.TotalBytes,
+                freeBytes = sample.FreeBytes,
+                fetchAndPublicationPaused = StopsWrites(sample),
+                nonessentialWorkPaused = DiskPressure.PausesNonessentialWork(level),
+            }));
     }
+
+    /// <summary>At the critical high-water mark (95 %, spec §3) source fetching and publication stop as well: both write to
+    /// the storage disk (snapshots, generations). Unknown usage stops nothing. Applied by the job worker's queue in the host.</summary>
+    public static bool StopsWrites(DiskUsageSample? sample) =>
+        sample is not null && DiskPressure.LevelOf(sample.UsedPercent) == DiskLevel.Critical;
 
     private async Task<IncidentCondition?> DeadJobsAsync(CancellationToken ct)
     {
