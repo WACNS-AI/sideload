@@ -9,8 +9,10 @@ public interface IUserStore
     /// <summary>User names compare case-insensitively (column collation).</summary>
     Task<UserRecord?> FindByNameAsync(string userName, CancellationToken ct);
     Task<IReadOnlyList<UserRecord>> ListAsync(CancellationToken ct);
-    /// <summary>Returns the new id, or null when the user name is taken.</summary>
-    Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct);
+    /// <summary>Returns the new id, or null when the user name is taken. <paramref name="mustChangePassword"/>: the user has
+    /// to choose a new password at their first sign-in (an owner chose this one).</summary>
+    Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct,
+        bool mustChangePassword = false);
     Task<bool> AnyOwnerAsync(CancellationToken ct);
 
     /// <summary>Throttle state of the account from <paramref name="network"/> (<see cref="LoginNetwork"/>);
@@ -46,9 +48,20 @@ public interface IUserStore
     /// session: every session issued with that stamp ends; a stale session cannot end newer ones). False otherwise.</summary>
     Task<bool> RotateSecurityStampAsync(long id, string expectedStamp, string newSecurityStamp, CancellationToken ct);
 
+    /// <summary>
+    /// A user's own password change: stores <paramref name="newPasswordHash"/> only while the stored hash still equals
+    /// <paramref name="expectedPasswordHash"/> (so two concurrent changes cannot both win), the stored security stamp still
+    /// equals <paramref name="expectedSecurityStamp"/> (the calling session's: a session revoked by a stamp rotation cannot
+    /// change the password) and the user is not disabled. Rotates the security stamp to <paramref name="newSecurityStamp"/>
+    /// (every other session ends at its next re-validation), clears MustChangePassword and every sign-in counter and lock of
+    /// the user. False when any of those changed meanwhile.
+    /// </summary>
+    Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string expectedSecurityStamp, string newPasswordHash,
+        string newSecurityStamp, DateTimeOffset now, CancellationToken ct);
+
     /// <summary>Applies an owner's change under row locks, enforcing <see cref="UserAdminRules"/>. Password or disable
     /// changes rotate the security stamp (signs the user out everywhere). A password reset also clears every sign-in
-    /// lock of the user, per network and account-wide.</summary>
+    /// lock of the user, per network and account-wide, and stores <see cref="UserChange.MustChangePassword"/>.</summary>
     Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>Creates the "owner" account, or restores it when it exists without the Owner role, unless some Owner

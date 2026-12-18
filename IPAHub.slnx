@@ -7,6 +7,7 @@
     <Project Path="src/IPAHub.Infrastructure/IPAHub.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/IPAHub.EndToEnd/IPAHub.EndToEnd.csproj" />
     <Project Path="tests/IPAHub.IntegrationTests/IPAHub.IntegrationTests.csproj" />
     <Project Path="tests/IPAHub.UnitTests/IPAHub.UnitTests.csproj" />
   </Folder>

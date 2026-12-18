@@ -22,11 +22,15 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
     private const string OwnerPw = SecurityHostFactory.OwnerPassword;
     private const string UserPw = "a-long-user-password";
 
-    private static async Task<UserDto> CreateUserAsync(HttpClient ownerClient, string name, params string[] roles)
+    /// <summary>Creates a user through the API and clears its must-change-password flag (see <see cref="TestUsers"/>).</summary>
+    private async Task<UserDto> CreateUserAsync(HttpClient ownerClient, string name, params string[] roles)
     {
         var resp = await ownerClient.PostAsJsonAsync("/api/v1/admin/users", new CreateUserRequest(name, UserPw, roles, "integration test"));
         Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
-        return (await resp.Content.ReadFromJsonAsync<UserDto>())!;
+        var user = (await resp.Content.ReadFromJsonAsync<UserDto>())!;
+        Assert.True(user.MustChangePassword);
+        await TestUsers.SkipPasswordChangeAsync(db, name);
+        return user;
     }
 
     /// <summary>The session ticket from the cookie a response sets.</summary>

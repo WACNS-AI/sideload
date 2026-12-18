@@ -33,6 +33,7 @@ public partial class AdminContractParityTests
         { "apiKeyScopes", ApiKeyScopeNames.All.ToArray() },
         { "notificationKinds", NotificationChannelKinds.All.ToArray() },
         { "loginErrors", LoginErrors.All.ToArray() },
+        { "authErrors", AuthErrors.All.ToArray() },
         { "listingEligibilities", ListingEligibilities.All.ToArray() },
         { "sourceSettingsKeys", SourceSettingsKeys.All.ToArray() },
     };
@@ -63,6 +64,7 @@ public partial class AdminContractParityTests
         { "reportTargetModeration", ReportTargetTypes.All.ToArray() },
         { "apiKeyScopeHelp", ApiKeyScopeNames.All.ToArray() },
         { "loginErrorMessages", LoginErrors.All.ToArray() },
+        { "authErrorMessages", AuthErrors.All.ToArray() },
     };
 
     [Theory]
@@ -90,6 +92,9 @@ public partial class AdminContractParityTests
         Assert.Equal(AdminLimits.SourceSettingsTextMax, JsInt("sourceSettingsTextMax"));
         Assert.Equal(AdminLimits.SourceSettingsSubtitleMax, JsInt("sourceSettingsSubtitleMax"));
         Assert.Equal(AdminLimits.PageLimitDefault, JsInt("pageLimit"));
+        Assert.Equal(PasswordRules.MinLength, JsInt("passwordMinLength"));
+        Assert.Equal(PasswordRules.MaxLength, JsInt("passwordMaxLength"));
+        Assert.Equal(AuthErrors.PasswordChangeRequired, JsString("passwordChangeRequiredCode"));
         Assert.Equal(SettingValues.Hidden, JsString("hiddenSettingValue"));
         Assert.Equal(ReportStates.Open, JsString("reportOpenState"));
         Assert.Equal(IncidentStates.Open, JsString("incidentOpenState"));
@@ -125,6 +130,8 @@ public partial class AdminContractParityTests
         Assert.Equal(AdminCursor.DefaultLimit, AdminLimits.PageLimitDefault);
         Assert.Equal(AdminValidation.PollOverrideMin, AdminLimits.PollOverrideMin);
         Assert.Equal(AdminValidation.ReasonMin, AdminLimits.ReasonMin);
+        Assert.Equal(PasswordService.MinLength, PasswordRules.MinLength);
+        Assert.Equal(PasswordService.MaxLength, PasswordRules.MaxLength);
         Assert.Equal(ReportStates.All, ReportStates.Closed.Prepend(ReportStates.Open));
     }
 
@@ -143,6 +150,8 @@ public partial class AdminContractParityTests
         // Settings: the registry routes (PUT save, POST reset) replaced PATCH /admin/settings and its "expectedVersion: 0" create.
         Assert.Contains("IH.api('PUT', C.settings.save,", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
         Assert.DoesNotContain("'PATCH'", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
+        Assert.Contains("IH.api('POST', C.auth.password, { body: body })", AdminUiFiles.Read("js/pages/account.js"), StringComparison.Ordinal);
+        Assert.Contains("password: '/auth/password'", Contract, StringComparison.Ordinal);
         Assert.Contains("settingsJson", AdminUiFiles.Read("js/pages/sources.js"), StringComparison.Ordinal);
         // Server-side filters: the list pages pass their filters as query parameters instead of filtering loaded rows.
         Assert.DoesNotContain("filter:", AdminUiFiles.Read("js/pages/audit.js"), StringComparison.Ordinal);

@@ -18,6 +18,8 @@ public sealed record UserRecord
     public string? TotpSecret { get; init; }
     public string? TotpPendingSecret { get; init; }
     public long? TotpLastStep { get; init; }
+    /// <summary>The user has to choose a new password before using the admin API (set by an owner's create or reset).</summary>
+    public bool MustChangePassword { get; init; }
     public IReadOnlyList<Role> Roles { get; init; } = [];
 
     /// <summary>True while the account-wide soft limit of <see cref="LockoutPolicy"/> restricts sign-in to known
@@ -63,8 +65,9 @@ public sealed record ApiKeyRecord(
 /// only). Keys without a creating user are not affected.</summary>
 public sealed record ApiKeyMatch(ApiKeyRecord Key, bool CreatorDisabledOrDemoted);
 
-/// <summary>Owner-requested change to a user; null fields are left unchanged.</summary>
-public sealed record UserChange(IReadOnlyCollection<Role>? Roles, bool? Disabled, string? NewPasswordHash);
+/// <summary>Owner-requested change to a user; null fields are left unchanged. With a <see cref="NewPasswordHash"/>,
+/// <see cref="MustChangePassword"/> is stored too: true when an owner resets another user's password, false for their own.</summary>
+public sealed record UserChange(IReadOnlyCollection<Role>? Roles, bool? Disabled, string? NewPasswordHash, bool MustChangePassword = false);
 
 public enum UserUpdateStatus
 {

@@ -157,6 +157,7 @@ public sealed class ApiKeyScopeHttpTests(MySqlFixture db) : IClassFixture<MySqlF
             new CreateUserRequest("scope-co-owner", "a-long-user-password", ["Owner"], "integration test"));
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var coOwner = (await created.Content.ReadFromJsonAsync<UserDto>())!;
+        await TestUsers.SkipPasswordChangeAsync(db, "scope-co-owner");
 
         using var co = f.NewClient();
         await co.SignInAsync("scope-co-owner", "a-long-user-password");

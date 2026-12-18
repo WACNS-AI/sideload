@@ -74,6 +74,25 @@ cd ../..
 IPAHUB_TEST_MYSQL='Server=127.0.0.1;Port=3306;User ID=root;Password=dev-root;' bash scripts/check.sh
 ```
 
+### End-to-end browser tests
+
+`tests/IPAHub.EndToEnd` drives headless Chromium (Microsoft.Playwright + xUnit, axe-core via Deque.AxeCore.Playwright)
+against a running site. The tests are **skipped unless `SIDELOAD_E2E_BASE_URL` is set**, so `dotnet test IPAHub.slnx`
+and CI are unchanged. They are read-only: GET page loads only, and a route guard aborts (and fails the test on) any
+request that is not GET or HEAD, so no form is submitted and nobody signs in. Tests run one at a time.
+
+They check every public clean URL (HTTP 200, a title and one `<main>`, no console or page errors, no failed same-origin
+requests, no CSP violations, no serious/critical axe violations, a keyboard-usable skip link), the 404 page, the theme
+toggle and its persistence, that the numbers and empty states shown match what the API returned, the builder's
+`/custom` URLs, `/repo.json` and every published repository, and the signed-out admin sign-in page.
+
+```bash
+dotnet build tests/IPAHub.EndToEnd
+pwsh tests/IPAHub.EndToEnd/bin/Debug/net10.0/playwright.ps1 install chromium   # once per Playwright version
+SIDELOAD_E2E_BASE_URL=http://localhost:5000 dotnet test tests/IPAHub.EndToEnd --no-build
+SIDELOAD_E2E_BASE_URL=https://sideload.wacns.com dotnet test tests/IPAHub.EndToEnd --no-build   # live, read-only
+```
+
 CLI modes of the host (`src/IPAHub.Host/Program.cs`):
 
 - `--migrate` applies migrations and exits (the deploy's backup-gated `migrate` one-off).
@@ -184,7 +203,7 @@ is silent, the Options class.
 | `Security:ApiKeyTouchSeconds` | 300 | Minimum time between `LastUsedAt` writes for one API key. | `SecurityOptions` |
 | `Security:MaxSessionHours` | 24 | Absolute lifetime of a cookie session from sign-in, however actively it is used (sliding renewal never extends past it; the idle expiry is 8 hours); 0 or less: no absolute limit. | `SecurityOptions` |
 | `Security:TotpIssuer` | `Sideload by WACNS` | Issuer shown in authenticator apps. | `SecurityOptions` |
-| `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
+| `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). The `owner` account is not forced to change it (users an owner creates or resets are); change it under Your account in the admin UI. | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
 | `Admin:SystemMetrics:ProcStatPath` | `/proc/stat` | CPU sample source for the admin overview. | `SystemMetricsOptions` (`src/IPAHub.Infrastructure/Admin/SystemMetrics.cs`) |
 | `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |
 | `Admin:SystemMetrics:CpuSampleMilliseconds` | 250 | Delay between two CPU samples when no recent sample exists. | `SystemMetricsOptions` |

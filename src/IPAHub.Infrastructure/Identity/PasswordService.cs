@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using IPAHub.Contracts.Admin;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 
@@ -13,8 +14,8 @@ public sealed class PasswordService
 {
     /// <summary>OWASP 2023 guidance for PBKDF2-HMAC-SHA512.</summary>
     public const int DefaultIterations = 210_000;
-    public const int MinLength = 12;
-    public const int MaxLength = 256;
+    public const int MinLength = PasswordRules.MinLength;
+    public const int MaxLength = PasswordRules.MaxLength;
 
     private static readonly Subject Nobody = new();
     private readonly PasswordHasher<Subject> _hasher;
@@ -67,12 +68,22 @@ public sealed class PasswordService
     public void VerifyDummy(string? password) =>
         _hasher.VerifyHashedPassword(Nobody, _dummyHash, string.IsNullOrEmpty(password) || password.Length > MaxLength ? "x" : password);
 
-    /// <summary>Null when acceptable, otherwise a user-facing reason.</summary>
-    public static string? Validate(string? password)
+    /// <summary>
+    /// The one password policy (<see cref="PasswordRules"/>) for user creation, owner resets and self-service changes.
+    /// Null when acceptable, otherwise a user-facing reason. <paramref name="userName"/> (when known) may not be the
+    /// password, case-insensitively; <paramref name="currentPassword"/> is passed only by a self-service change, where the
+    /// user typed it, and the new password may not repeat it. An owner reset cannot compare with the current password
+    /// (only its hash is stored), but the user then has to choose a new one anyway.
+    /// </summary>
+    public static string? Validate(string? password, string? userName = null, string? currentPassword = null)
     {
         if (string.IsNullOrEmpty(password) || password.Length < MinLength) return $"Password must be at least {MinLength} characters.";
         if (password.Length > MaxLength) return $"Password must be at most {MaxLength} characters.";
         if (string.IsNullOrWhiteSpace(password)) return "Password must not be blank.";
+        if (!string.IsNullOrEmpty(userName) && string.Equals(password.Trim(), userName.Trim(), StringComparison.OrdinalIgnoreCase))
+            return "Password must not be the user name.";
+        if (currentPassword is not null && string.Equals(password, currentPassword, StringComparison.Ordinal))
+            return "The new password must be different from the current password.";
         return null;
     }
 

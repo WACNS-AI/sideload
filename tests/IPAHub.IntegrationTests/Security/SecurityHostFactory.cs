@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using Dapper;
 using IPAHub.Contracts.Admin;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Builder;
@@ -85,5 +86,19 @@ internal static class AuthClient
         c.DefaultRequestHeaders.Remove("X-CSRF-Token");
         c.DefaultRequestHeaders.Add("X-CSRF-Token", me.CsrfToken);
         return me;
+    }
+}
+
+internal static class TestUsers
+{
+    /// <summary>
+    /// Users created through POST /admin/users must change their password at first sign-in, and until they do the admin
+    /// API answers 403 password_change_required. Tests that are about something else clear the flag directly so they can
+    /// keep using the initial password; PasswordChangeTests exercises the real flow.
+    /// </summary>
+    public static async Task SkipPasswordChangeAsync(MySqlFixture db, string userName)
+    {
+        await using var c = await db.Db.OpenAsync(default);
+        Assert.Equal(1, await c.ExecuteAsync("UPDATE Users SET MustChangePassword = 0 WHERE UserName = @userName", new { userName }));
     }
 }

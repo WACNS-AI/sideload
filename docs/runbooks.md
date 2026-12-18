@@ -234,8 +234,29 @@ it). Every counter restarts 24 hours after its last failure.
 3. Then find out why. If the failures were not yours, someone is guessing the password: change it, turn MFA on, and
    check `/admin/audit` and the "Credential leak" table below.
 
-A lost password is not a lockout: another Owner resets it in the admin UI. When no Owner account exists at all, the
-next start re-arms the `owner` account with `ADMIN_INITIAL_PASSWORD` (`AdminBootstrapOptions`).
+A lost password is not a lockout: see "User lost their password" below. When no Owner account exists at all, the next
+start re-arms the `owner` account with `ADMIN_INITIAL_PASSWORD` (`AdminBootstrapOptions`).
+
+## User lost their password
+
+Any signed-in user changes their own password under **Your account** in the admin UI (`POST /api/v1/auth/password`:
+current password, new password and, with MFA on, a current code). Their other sessions end within a minute; the session
+they changed it from stays signed in. A wrong current password counts toward the sign-in lockout like a failed sign-in.
+
+When someone has lost theirs:
+
+1. Confirm who is asking through a channel you trust (not the ticket or chat the request came from).
+2. An Owner opens **Users and API keys**, chooses **Reset password…** for that user, enters a temporary password and a
+   reason (`PATCH /api/v1/admin/users/{id}` with `newPassword`). Their sessions end, their sign-in locks are cleared and
+   the user is marked **Must change password**.
+3. Give them the temporary password privately. At their next sign-in they land on **Your account** with "Choose a new
+   password to continue"; until they choose their own, every other admin call answers 403 `password_change_required`.
+4. Check `/admin/audit?action=user.` for `user.update` (the reset) and `user.password_changed` (their own change).
+
+New users created by an Owner are marked the same way. An Owner resetting their **own** password through the users
+page is not asked to change it again (use Your account instead: it does not end your own session). The bootstrap
+`owner` account is never marked, since whoever set `ADMIN_INITIAL_PASSWORD` already knows it. If the user also lost
+their authenticator, reset their MFA too ("Lost authenticator or lost key ring", step 1).
 
 ## Lost authenticator or lost key ring
 
@@ -288,9 +309,9 @@ Rotate the leaked secret, then look for misuse (audit log, `/var/log/auth.log`, 
 | `TUNNEL_TOKEN` | Cloudflare -> Tunnels -> sideload -> refresh/rotate the token; update the secret (`pwsh scripts/Set-TunnelToken.ps1`); redeploy. |
 | `MYSQL_PASSWORD` | `printf "ALTER USER 'ipahub'@'%%' IDENTIFIED BY '<new>';\n" \| dbsql`, update the secret (letters and digits), redeploy. |
 | `MYSQL_ROOT_PASSWORD` | `dc exec db sh -c 'mysql -uroot -p'` (type the old one), `ALTER USER 'root'@'%' IDENTIFIED BY '<new>'; ALTER USER 'root'@'localhost' IDENTIFIED BY '<new>';`, update the secret, redeploy. |
-| `ADMIN_INITIAL_PASSWORD` | Only used on the first start: change the owner's password in the admin UI and replace the secret. |
+| `ADMIN_INITIAL_PASSWORD` | Only used on the first start: change the owner's password under Your account in the admin UI and replace the secret. |
 | `BACKUP_PASSPHRASE` | New secret, redeploy; new backups use it. Old encrypted backups stay readable only with the old one: keep it in the password manager until they age out. |
-| Admin password / API key | Admin UI: reset the password, revoke the key (`POST /admin/apikeys/{id}/revoke`), check `/admin/audit`. |
+| Admin password / API key | Your own password: change it under Your account (ends your other sessions). Someone else's: an Owner resets it (they must choose a new one at next sign-in). Revoke a key with `POST /admin/apikeys/{id}/revoke`; check `/admin/audit`. |
 | `GITHUB_TOKEN` | Short-lived per job; nothing to rotate. |
 
 MySQL applies `MYSQL_*` environment values only when the data directory is first created: changing the secret alone

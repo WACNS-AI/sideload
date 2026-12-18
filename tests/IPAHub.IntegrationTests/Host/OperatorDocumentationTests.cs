@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using IPAHub.Contracts.Admin;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.ReadModels;
@@ -94,7 +95,10 @@ public sealed partial class OperatorDocumentationTests
         Assert.Contains("`republishQueued` is always false", contract, StringComparison.Ordinal);
         Assert.Contains("| GET | /admin/publications/pin | admin.read | PublicationPinDto", contract, StringComparison.Ordinal);
         Assert.Contains("RollbackView `{ publication, republishQueued, pin }`", contract, StringComparison.Ordinal);
-        Assert.Contains("MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes }`", contract, StringComparison.Ordinal);
+        Assert.Contains("MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes, mustChangePassword }`", contract, StringComparison.Ordinal);
+        Assert.Contains("| POST | /auth/password | ChangePasswordRequest `{ currentPassword, newPassword, totpCode? }`", contract, StringComparison.Ordinal);
+        Assert.Contains("### Must change password at next sign-in", contract, StringComparison.Ordinal);
+        foreach (var code in AuthErrors.All) Assert.Contains("`" + code + "`", contract, StringComparison.Ordinal);
         Assert.Contains("**ends a rollback pin**", contract, StringComparison.Ordinal);
         Assert.Contains("`" + MySqlPublicationControl.PinKey + "`", contract, StringComparison.Ordinal);
         Assert.Contains("### Publication rollback and pin", contract, StringComparison.Ordinal);
@@ -115,6 +119,8 @@ public sealed partial class OperatorDocumentationTests
         Assert.Contains("POST /api/v1/admin/users/{id}/mfa/reset", runbooks, StringComparison.Ordinal);
         Assert.Contains("DELETE FROM UserRoles WHERE Role = 'Owner';", runbooks, StringComparison.Ordinal);
         Assert.Contains("--unlock-user", runbooks, StringComparison.Ordinal);
+        Assert.Contains("## User lost their password", runbooks, StringComparison.Ordinal);
+        Assert.Contains("password_change_required", runbooks, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -65,6 +65,8 @@ public static partial class SecurityModule
         // Security headers are the outermost middleware (SecurityHeadersStartupFilter) so they also cover static files
         // served by modules that run before this one.
         app.UseAuthentication();
+        // Before authorization, so a session that must change its password gets the same 403 code on every blocked route.
+        app.UseIpaHubPasswordChangeGate();
         app.UseAuthorization();
         app.UseIpaHubCsrf();
 

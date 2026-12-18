@@ -11,7 +11,7 @@ public sealed class UserStore(Db db) : IUserStore
 {
     private const string Columns = """
         Id, UserName, PasswordHash, SecurityStamp, IsDisabled, FailedLogins, LockedUntil, LastLoginAt, CreatedAt,
-        MfaEnabled, TotpSecret, TotpPendingSecret, TotpLastStep
+        MfaEnabled, TotpSecret, TotpPendingSecret, TotpLastStep, MustChangePassword
         """;
 
     private const string OwnerRole = nameof(Role.Owner);
@@ -42,17 +42,18 @@ public sealed class UserStore(Db db) : IUserStore
         return await WithRolesAsync(c, rows, null, ct);
     }
 
-    public async Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct)
+    public async Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct,
+        bool mustChangePassword = false)
     {
         try
         {
             return await db.InTransactionAsync(async (c, tx) =>
             {
                 var id = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Users (UserName, PasswordHash, SecurityStamp, IsDisabled, FailedLogins, CreatedAt, PasswordChangedAt)
-                    VALUES (@userName, @passwordHash, @stamp, 0, 0, @now, @now);
+                    INSERT INTO Users (UserName, PasswordHash, SecurityStamp, IsDisabled, FailedLogins, CreatedAt, PasswordChangedAt, MustChangePassword)
+                    VALUES (@userName, @passwordHash, @stamp, 0, 0, @now, @now, @mustChangePassword);
                     SELECT LAST_INSERT_ID();
-                    """, new { userName, passwordHash, stamp = NewSecurityStamp(), now = now.UtcDateTime }, tx, cancellationToken: ct));
+                    """, new { userName, passwordHash, stamp = NewSecurityStamp(), now = now.UtcDateTime, mustChangePassword }, tx, cancellationToken: ct));
                 await InsertRolesAsync(c, tx, id, roles, ct);
                 return (long?)id;
             }, ct);
@@ -207,6 +208,23 @@ public sealed class UserStore(Db db) : IUserStore
             """, new { id, expectedStamp, newSecurityStamp }, cancellationToken: ct)) == 1;
     }
 
+    public Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string expectedSecurityStamp, string newPasswordHash,
+        string newSecurityStamp, DateTimeOffset now, CancellationToken ct) =>
+        db.InTransactionAsync(async (c, tx) =>
+        {
+            var changed = await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE Users
+                SET PasswordHash = @newPasswordHash, PasswordChangedAt = @now, SecurityStamp = @newSecurityStamp, MustChangePassword = 0,
+                    FailedLogins = 0, LockedUntil = NULL, LastFailedLoginAt = NULL
+                WHERE Id = @id AND PasswordHash = @expectedPasswordHash AND SecurityStamp = @expectedSecurityStamp AND IsDisabled = 0
+                """, new { id, expectedPasswordHash, expectedSecurityStamp, newPasswordHash, newSecurityStamp, now = now.UtcDateTime }, tx,
+                cancellationToken: ct)) == 1;
+            if (changed)
+                await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET FailedLogins = 0, LockedUntil = NULL WHERE UserId = @id",
+                    new { id }, tx, cancellationToken: ct));
+            return changed;
+        }, ct);
+
     public Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct) =>
         db.InTransactionAsync(async (c, tx) =>
         {
@@ -233,6 +251,7 @@ public sealed class UserStore(Db db) : IUserStore
                     LastFailedLoginAt = CASE WHEN @hash IS NULL THEN LastFailedLoginAt ELSE NULL END,
                     FailedLogins = CASE WHEN @hash IS NULL THEN FailedLogins ELSE 0 END,
                     LockedUntil = CASE WHEN @hash IS NULL THEN LockedUntil ELSE NULL END,
+                    MustChangePassword = CASE WHEN @hash IS NULL THEN MustChangePassword ELSE @mustChange END,
                     SecurityStamp = CASE WHEN @rotate THEN @stamp ELSE SecurityStamp END
                 WHERE Id = @id
                 """, new
@@ -240,6 +259,7 @@ public sealed class UserStore(Db db) : IUserStore
                 id,
                 disabled = change.Disabled,
                 hash = change.NewPasswordHash,
+                mustChange = change.MustChangePassword,
                 now = now.UtcDateTime,
                 rotate,
                 stamp = NewSecurityStamp(),
@@ -287,7 +307,7 @@ public sealed class UserStore(Db db) : IUserStore
                 id = found;
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Users SET PasswordHash = @passwordHash, SecurityStamp = @stamp, IsDisabled = 0, FailedLogins = 0, LockedUntil = NULL,
-                        LastFailedLoginAt = NULL, PasswordChangedAt = @now,
+                        LastFailedLoginAt = NULL, PasswordChangedAt = @now, MustChangePassword = 0,
                         MfaEnabled = 0, TotpSecret = NULL, TotpPendingSecret = NULL, TotpLastStep = NULL
                     WHERE Id = @id
                     """, new { id, passwordHash, stamp = NewSecurityStamp(), now = now.UtcDateTime }, tx, cancellationToken: ct));
@@ -358,6 +378,7 @@ public sealed class UserStore(Db db) : IUserStore
         public string? TotpSecret { get; set; }
         public string? TotpPendingSecret { get; set; }
         public long? TotpLastStep { get; set; }
+        public bool MustChangePassword { get; set; }
 
         public UserRecord ToRecord(IReadOnlyList<Role> roles) => new()
         {
@@ -374,6 +395,7 @@ public sealed class UserStore(Db db) : IUserStore
             TotpSecret = TotpSecret,
             TotpPendingSecret = TotpPendingSecret,
             TotpLastStep = TotpLastStep,
+            MustChangePassword = MustChangePassword,
             Roles = roles,
         };
     }
