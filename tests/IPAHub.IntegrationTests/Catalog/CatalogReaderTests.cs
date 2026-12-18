@@ -186,6 +186,9 @@ public sealed class CatalogReaderTests(MySqlFixture db) : IClassFixture<MySqlFix
         var app = await SingleAsync(bundle);
         Assert.Null(app.Latest.ReleaseDate);
         Assert.Equal(firstSeen, app.UpdatedAt);
+        // The build carries its first sighting, so formats that require a version date (AltStore) still list it.
+        Assert.Equal(firstSeen, app.Latest.FirstSeenAt);
+        Assert.Equal(firstSeen, app.Latest.KnownDate);
     }
 
     // ------------------------------------------------------------------ verified editions
@@ -217,6 +220,7 @@ public sealed class CatalogReaderTests(MySqlFixture db) : IClassFixture<MySqlFix
         {
             Assert.Equal(publisher.Id, v.SourceId);
             Assert.StartsWith(pub, v.DownloadUrl, StringComparison.Ordinal);
+            Assert.NotNull(v.FirstSeenAt);
         });
         Assert.Equal(Day(11, 1), app.VerifiedUpdatedAt);
         Assert.Equal(Day(11, 20), app.UpdatedAt);

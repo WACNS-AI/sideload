@@ -39,12 +39,12 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
 
         using var operatorClient = factory.ClientAs("op", "Operator");
         Assert.Equal(HttpStatusCode.Forbidden,
-            (await operatorClient.PatchJson("/settings", new { key = "roles.test", value = "1", expectedVersion = 0, reason = "tune it" })).StatusCode);
+            (await operatorClient.PutJson("/settings", new { key = "Publication:RepositoryName", value = "Sideload role test", expectedVersion = 0, reason = "tune it" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await operatorClient.Get("/settings")).StatusCode);
 
         using var owner = factory.ClientAs("olivia", "Owner");
         Assert.Equal(HttpStatusCode.OK,
-            (await owner.PatchJson("/settings", new { key = "roles.test", value = "1", expectedVersion = 0, reason = "tune it" })).StatusCode);
+            (await owner.PutJson("/settings", new { key = "Publication:RepositoryName", value = "Sideload role test", expectedVersion = 0, reason = "tune it" })).StatusCode);
         Assert.Equal(HttpStatusCode.OK,
             (await owner.PostJson($"/candidates/{cand}/approve", new { reason = "looks fine", rights = "Permitted" })).StatusCode);
     }

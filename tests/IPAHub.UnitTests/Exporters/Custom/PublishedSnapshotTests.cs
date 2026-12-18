@@ -411,6 +411,75 @@ public sealed class PublishedSnapshotTests : IDisposable
         Assert.Equal(0, _live.Loads);
     }
 
+    /// <summary>
+    /// Merge finding: the index judged the source allowlist on the listing-level source list and ranked by the release
+    /// date alone, while <see cref="ExportFilter.Apply"/> keeps only the versions linked from allowed sources, judges a
+    /// trimmed listing on its remaining versions and dates undated builds by their first sighting. Both paths must give
+    /// the same bytes, and the indexed one still reads only the listings it keeps.
+    /// </summary>
+    [Fact]
+    public async Task The_indexed_and_held_paths_apply_the_same_source_allowlist_and_recency()
+    {
+        var now = _clock.GetUtcNow();
+        ExportVersion V(long id, string version, long source, DateTimeOffset? released, DateTimeOffset? firstSeen = null) =>
+            new(id, version, null, released, $"https://dl{source}.example.com/{id}.ipa", 1000, null, null, null, source, firstSeen);
+        ExportApp Listing(long id, string name, params ExportVersion[] versions) => new()
+        {
+            ApplicationId = id,
+            VariantId = id,
+            Name = name,
+            BundleId = "com.example.mix" + id,
+            Category = AppCategory.Games,
+            Versions = versions,
+            // Deliberately not the version sources: the allowlist is judged on each version's link.
+            SourceIds = [99],
+            UpdatedAt = versions.Max(v => v.KnownDate) ?? now.AddDays(-30),
+        };
+
+        var apps = new List<ExportApp>();
+        for (var i = 0; i < 6; i++)
+        {
+            var b = i * 10L;
+            // Newest build from source 2, an older one from source 1: under "sources=1" it ranks by the older date.
+            apps.Add(Listing(b + 1, $"Mixed {i}", V(b * 10 + 1, "2.0", 2, now.AddHours(-1 - i)), V(b * 10 + 2, "1.0", 1, now.AddDays(-4 - i))));
+            // Only source 1, dated.
+            apps.Add(Listing(b + 2, $"One {i}", V(b * 10 + 3, "1.0", 1, now.AddDays(-1 - i))));
+            // Only source 1, undated but first seen: dated by its first sighting.
+            apps.Add(Listing(b + 3, $"Seen {i}", V(b * 10 + 4, "1.0", 1, null, now.AddHours(-12 - i))));
+            // Only source 2.
+            apps.Add(Listing(b + 4, $"Two {i}", V(b * 10 + 5, "1.0", 2, now.AddDays(-2 - i))));
+            // Source 2 dated, source 1 with no known date at all: trimmed to unknown recency under "sources=1".
+            apps.Add(Listing(b + 5, $"Unknown {i}", V(b * 10 + 6, "3.0", 2, now.AddHours(-2 - i)), V(b * 10 + 7, "2.0", 1, null)));
+        }
+
+        Publish("g1", new CatalogSnapshot(5, now, apps, []));
+        var (service, cache, _) = StreamingService(maxHeldListings: 10);
+        using var _s = service;
+        using var _c = cache;
+        var (heldService, heldCache, _) = StreamingService(maxHeldListings: 1000);
+        using var _hs = heldService;
+        using var _hc = heldCache;
+
+        foreach (var installer in new[] { "altstore", "scarlet" })
+        foreach (var q in new[]
+                 {
+                     "sources=1&limit=5", "sources=1&limit=12", "sources=1&updatedWithin=3", "sources=1", "sources=2&limit=3",
+                     "sources=1,2&limit=4", "limit=4", "updatedWithin=1", "sources=1&updatedWithin=5&limit=3",
+                 })
+        {
+            var reads = cache.ListingsReadFromFile;
+            var indexed = await service.GetAsync(Q(installer, q), CancellationToken.None);
+            var held = await heldService.GetAsync(Q(installer, q), CancellationToken.None);
+            Assert.True(held.Entries > 0, $"{installer}?{q} selects nothing");
+            Assert.Equal(Encoding.UTF8.GetString(held.Body), Encoding.UTF8.GetString(indexed.Body));
+            // Exactly the listings the filter keeps are read (AltStore may then leave out an undatable one).
+            Assert.Equal(Q(installer, q).ToFilter().Apply(new CatalogSnapshot(5, now, apps, [])).Count, cache.ListingsReadFromFile - reads);
+        }
+
+        Assert.Equal(0, cache.HeldPublishedListings);
+        Assert.Equal(0, _live.Loads);
+    }
+
     [Fact]
     public async Task Damage_found_during_a_build_falls_back_to_the_live_catalog_and_is_remembered()
     {

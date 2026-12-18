@@ -7,25 +7,35 @@ namespace IPAHub.Application.Publication.Custom;
 /// listing only the fields <see cref="ExportFilter.Apply"/> filters and orders by, plus where its line is in the file.
 /// Built once per generation by one pass over the file (<see cref="BuildAsync"/>). A build then filters the index, which
 /// is kept in the order <see cref="ExportFilter.Apply"/> ranks by (most recently updated first, then application id,
-/// then variant id, then stored order), stops at the filter's limit, and reads only those lines from the file
+/// then variant id, then stored order), stops at the filter's limit (a source allowlist ranks its candidates first, since
+/// a listing that loses versions to it is judged on the remaining ones), and reads only those lines from the file
 /// (<see cref="PublishedCatalogSnapshot.ReadAtAsync"/>) — so a cache miss parses at most <c>Limit</c> listings instead
 /// of the whole catalog, and memory stays a few dozen bytes per listing instead of the listing itself.
 /// </summary>
 public sealed class SnapshotIndex
 {
     /// <summary>Filter and order fields of one listing. <see cref="Score"/> is NaN when the listing has none, which
-    /// fails every minimum like a missing score does.</summary>
+    /// fails every minimum like a missing score does. <see cref="SourceStart"/>/<see cref="SourceCount"/> locate its
+    /// <see cref="VersionSource"/> runs: the sources its versions link to, which the source allowlist is judged on.</summary>
     private readonly record struct Entry(
         long Offset, int Length, long DateUtcTicks, long ApplicationId, long VariantId, double Score,
         int SourceStart, int SourceCount, AppCategory Category, ModificationType Modification, bool Verified);
+
+    /// <summary>One source the versions of a listing link to (<see cref="ExportVersion.SourceId"/>), with the newest
+    /// <see cref="ExportVersion.KnownDate"/> among those versions (<see cref="NoDate"/> when none is known): enough to
+    /// judge the listing as <see cref="ExportFilter.Apply"/> does after its source allowlist removed other sources'
+    /// versions (<see cref="ExportFilter.Recency"/>).</summary>
+    private readonly record struct VersionSource(long SourceId, long NewestKnownUtcTicks);
+
+    private const long NoDate = long.MinValue;
 
     /// <summary>A located listing line: where to read it and which listing it must be.</summary>
     public readonly record struct Hit(long Offset, int Length, long ApplicationId, long VariantId);
 
     private readonly Entry[] _entries;
-    private readonly long[] _sources;
+    private readonly VersionSource[] _sources;
 
-    private SnapshotIndex(CatalogSnapshot header, Entry[] entries, long[] sources)
+    private SnapshotIndex(CatalogSnapshot header, Entry[] entries, VersionSource[] sources)
     {
         Header = header;
         _entries = entries;
@@ -43,13 +53,21 @@ public sealed class SnapshotIndex
     public static async Task<SnapshotIndex> BuildAsync(Stream input, CancellationToken ct)
     {
         var entries = new List<Entry>();
-        var sources = new List<long>();
+        var sources = new List<VersionSource>();
         var header = await PublishedCatalogSnapshot.ScanAsync(input, (offset, length, app) =>
         {
             var start = sources.Count;
-            sources.AddRange(app.SourceIds);
+            foreach (var v in app.Versions)
+            {
+                var date = v.KnownDate?.UtcTicks ?? NoDate;
+                var i = start;
+                while (i < sources.Count && sources[i].SourceId != v.SourceId) i++;
+                if (i == sources.Count) sources.Add(new VersionSource(v.SourceId, date));
+                else if (date > sources[i].NewestKnownUtcTicks) sources[i] = sources[i] with { NewestKnownUtcTicks = date };
+            }
+
             entries.Add(new Entry(offset, length, SortDate(app).UtcTicks, app.ApplicationId, app.VariantId, app.QualityScore ?? double.NaN,
-                start, app.SourceIds.Count, app.Category, app.Modification, app.Verified));
+                start, sources.Count - start, app.Category, app.Modification, app.Verified));
         }, ct);
 
         var array = entries.ToArray();
@@ -77,6 +95,36 @@ public sealed class SnapshotIndex
         long? since = filter.UpdatedWithinDays is { } days ? Header.GeneratedAt.AddDays(-days).UtcTicks : null;
         var limit = filter.Limit ?? int.MaxValue;
 
+        // A listing the source allowlist removed versions from is judged on the remaining versions alone, which can
+        // move it in the ranking: collect every candidate with its own date, rank, then take the limit.
+        if (srcs is not null)
+        {
+            var candidates = new List<(Entry Entry, long Date)>();
+            foreach (var e in _entries)
+            {
+                if (cats is not null && !cats.Contains(e.Category)) continue;
+                if (mods is not null && !mods.Contains(e.Modification)) continue;
+                if (filter.VerifiedOnly && !e.Verified) continue;
+                if (filter.MinScore is { } min && !(e.Score >= min)) continue;
+                if (RecencyWithin(e, srcs) is not { } date) continue;
+                // Unknown recency (NoDate) is not "updated within" any window, and ranks last like DateTimeOffset.MinValue.
+                if (since is { } t && (date == NoDate || date < t)) continue;
+                candidates.Add((e, date == NoDate ? DateTimeOffset.MinValue.UtcTicks : date));
+            }
+
+            // Apply's order: recency descending, then application, then variant, then stored order (offset).
+            candidates.Sort(static (a, b) =>
+            {
+                var c = b.Date.CompareTo(a.Date);
+                if (c == 0) c = a.Entry.ApplicationId.CompareTo(b.Entry.ApplicationId);
+                if (c == 0) c = a.Entry.VariantId.CompareTo(b.Entry.VariantId);
+                return c != 0 ? c : a.Entry.Offset.CompareTo(b.Entry.Offset);
+            });
+            var kept = candidates.Take(limit).Select(x => new Hit(x.Entry.Offset, x.Entry.Length, x.Entry.ApplicationId, x.Entry.VariantId)).ToList();
+            kept.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
+            return kept;
+        }
+
         var hits = new List<Hit>(Math.Min(limit, 1024));
         foreach (var e in _entries)
         {
@@ -86,7 +134,6 @@ public sealed class SnapshotIndex
             if (filter.VerifiedOnly && !e.Verified) continue;
             if (since is { } t && e.DateUtcTicks < t) continue;
             if (filter.MinScore is { } min && !(e.Score >= min)) continue;
-            if (srcs is not null && !AnySource(e, srcs)) continue;
             hits.Add(new Hit(e.Offset, e.Length, e.ApplicationId, e.VariantId));
         }
 
@@ -94,13 +141,34 @@ public sealed class SnapshotIndex
         return hits;
     }
 
-    private bool AnySource(in Entry e, IReadOnlySet<long> wanted)
+    /// <summary>
+    /// The listing under the source allowlist <paramref name="allowed"/>, as <see cref="ExportFilter.Apply"/> judges it:
+    /// null when none of its versions links to an allowed source (the listing is left out); its usual date when every
+    /// version does; otherwise the newest known date among the remaining versions (<see cref="NoDate"/> when none is
+    /// known), never the listing-wide date that the removed sources move (<see cref="ExportFilter.Recency"/>).
+    /// </summary>
+    private long? RecencyWithin(in Entry e, IReadOnlySet<long> allowed)
     {
+        var any = false;
+        var trimmed = false;
+        var newest = NoDate;
         for (var i = e.SourceStart; i < e.SourceStart + e.SourceCount; i++)
-            if (wanted.Contains(_sources[i])) return true;
-        return false;
+        {
+            var vs = _sources[i];
+            if (!allowed.Contains(vs.SourceId))
+            {
+                trimmed = true;
+                continue;
+            }
+
+            any = true;
+            if (vs.NewestKnownUtcTicks > newest) newest = vs.NewestKnownUtcTicks;
+        }
+
+        if (!any) return null;
+        return trimmed ? newest : e.DateUtcTicks;
     }
 
-    /// <summary>The date <see cref="ExportFilter.Apply"/> filters and ranks by.</summary>
-    private static DateTimeOffset SortDate(ExportApp app) => app.Latest.ReleaseDate ?? app.UpdatedAt;
+    /// <summary>The date <see cref="ExportFilter.Apply"/> filters and ranks by when no version is removed.</summary>
+    private static DateTimeOffset SortDate(ExportApp app) => ExportFilter.Recency(app, versionsRemoved: false) ?? app.UpdatedAt;
 }

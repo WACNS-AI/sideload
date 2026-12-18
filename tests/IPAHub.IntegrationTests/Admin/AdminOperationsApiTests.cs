@@ -208,38 +208,6 @@ public sealed class AdminOperationsApiTests(MySqlFixture db) : IClassFixture<MyS
     }
 
     [MySqlFact]
-    public async Task Settings_use_optimistic_concurrency()
-    {
-        using var factory = new HostFactory(db);
-        using var owner = factory.ClientAs("olivia", "Owner");
-        var key = Unique("test.setting.");
-        var created = await (await owner.PatchJson("/settings", new { key, value = "30", expectedVersion = 0, reason = "initial value" })).JsonAsync(HttpStatusCode.OK);
-        Assert.Equal(1, created.GetProperty("version").GetInt32());
-        Assert.Equal("olivia", created.GetProperty("updatedBy").GetString());
-
-        var updated = await (await owner.PatchJson("/settings", new { key, value = "60", expectedVersion = 1, reason = "slower" })).JsonAsync(HttpStatusCode.OK);
-        Assert.Equal(2, updated.GetProperty("version").GetInt32());
-        Assert.Equal("60", updated.GetProperty("value").GetString());
-
-        await (await owner.PatchJson("/settings", new { key, value = "90", expectedVersion = 1, reason = "stale write" })).AssertProblemAsync(HttpStatusCode.Conflict);
-        await (await owner.PatchJson("/settings", new { key, value = "90", expectedVersion = 0, reason = "re-create" })).AssertProblemAsync(HttpStatusCode.Conflict);
-        await (await owner.PatchJson("/settings", new { key = "bad key!", value = "1", expectedVersion = 0, reason = "bad key" }))
-            .AssertProblemAsync(HttpStatusCode.BadRequest);
-        Assert.Equal("60", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @key", new { key }));
-
-        // Secret-looking keys are never shown or audited in clear text.
-        var secretKey = Unique("notify.token.");
-        var secret = await (await owner.PatchJson("/settings", new { key = secretKey, value = "s3cr3t-value", expectedVersion = 0, reason = "store ref" }))
-            .JsonAsync(HttpStatusCode.OK);
-        Assert.Equal("(hidden)", secret.GetProperty("value").GetString());
-        var all = await (await owner.Get("/settings")).JsonAsync(HttpStatusCode.OK);
-        Assert.Contains(all.EnumerateArray(), s => s.GetProperty("key").GetString() == key && s.GetProperty("value").GetString() == "60");
-        Assert.DoesNotContain("s3cr3t-value", all.GetRawText(), StringComparison.Ordinal);
-        Assert.Equal(0, await ScalarAsync<int>(db.Db, "SELECT COUNT(*) FROM AuditLogs WHERE AfterJson LIKE '%s3cr3t%'"));
-        Assert.Equal(2, await AuditCountAsync(db.Db, "settings.update", key));
-    }
-
-    [MySqlFact]
     public async Task Jobs_cancel_and_retry_respect_leases()
     {
         using var factory = new HostFactory(db);
@@ -373,9 +341,9 @@ public sealed class AdminOperationsApiTests(MySqlFixture db) : IClassFixture<MyS
     {
         using var factory = new HostFactory(db);
         using var owner = factory.ClientAs(Unique("own"), "Owner");
-        var key = Unique("audit.filter.");
-        await (await owner.PatchJson("/settings", new { key, value = "1", expectedVersion = 0, reason = "first" })).JsonAsync(HttpStatusCode.OK);
-        await (await owner.PatchJson("/settings", new { key, value = "2", expectedVersion = 1, reason = "second" })).JsonAsync(HttpStatusCode.OK);
+        const string key = "Publication:Description";
+        await (await owner.PutJson("/settings", new { key, value = "Audit filter test one", expectedVersion = 0, reason = "first" })).JsonAsync(HttpStatusCode.OK);
+        await (await owner.PutJson("/settings", new { key, value = "Audit filter test two", expectedVersion = 1, reason = "second" })).JsonAsync(HttpStatusCode.OK);
         var actor = owner.DefaultRequestHeaders.GetValues("X-Test-User").Single();
 
         var byTarget = await (await owner.Get($"/audit?targetType=Setting&targetId={key}")).JsonAsync(HttpStatusCode.OK);

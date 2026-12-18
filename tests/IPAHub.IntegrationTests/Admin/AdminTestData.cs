@@ -157,6 +157,7 @@ internal static class AdminTestData
     public static Task<HttpResponseMessage> PostJson(this HttpClient c, string path, object body) => c.PostAsJsonAsync(Base + path, body);
 
     public static Task<HttpResponseMessage> PatchJson(this HttpClient c, string path, object body) => c.PatchAsJsonAsync(Base + path, body);
+    public static Task<HttpResponseMessage> PutJson(this HttpClient c, string path, object body) => c.PutAsJsonAsync(Base + path, body);
 
     public static Task<HttpResponseMessage> Get(this HttpClient c, string path) => c.GetAsync(Base + path);
 }

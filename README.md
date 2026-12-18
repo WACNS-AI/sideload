@@ -117,6 +117,8 @@ is silent, the Options class.
 | `Database:MigrateOnStart` | true | Apply migrations at start-up (the deploy also runs `--migrate` first, after a backup). | `src/IPAHub.Host/Program.cs` |
 | `Storage:Root` | `data` (production `/data`) | Root of publications and source snapshots; one filesystem so renames are atomic. | `StorageOptions` (`src/IPAHub.Infrastructure/Storage/FilePublicationStore.cs`) |
 | `Storage:SnapshotsPerSource` | 5 | Raw upstream snapshots kept per source. | `StorageOptions` |
+| `Storage:MaxPublicationBytes` | 2147483648 (2 GiB) | Upper bound on the bytes all sealed publication generations take together; pruning deletes the oldest beyond it, never the current one. 0 or less: no bound. | `StorageOptions` |
+| `Storage:RollbackAnchorHours` | 24 | Pruning also keeps every recent generation and the first generation of each UTC hour for this many hours, as rollback points. 0: neither. | `StorageOptions` |
 | `Fetcher:UserAgent` | `Sideload/1.0 (+https://sideload.wacns.com; metadata aggregator)` | Outbound User-Agent. | `FetcherOptions` (`src/IPAHub.Infrastructure/Http/SafeFetcher.cs`) |
 | `Fetcher:GlobalConcurrency` | 4 | Concurrent upstream requests overall. | `FetcherOptions` |
 | `Fetcher:PerHostConcurrency` | 2 | Concurrent requests per upstream host. | `FetcherOptions` |
@@ -136,6 +138,7 @@ is silent, the Options class.
 | `Ingestion:OfflineAfterFailures` | 6 | Consecutive failures before a source is Offline. | `IngestionOptions` |
 | `Catalog:AbsentGraceDays` | 7 | Days a listing stays published after its source stopped listing it. | `CatalogOptions` (`src/IPAHub.Infrastructure/Persistence/CatalogReader.cs`) |
 | `Catalog:MaxVersionsPerListing` | 25 | Versions per listing in exports. | `CatalogOptions` |
+| `Catalog:OfflineFreshnessDays` | 30 | Days the listings of an Offline source stay published after its last successful fetch; Active and Degraded sources are not affected. | `CatalogOptions` |
 | `Publication:RepositoryName` | `Sideload` | Name in the exported repositories. | `PublicationOptions` (`src/IPAHub.Application/Publication/PublicationService.cs`) |
 | `Publication:RepositoryIdentifier` | `com.wacns.sideload` | Identifier in the exported repositories (installers key a repository by it: do not change it once published). | `PublicationOptions` |
 | `Publication:BaseUrl` | `http://localhost:8080` (production: `PUBLIC_BASE_URL`, required) | Public base URL of the exports. | `PublicationOptions` |

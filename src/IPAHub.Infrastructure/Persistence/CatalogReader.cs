@@ -320,7 +320,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
 
         ExportVersion ToExport(Row r) => new(r.VersionId, r.VersionRaw, r.BuildRaw.Length == 0 ? null : r.BuildRaw,
             r.ReleaseDate is { } d ? Utc(d) : null, r.Url, r.SizeBytes, r.MinOS, r.Sha256,
-            changelogs.GetValueOrDefault(r.VersionId), r.SourceId);
+            changelogs.GetValueOrDefault(r.VersionId), r.SourceId, Utc(r.FirstSeenAt));
 
         var apps = new List<ExportApp>(listed.Count);
         for (var i = 0; i < listed.Count; i++)

@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-18T07:59:47.663Z",
+        "reason": "Project design spec docs/spec.md §13 requires 'Inter or system fonts' (owner's specification); tokens.css implements that stack"
+      }
+    ]
+  }
+}
