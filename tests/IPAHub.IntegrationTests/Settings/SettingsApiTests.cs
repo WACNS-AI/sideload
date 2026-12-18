@@ -2,11 +2,14 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Dapper;
+using IPAHub.Application.Ingestion;
 using IPAHub.Contracts.Admin;
+using IPAHub.Host.Workers;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Settings;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -285,5 +288,41 @@ public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixtu
         await (await owner.PostAsJsonAsync(Base + "/settings/reset", new { key = PerHour, expectedVersion = 1, reason = "back" })).JsonAsync(HttpStatusCode.OK);
         Assert.True(await layer.RefreshAsync(CancellationToken.None));
         Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
+    }
+    [MySqlFact]
+    public Task Database_values_reach_restart_only_consumers_without_start_up_migrations() => RestartOnlyConsumersAsync(migrateOnStart: false);
+
+    /// <summary>Regression: with start-up migrations the recovery alert read IOptions&lt;WorkerOptions&gt; before the database
+    /// layer was attached, so the Worker settings stayed at their configuration values for the life of the process.</summary>
+    [MySqlFact]
+    public Task Database_values_reach_restart_only_consumers_with_start_up_migrations() => RestartOnlyConsumersAsync(migrateOnStart: true);
+
+    private async Task RestartOnlyConsumersAsync(bool migrateOnStart)
+    {
+        await ClearAsync(Depth, "Worker:Concurrency");
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("""
+                INSERT INTO SystemSettings (`Key`, Value, Version, UpdatedAt, UpdatedBy) VALUES
+                (@depth, '100', 1, UTC_TIMESTAMP(6), 'test'), ('Worker:Concurrency', '7', 1, UTC_TIMESTAMP(6), 'test')
+                """, new { depth = Depth });
+        }
+
+        try
+        {
+            using var inner = new HostFactory(db);
+            using var factory = inner.WithWebHostBuilder(b => b.UseSetting("Database:MigrateOnStart", migrateOnStart ? "true" : "false"));
+            using var client = Client(factory, "owner-user", "Owner");
+            var page = await (await client.Get("/settings")).JsonAsync(HttpStatusCode.OK); // starts the host
+
+            Assert.Equal(100, factory.Services.GetRequiredService<IOptions<IngestionOptions>>().Value.MaxJsonDepth);
+            Assert.Equal(7, factory.Services.GetRequiredService<IOptions<WorkerOptions>>().Value.Concurrency);
+            Assert.Equal("db", Setting(page, "Worker:Concurrency").GetProperty("source").GetString());
+            Assert.False(page.GetProperty("restartPending").GetBoolean()); // the process started with these values
+        }
+        finally
+        {
+            await ClearAsync(Depth, "Worker:Concurrency");
+        }
     }
 }

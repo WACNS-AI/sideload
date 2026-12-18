@@ -105,10 +105,13 @@ public static class HostSetup
     /// </summary>
     public static async Task StartUpAsync(this IServiceProvider services, bool migrate, string stampPath, CancellationToken ct)
     {
-        if (migrate) await StartupDatabaseAlert.MigrateOrAlertAsync(services, ct, stampPath);
-        SystemSettingsConfiguration.Attach(services);
         try
         {
+            if (migrate) await services.GetRequiredService<Infrastructure.Persistence.MigrationRunner>().MigrateAsync(ct);
+            // After the migrations (the SystemSettings table exists) and before anything resolves an IOptions<T> of a
+            // registry setting: IOptions values are computed once per process, so the database values must already be
+            // in the configuration when the first one is read (the alert below reads IOptions<WorkerOptions>).
+            SystemSettingsConfiguration.Attach(services);
             await services.RunStartupTasksAsync(ct);
         }
         catch (Exception ex) when (DatabaseOutageAlerter.UnreachableCategory(ex) is { } category && !ct.IsCancellationRequested)
@@ -117,8 +120,7 @@ public static class HostSetup
             throw;
         }
 
-        // MigrateOrAlertAsync already sent the recovery when it ran.
-        if (!migrate) await StartupDatabaseAlert.TryAlertAsync(services, OutageMessageKind.Recovered, null, stampPath, ct);
+        await StartupDatabaseAlert.TryAlertAsync(services, OutageMessageKind.Recovered, null, stampPath, ct);
     }
 
     /// <summary>
