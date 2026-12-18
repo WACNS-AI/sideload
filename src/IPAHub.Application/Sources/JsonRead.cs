@@ -15,6 +15,11 @@ public static class JsonRead
     private const long MinUnixSeconds = 1_167_609_600;
     private const long MaxUnixSeconds = 253_402_300_799;
 
+    /// <summary>How far past the current time a release date may lie: time zones and clock skew between the upstream and
+    /// this host, nothing more. A later date is an upstream error (a mistyped year) and would pin the build as the newest
+    /// for months, so it reads as unknown.</summary>
+    public static readonly TimeSpan MaxFutureSkew = TimeSpan.FromDays(2);
+
     public static JsonElement? Prop(JsonElement obj, string name)
     {
         if (obj.ValueKind != JsonValueKind.Object) return null;
@@ -190,8 +195,8 @@ public static class JsonRead
     ];
 
     /// <summary>Parses ISO-8601-ish dates; unix seconds/milliseconds when numeric. The first of
-    /// <paramref name="names"/> holding a usable date wins. Dates outside 2007–now+2y are rejected (iOS apps didn't
-    /// exist before 2007; far-future dates are upstream errors).</summary>
+    /// <paramref name="names"/> holding a usable date wins. Dates before 2007 or more than <see cref="MaxFutureSkew"/>
+    /// after now are rejected (iOS apps didn't exist before 2007; future dates are upstream errors).</summary>
     public static DateTimeOffset? Date(JsonElement obj, params string[] names)
     {
         foreach (var n in names)
@@ -200,7 +205,10 @@ public static class JsonRead
         return null;
     }
 
-    public static DateTimeOffset? DateValue(JsonElement v)
+    public static DateTimeOffset? DateValue(JsonElement v) => DateValue(v, DateTimeOffset.UtcNow);
+
+    /// <summary><see cref="DateValue(JsonElement)"/> against an explicit current time.</summary>
+    public static DateTimeOffset? DateValue(JsonElement v, DateTimeOffset now)
     {
         DateTimeOffset? result = null;
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n))
@@ -220,7 +228,7 @@ public static class JsonRead
         }
 
         if (result is not { } r) return null;
-        if (r.Year < 2007 || r > DateTimeOffset.UtcNow.AddYears(2)) return null;
+        if (r.Year < 2007 || r > now + MaxFutureSkew) return null;
         return r.ToUniversalTime();
     }
 
