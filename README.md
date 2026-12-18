@@ -184,7 +184,7 @@ is silent, the Options class.
 | `Security:ApiKeyTouchSeconds` | 300 | Minimum time between `LastUsedAt` writes for one API key. | `SecurityOptions` |
 | `Security:MaxSessionHours` | 24 | Absolute lifetime of a cookie session from sign-in, however actively it is used (sliding renewal never extends past it; the idle expiry is 8 hours); 0 or less: no absolute limit. | `SecurityOptions` |
 | `Security:TotpIssuer` | `Sideload by WACNS` | Issuer shown in authenticator apps. | `SecurityOptions` |
-| `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
+| `Admin:InitialPassword` | none (not in `appsettings.json`) | Owner account password used on first start (production: `ADMIN_INITIAL_PASSWORD`, at least 12 characters). The `owner` account is not forced to change it (users an owner creates or resets are); change it under Your account in the admin UI. | `AdminBootstrapOptions` (`src/IPAHub.Host/Security/SecurityOptions.cs`) |
 | `Admin:SystemMetrics:ProcStatPath` | `/proc/stat` | CPU sample source for the admin overview. | `SystemMetricsOptions` (`src/IPAHub.Infrastructure/Admin/SystemMetrics.cs`) |
 | `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |
 | `Admin:SystemMetrics:CpuSampleMilliseconds` | 250 | Delay between two CPU samples when no recent sample exists. | `SystemMetricsOptions` |

@@ -9,7 +9,8 @@ namespace IPAHub.Host.Security;
 
 /// <summary>
 /// /api/v1/admin/users and /api/v1/admin/apikeys (policy admin.owner). Every mutation needs a reason and is audited
-/// without secrets: no password, hash, TOTP secret or API key ever enters the audit trail or the logs.
+/// without secrets: no password, hash, TOTP secret or API key ever enters the audit trail or the logs. A created user, and
+/// a user whose password another owner resets, must choose a new password at their next sign-in (PasswordChangeGate).
 /// </summary>
 public static partial class IdentityAdminEndpoints
 {
@@ -43,12 +44,13 @@ public static partial class IdentityAdminEndpoints
         var name = req.UserName?.Trim() ?? "";
         if (!UserNameShape().IsMatch(name))
             return Invalid("User name must be 3–100 characters: letters, digits, '.', '_' or '-', starting with a letter or digit.");
-        if (PasswordService.Validate(req.Password) is { } pw) return Invalid(pw);
+        if (PasswordService.Validate(req.Password, name) is { } pw) return WeakPassword(pw);
         if (!UserAdminRules.TryParseRoles(req.Roles, out var roles, out var invalidRole))
             return Invalid($"Unknown role '{invalidRole}'. Roles: Owner, Operator, Moderator, Auditor.");
 
+        // The owner chose this password, so the new user must replace it at their first sign-in.
         var now = clock.GetUtcNow();
-        var id = await users.CreateAsync(name, passwords.Hash(req.Password), roles, now, ct);
+        var id = await users.CreateAsync(name, passwords.Hash(req.Password), roles, now, ct, mustChangePassword: true);
         if (id is null) return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "User name is taken");
 
         var created = (await users.FindByIdAsync(id.Value, ct))!;
@@ -71,18 +73,22 @@ public static partial class IdentityAdminEndpoints
             roles = parsed;
         }
 
+        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
         string? hash = null;
         if (req.NewPassword is not null)
         {
-            if (PasswordService.Validate(req.NewPassword) is { } pw) return Invalid(pw);
+            if (await users.FindByIdAsync(id, ct) is not { } target) return NotFound("User");
+            if (PasswordService.Validate(req.NewPassword, target.UserName) is { } pw) return WeakPassword(pw);
             hash = passwords.Hash(req.NewPassword);
         }
 
         if (roles is null && req.Disabled is null && hash is null) return Invalid("Nothing to change.");
 
+        // A password an owner set for someone else is known to that owner: the user must replace it at their next sign-in.
+        // An owner resetting their own password here chose it for themselves.
+        var mustChange = hash is not null && actorId != id;
         var now = clock.GetUtcNow();
-        var (actor, actorId) = SecurityPrincipals.Actor(ctx.User);
-        var result = await users.UpdateAsync(id, new UserChange(roles, req.Disabled, hash), actorId, now, ct);
+        var result = await users.UpdateAsync(id, new UserChange(roles, req.Disabled, hash, mustChange), actorId, now, ct);
         switch (result.Status)
         {
             case UserUpdateStatus.NotFound:
@@ -96,7 +102,11 @@ public static partial class IdentityAdminEndpoints
 
         var after = result.After!;
         await audit.WriteAsync(new AuditEntry(actor, actorId, "user.update", "User", Id(after.Id), req.Reason.Trim(), AuditView(result.Before!),
-            new { after.UserName, Roles = SecurityPrincipals.RoleNames(after.Roles), Disabled = after.IsDisabled, PasswordChanged = hash is not null },
+            new
+            {
+                after.UserName, Roles = SecurityPrincipals.RoleNames(after.Roles), Disabled = after.IsDisabled, PasswordChanged = hash is not null,
+                after.MustChangePassword,
+            },
             ctx.TraceIdentifier), now, ct);
         return Results.Ok(ToDto(after));
     }
@@ -168,11 +178,12 @@ public static partial class IdentityAdminEndpoints
     }
 
     internal static UserDto ToDto(UserRecord u) =>
-        new(u.Id, u.UserName, SecurityPrincipals.RoleNames(u.Roles), u.IsDisabled, u.MfaEnabled, u.LastLoginAt, u.CreatedAt);
+        new(u.Id, u.UserName, SecurityPrincipals.RoleNames(u.Roles), u.IsDisabled, u.MfaEnabled, u.LastLoginAt, u.CreatedAt, u.MustChangePassword);
 
     internal static ApiKeyDto ToDto(ApiKeyRecord k) => new(k.Id, k.Name, k.Prefix, k.Scopes, k.ExpiresAt, k.RevokedAt, k.LastUsedAt, k.CreatedAt);
 
-    private static object AuditView(UserRecord u) => new { u.UserName, Roles = SecurityPrincipals.RoleNames(u.Roles), Disabled = u.IsDisabled };
+    private static object AuditView(UserRecord u) =>
+        new { u.UserName, Roles = SecurityPrincipals.RoleNames(u.Roles), Disabled = u.IsDisabled, u.MustChangePassword };
 
     private static string Id(long id) => id.ToString(CultureInfo.InvariantCulture);
 
@@ -183,6 +194,10 @@ public static partial class IdentityAdminEndpoints
 
     private static IResult Invalid(string detail) =>
         Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid request", detail: detail);
+
+    private static IResult WeakPassword(string detail) =>
+        Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Weak password", detail: detail,
+            extensions: new Dictionary<string, object?> { ["code"] = AuthErrors.WeakPassword });
 
     private static IResult NotFound(string what) => Results.Problem(statusCode: StatusCodes.Status404NotFound, title: what + " not found");
 

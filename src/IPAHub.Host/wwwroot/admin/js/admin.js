@@ -262,6 +262,7 @@
         if (!resp.ok) {
           var err = new ApiError(resp.status, data, cid, resp.headers.get('Retry-After'));
           if (resp.status === 401 && !o.allow401) sessionEnded();
+          if (resp.status === 403 && data && data.code === C.passwordChangeRequiredCode) toAccountPage();
           throw err;
         }
         return data;
@@ -322,6 +323,18 @@
     $(close).on('click', function () { item.remove(); });
     region.appendChild(item);
     if (k === 'success' || k === 'info') window.setTimeout(function () { item.remove(); }, 8000);
+  }
+
+  // ---------------------------------------------------------------- must change password
+
+  /** True while the signed-in user has to choose a new password (MeDto.mustChangePassword): only the account page works. */
+  function mustChangePassword() { return !!(state.me && state.me.mustChangePassword); }
+
+  /** Sends a session that must change its password to the account page (the server refuses everything else). */
+  function toAccountPage() {
+    if (state.page && state.page.id === 'account') return false;
+    window.location.replace(C.accountPage);
+    return true;
   }
 
   // ---------------------------------------------------------------- roles
@@ -762,11 +775,13 @@
     var nav = byId('ih-nav');
     if (!nav) return;
     var sidebar = byId('ih-sidebar');
-    if (sidebar) sidebar.hidden = !state.me;
-    $('[data-bs-target="#ih-sidebar"]').prop('hidden', !state.me);
+    // A session that must change its password sees no navigation: only the account page and sign-out work.
+    var shown = !!state.me && !mustChangePassword();
+    if (sidebar) sidebar.hidden = !shown;
+    $('[data-bs-target="#ih-sidebar"]').prop('hidden', !shown);
     var ul = h('ul', { 'class': 'nav flex-column ih-nav' });
     C.pages.forEach(function (p) {
-      if (!state.me || !can(p.policy)) return;
+      if (!shown || !can(p.policy)) return;
       var a = h('a', { 'class': 'nav-link' + (p.id === activeId ? ' active' : ''), href: p.href, 'aria-current': p.id === activeId ? 'page' : null }, icon(p.icon), h('span', { text: p.label }));
       ul.appendChild(h('li', { 'class': 'nav-item' }, a));
     });
@@ -782,9 +797,11 @@
       icon('CircleUser'), ' ', h('span', { 'class': 'ih-user-name', text: state.me.userName }));
     var signOut = h('button', { type: 'button', 'class': 'dropdown-item' }, icon('LogOut'), ' Sign out');
     $(signOut).on('click', logout);
+    var limited = mustChangePassword();
     var menu = h('ul', { 'class': 'dropdown-menu dropdown-menu-end', 'aria-labelledby': menuId },
       h('li', null, h('span', { 'class': 'dropdown-item-text small ih-muted', text: 'Roles: ' + ((state.me.roles || []).join(', ') || 'none') })),
-      h('li', null, h('a', { 'class': 'dropdown-item', href: '/admin/mfa.html' }, icon('ShieldCheck'), ' Two-factor sign-in ', h('span', { 'class': 'small ih-muted', text: state.me.mfaEnabled ? '(on)' : '(off)' }))),
+      limited ? null : h('li', null, h('a', { 'class': 'dropdown-item', href: C.accountPage }, icon('UserCog'), ' Your account')),
+      limited ? null : h('li', null, h('a', { 'class': 'dropdown-item', href: '/admin/mfa.html' }, icon('ShieldCheck'), ' Two-factor sign-in ', h('span', { 'class': 'small ih-muted', text: state.me.mfaEnabled ? '(on)' : '(off)' }))),
       h('li', null, h('hr', { 'class': 'dropdown-divider' })),
       h('li', null, signOut));
     replace(box, h('div', { 'class': 'dropdown' }, toggle, menu));
@@ -884,6 +901,8 @@
         if (res.success) {
           pass.value = '';
           totp.value = '';
+          // An owner chose this password: the account page asks for a new one before anything else works.
+          if (res.mustChangePassword && state.page && state.page.id !== 'account') { window.location.replace(C.accountPage); return null; }
           return api('GET', C.auth.me, { allow401: true }).then(function (me) {
             if (state.initialized) { window.location.reload(); return; }
             start(me);
@@ -915,6 +934,7 @@
   function start(me) {
     state.me = me;
     var page = state.page;
+    if (mustChangePassword() && toAccountPage()) return;
     renderNav(page.id);
     renderUserMenu();
     var gate = gateEl();
@@ -955,6 +975,16 @@
     return api('GET', C.auth.me).then(function (me) { state.me = me; renderUserMenu(); return me; });
   }
 
+  /** Replaces the signed-in user (a MeDto, e.g. returned by a password change with a fresh CSRF token) and redraws the
+      navigation and user menu, which depend on its roles and mustChangePassword. */
+  function setMe(me) {
+    state.me = me;
+    renderNav(state.page ? state.page.id : null);
+    renderUserMenu();
+    if (window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+    return me;
+  }
+
   window.IH = Object.freeze({
     C: C,
     h: h,
@@ -991,6 +1021,8 @@
     can: can,
     me: function () { return state.me; },
     refreshMe: refreshMe,
+    setMe: setMe,
+    mustChangePassword: mustChangePassword,
     dataTable: dataTable,
     pagedView: pagedView,
     listView: listView,

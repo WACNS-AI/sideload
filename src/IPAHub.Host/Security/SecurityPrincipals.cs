@@ -19,6 +19,9 @@ public static class SecurityClaims
 {
     /// <summary>Users.SecurityStamp at sign-in; a mismatch signs the session out.</summary>
     public const string Stamp = "ipahub:stamp";
+    /// <summary>Present ("true") while the user must change their password (Users.MustChangePassword); read by
+    /// <see cref="PasswordChangeGate"/>. Set at sign-in and refreshed at every re-validation.</summary>
+    public const string MustChangePassword = "ipahub:must_change_password";
     public const string Scope = "scope";
     public const string ApiKeyId = "api_key_id";
 }
@@ -36,6 +39,7 @@ public static class SecurityPrincipals
         };
         claims.AddRange(user.Roles.Select(r => new Claim(ClaimTypes.Role, r.ToString())));
         if (user.MfaEnabled) claims.Add(new Claim("amr", "mfa"));
+        if (user.MustChangePassword) claims.Add(new Claim(SecurityClaims.MustChangePassword, "true"));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, SecuritySchemes.Cookie, ClaimTypes.Name, ClaimTypes.Role));
     }
 
@@ -71,6 +75,9 @@ public static class SecurityPrincipals
         var held = principal.FindAll(SecurityClaims.Scope).Select(c => c.Value).ToHashSet(StringComparer.Ordinal);
         return ApiKeyScopes.All.Where(held.Contains).ToList();
     }
+
+    /// <summary>True when the principal's session must change its password before anything else.</summary>
+    public static bool MustChangePassword(ClaimsPrincipal principal) => principal.HasClaim(SecurityClaims.MustChangePassword, "true");
 
     public static IReadOnlyList<string> RoleNames(IEnumerable<Role> roles) => roles.Select(r => r.ToString()).ToList();
 }

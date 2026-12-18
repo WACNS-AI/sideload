@@ -6,10 +6,18 @@
 
   var roleOptions = C.roles.map(function (r) { return { value: r, label: r, help: C.roleHelp[r] }; });
 
-  function passwordFields(label) {
+  /** passwordFields(label, name): name is the user's name, or null when it is typed into the same form (field userName). */
+  function passwordFields(label, name) {
+    function userName(all) { return String(name || (all && all.userName) || '').trim(); }
     return [
-      { name: 'password', label: label, type: 'password', required: true, autocomplete: 'new-password', trim: false,
-        help: 'The server enforces the password policy; a long passphrase is best.' },
+      { name: 'password', label: label, type: 'password', required: true, autocomplete: 'new-password', trim: false, maxLength: C.passwordMaxLength,
+        help: 'At least ' + C.passwordMinLength + ' characters and not the user name; a long passphrase is best.',
+        validate: function (v, all) {
+          if (v.length < C.passwordMinLength) return 'Use at least ' + C.passwordMinLength + ' characters.';
+          if (!v.trim()) return 'The password must not be only spaces.';
+          if (userName(all) && v.trim().toLowerCase() === userName(all).toLowerCase()) return 'The password must not be the user name.';
+          return null;
+        } },
       { name: 'confirm', label: 'Repeat the password', type: 'password', required: true, autocomplete: 'new-password', trim: false,
         validate: function (v, all) { return v !== all.password ? 'The passwords do not match.' : null; } }
     ];
@@ -32,7 +40,10 @@
             columns: [
               { header: 'User', rowHeader: true, render: function (u) { return h('div', null, h('span', { 'class': 'fw-semibold', text: u.userName }), u.id === me.id ? h('span', { 'class': 'small ih-muted', text: ' (you)' }) : null); } },
               { header: 'Roles', render: function (u) { return u.roles && u.roles.length ? u.roles.join(', ') : IH.none('No roles'); } },
-              { header: 'Status', render: function (u) { return IH.badge(u.disabled ? 'Disabled' : 'Enabled'); } },
+              { header: 'Status', render: function (u) {
+                return h('div', null, IH.badge(u.disabled ? 'Disabled' : 'Enabled'),
+                  u.mustChangePassword ? [' ', h('span', { 'class': 'badge ih-badge ih-badge-warning', title: 'Has to choose a new password at the next sign-in', text: 'Must change password' })] : null);
+              } },
               { header: 'Two-factor', render: function (u) { return u.mfaEnabled ? 'On' : 'Off'; } },
               { header: 'Last sign-in', render: function (u) { return IH.fmtDate(u.lastLoginAt); } },
               { header: 'Created', render: function (u) { return IH.fmtDate(u.createdAt); } },
@@ -62,6 +73,7 @@
         IH.formDialog({
           title: 'Create a user',
           size: 'lg',
+          intro: 'The new user must replace the initial password with their own at their first sign-in.',
           fields: [
             { name: 'userName', label: 'User name', required: true, maxLength: 100, autocomplete: 'off', spellcheck: false }
           ].concat(passwordFields('Initial password'), [
@@ -85,15 +97,26 @@
         }).then(function (r) { if (r) { IH.flash('Roles of ' + u.userName + ' saved.'); users.reload(); } });
       }
 
+      /**
+       * PATCH /admin/users/{id} with newPassword: ends all of the user's sessions. For another user the server also sets
+       * mustChangePassword, so they have to choose their own password at their next sign-in. Your own reset does not.
+       */
       function resetPassword(u) {
+        var self = u.id === me.id;
         IH.confirmAction({
           title: 'Reset the password of ' + u.userName,
-          what: u.userName + '\'s password is replaced with the one you enter.',
-          consequence: 'Give the new password to them through a private channel, never in a ticket or chat log.',
-          fields: passwordFields('New password'),
+          what: u.userName + '\'s password is replaced with the one you enter, and all of their sessions are signed out.',
+          consequence: self
+            ? 'You are resetting your own password: you will need to sign in again with it. To change it without a reason or reset, use Your account.'
+            : u.userName + ' must choose a new password at their next sign-in, before they can do anything else. Give them this temporary password through a private channel, never in a ticket or chat log.',
+          fields: passwordFields('New password', u.userName),
           confirmLabel: 'Reset password',
           onConfirm: function (v) { return patchUser(u, { roles: null, disabled: null, newPassword: v.password, reason: v.reason }); }
-        }).then(function (r) { if (r) IH.flash('Password of ' + u.userName + ' reset.'); });
+        }).then(function (r) {
+          if (!r) return;
+          IH.flash(self ? 'Your password was reset.' : 'Password of ' + u.userName + ' reset. They must choose a new one at their next sign-in.');
+          users.reload();
+        });
       }
 
       /**

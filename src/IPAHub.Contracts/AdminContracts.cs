@@ -4,14 +4,18 @@ namespace IPAHub.Contracts.Admin;
 // Cookie-authenticated mutations must send the CSRF header X-CSRF-Token with the value from GET /api/v1/auth/csrf.
 
 /// <summary>GET /api/v1/auth/me. <c>Scopes</c> lists the scopes of an API key (empty for signed-in users, whose access
-/// comes from <c>Roles</c>); for an API key <c>Id</c> is 0, <c>Roles</c> is empty and <c>CsrfToken</c> is empty.</summary>
-public sealed record MeDto(long Id, string UserName, IReadOnlyList<string> Roles, bool MfaEnabled, string CsrfToken, IReadOnlyList<string>? Scopes = null);
+/// comes from <c>Roles</c>); for an API key <c>Id</c> is 0, <c>Roles</c> is empty and <c>CsrfToken</c> is empty.
+/// <c>MustChangePassword</c> is true after an owner created the account or reset its password: until the user changes it
+/// with POST /api/v1/auth/password, every other admin and auth call answers 403 <see cref="AuthErrors.PasswordChangeRequired"/>.</summary>
+public sealed record MeDto(long Id, string UserName, IReadOnlyList<string> Roles, bool MfaEnabled, string CsrfToken, IReadOnlyList<string>? Scopes = null,
+    bool MustChangePassword = false);
 
 public sealed record LoginRequest(string UserName, string Password, string? TotpCode);
 
 /// <summary>POST /api/v1/auth/login: 200 with Success=true, otherwise 401 with Error from <see cref="LoginErrors"/>
-/// (400 problem details for a malformed request, 429 when rate-limited).</summary>
-public sealed record LoginResponse(bool Success, bool MfaRequired, string? Error);
+/// (400 problem details for a malformed request, 429 when rate-limited). <c>MustChangePassword</c> is true on a successful
+/// sign-in whose account must choose a new password first (see <see cref="MeDto"/>).</summary>
+public sealed record LoginResponse(bool Success, bool MfaRequired, string? Error, bool MustChangePassword = false);
 
 /// <summary>Overview tiles (spec §13 admin overview). Values are measured, never estimated.</summary>
 public sealed record AdminOverviewDto(
@@ -139,8 +143,10 @@ public sealed record DownloadHealthDto(long LinkId, long VersionId, string AppNa
 
 public sealed record PublicationFileDto(string Path, string Format, string FilterKey, long SizeBytes, string Sha256, int EntryCount);
 
+/// <summary><c>MustChangePassword</c>: the user has to choose a new password at their next sign-in (set by an owner's
+/// create or password reset, cleared by the user's own change).</summary>
 public sealed record UserDto(long Id, string UserName, IReadOnlyList<string> Roles, bool Disabled, bool MfaEnabled, DateTimeOffset? LastLoginAt,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt, bool MustChangePassword = false);
 
 public sealed record CreateUserRequest(string UserName, string Password, IReadOnlyList<string> Roles, string Reason);
 
@@ -178,6 +184,11 @@ public sealed record MfaEnableRequest(string Password, string Code);
 
 /// <summary>POST /api/v1/auth/mfa/disable → 204: requires the password and a current code.</summary>
 public sealed record MfaDisableRequest(string Password, string Code);
+
+/// <summary>POST /api/v1/auth/password → 200 <see cref="MeDto"/> (with a fresh CSRF token): a signed-in user changes their
+/// own password. <c>TotpCode</c> is required when MFA is on. Errors are 400 problem details whose <c>code</c> is one of
+/// <see cref="AuthErrors"/>; the new password follows <see cref="PasswordRules"/>.</summary>
+public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword, string? TotpCode);
 
 // ---------------------------------------------------------------- admin catalog and operations views
 
@@ -418,6 +429,31 @@ public static class LoginErrors
     public const string InvalidCode = "invalid_code";
 
     public static readonly IReadOnlyList<string> All = [InvalidCredentials, MfaRequired, InvalidCode];
+}
+
+/// <summary>The <c>code</c> extension of problem details from the password routes and the must-change gate.</summary>
+public static class AuthErrors
+{
+    /// <summary>400 from POST /auth/password: the current password is wrong (counts as a failed sign-in).</summary>
+    public const string InvalidCurrentPassword = "invalid_current_password";
+    /// <summary>400 from POST /auth/password: MFA is on and the code is missing, wrong or already used.</summary>
+    public const string InvalidCode = "invalid_code";
+    /// <summary>400 from POST /auth/password, POST /admin/users and PATCH /admin/users/{id}: the new password breaks
+    /// <see cref="PasswordRules"/>; <c>detail</c> says which rule.</summary>
+    public const string WeakPassword = "weak_password";
+    /// <summary>403 from any other /api/v1/admin or /api/v1/auth call while the session's account must change its password.</summary>
+    public const string PasswordChangeRequired = "password_change_required";
+
+    public static readonly IReadOnlyList<string> All = [InvalidCurrentPassword, InvalidCode, WeakPassword, PasswordChangeRequired];
+}
+
+/// <summary>Password policy for user creation, owner resets and self-service changes: <see cref="MinLength"/> to
+/// <see cref="MaxLength"/> characters, not blank, not the user name (case-insensitive) and, for a self-service change,
+/// not the current password.</summary>
+public static class PasswordRules
+{
+    public const int MinLength = 12;
+    public const int MaxLength = 256;
 }
 
 /// <summary>Eligibility of a version-source observation (keys of AdminCatalogVariantDto.Eligibility).</summary>

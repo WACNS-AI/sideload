@@ -68,7 +68,7 @@ fresh buckets (`RateLimits.ClientNetwork`). An exceeded limit is a 429 problem d
 | search (`public-read` with a full-text query) | 60 / min | 600 / min | `/search`, and `/apps` and `/sources/{id}/apps` with a non-empty `q`: one shared budget |
 | `custom-repo` | 30 / min | 300 / min | `/custom/{installer}.json` |
 | `submit` | 5 / hour | 5 / hour | `POST /sources/submit`, `POST /reports` |
-| `login` | 10 / 15 min | 10 / 15 min | `POST /auth/login` |
+| `login` | 10 / 15 min | 10 / 15 min | `POST /auth/login`, `POST /auth/password`: one shared budget |
 
 Sign-in lockout is separate from the `login` rate limit and is counted per account **and client network**, with
 coarser networks than the rate limits: IPv4 /24, IPv6 /64 (`LoginNetwork`, `LockoutPolicy`). After 5 consecutive
@@ -76,7 +76,8 @@ failures from one network, that network is locked out of that account for 15 min
 to 24 hours; other networks can still sign in. 20 failures across all networks within 24 hours restrict the account:
 a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code. A locked
 or restricted attempt gets the same `401 invalid_credentials` as a wrong password. A successful sign-in clears the
-account counter and its own network's counter. Out of band: `--unlock-user <name>` (docs/runbooks.md).
+account counter and its own network's counter. A wrong current password at `POST /auth/password` counts as a failed
+sign-in, and a locked network cannot change the password either. Out of band: `--unlock-user <name>` (docs/runbooks.md).
 
 ## Auth (`/api/v1/auth`)
 
@@ -85,12 +86,24 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | Method | Route | Body → returns | Notes |
 |---|---|---|---|
 | GET | /auth/csrf | → CsrfTokenDto `{ token }` | also sets the antiforgery cookie; 400 over plain HTTP when that cookie is configured HTTPS-only |
-| POST | /auth/login | LoginRequest `{ userName, password, totpCode? }` → LoginResponse `{ success, mfaRequired, error }` | **200** with `success: true` and the session cookie; **401** with `success: false` and `error` from LoginErrors on any refused sign-in; 400 problem details for a malformed body; 429 when rate-limited (policy `login`); lockout after repeated failures |
+| POST | /auth/login | LoginRequest `{ userName, password, totpCode? }` → LoginResponse `{ success, mfaRequired, error, mustChangePassword }` | **200** with `success: true` and the session cookie (`mustChangePassword: true` when the account must choose a new password first, see below); **401** with `success: false` and `error` from LoginErrors on any refused sign-in; 400 problem details for a malformed body; 429 when rate-limited (policy `login`); lockout after repeated failures |
 | POST | /auth/logout | → 204 | ends the session server-side: rotates the user's security stamp, so every session of that user, including a copied cookie, is refused at its next re-validation (`Security:RevalidateSeconds`, default 60 s). Signs the user out everywhere. 204 also for API keys and anonymous callers (nothing rotated). Cookie sessions also end `Security:MaxSessionHours` (default 24) after sign-in however actively they are used |
-| GET | /auth/me | → MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes }` | 401 when signed out; for API keys `id` is 0, `roles` is empty, `scopes` lists the key's scopes and `csrfToken` is empty; for users `scopes` is empty |
+| GET | /auth/me | → MeDto `{ id, userName, roles, mfaEnabled, csrfToken, scopes, mustChangePassword }` | 401 when signed out; for API keys `id` is 0, `roles` is empty, `scopes` lists the key's scopes, `csrfToken` is empty and `mustChangePassword` is false; for users `scopes` is empty |
+| POST | /auth/password | ChangePasswordRequest `{ currentPassword, newPassword, totpCode? }` → **200** MeDto (with a fresh `csrfToken`) | any role, **cookie sessions only** (API keys: 403); CSRF-protected; rate limit `login`. The current password is checked like a sign-in: a wrong one is **400** `code: invalid_current_password` and counts toward the sign-in lockout (a locked network gets the same answer even with the right password). With MFA on, `totpCode` is required and single-use like at sign-in: missing, wrong or replayed is **400** `code: invalid_code`. A new password that breaks the policy is **400** `code: weak_password` with the reason in `detail` (checked first, so it never uses up a code). On success: the hash is replaced, the security stamp rotated (**every other session** of the user ends at its next re-validation), `mustChangePassword` and the sign-in counters and locks cleared, and the caller's own cookie re-issued with the new stamp, so the caller stays signed in. 409 if the password changed meanwhile. Audited `user.password_changed` (actor = the user, no password) |
 | POST | /auth/mfa/setup | MfaSetupRequest `{ password }` → MfaSetupDto `{ secret, otpAuthUri }` | signed-in users only; 409 when MFA is already on; 400 when the password is missing or wrong (a wrong password counts toward the sign-in lockout); audited `auth.mfa.setup` (no secret). Issuer: `Security:TotpIssuer` (default "Sideload by WACNS") |
 | POST | /auth/mfa/enable | MfaEnableWithPasswordRequest `{ password, code }` → 204 | 409 when MFA is already on or no setup is in progress; 400 when the password or code is missing, the password is wrong (counts toward the lockout) or the code is wrong; other sessions of the user end |
 | POST | /auth/mfa/disable | MfaDisableRequest `{ password, code }` → 204 | 400 when the password or code is wrong, 409 when MFA is off |
+
+### Must change password at next sign-in
+
+`Users.MustChangePassword` is set when an owner creates a user or resets **another** user's password, and cleared by the
+user's own `POST /auth/password`. The bootstrap `owner` account (created or re-armed from `Admin:InitialPassword`) never
+gets it: whoever set that secret already knows the password. Sign-in still succeeds (`LoginResponse.mustChangePassword`
+is true), but while the flag is set a **cookie session** may only call `GET /auth/me`, `GET /auth/csrf`,
+`POST /auth/password` and `POST /auth/logout`. Every other `/api/v1/admin/*` and `/api/v1/auth/*` call, MFA setup
+included, answers **403** problem details with `code: password_change_required` (`PasswordChangeGate`, server-side; the
+session carries the flag as a claim issued at sign-in and refreshed at every re-validation). API keys are not affected.
+The admin UI sends such a session to `/admin/account.html`.
 
 ## Admin (`/api/v1/admin`, cookie or API key with admin scope; mutations need `X-CSRF-Token` for cookie auth and a `reason`)
 
@@ -130,7 +143,7 @@ All auth DTOs are in `AdminContracts.cs` (namespace `IPAHub.Contracts.Admin`). R
 | POST | /admin/incidents/{id}/resolve | admin.operate | ReasonRequest |
 | GET | /admin/settings | admin.read | SettingDto[] |
 | PATCH | /admin/settings | admin.owner | UpdateSettingRequest → SettingDto. `expectedVersion` must equal the stored version (409 otherwise); `expectedVersion: 0` **creates** a key that does not exist yet (409 if it does). No keys are seeded |
-| GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto, CreateUserRequest, UpdateUserRequest |
+| GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto (`mustChangePassword`: a change is pending), CreateUserRequest, UpdateUserRequest. Passwords follow the password policy (400 `code: weak_password`). **Creating** a user, and **resetting another user's password** (`newPassword`), set `mustChangePassword`; a reset also rotates their stamp (all their sessions end). An owner resetting their **own** password here is not asked to change it again |
 | POST | /admin/users/{id}/mfa/reset | admin.owner | ReasonRequest → 204: turns the user's MFA off, clears the active and pending TOTP secrets and rotates their security stamp (all their sessions end); for a lost authenticator or a lost Data Protection key ring. Audited `user.mfa.reset`. 400 without a reason, 404 unknown user, 409 for your own account (use /auth/mfa/disable) |
 | GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once). A key authenticates only while its creator is enabled and still an Owner; it carries no roles and is authorized by its scopes alone |
 | GET | /admin/notifications | admin.read | NotificationChannelDto[] |
@@ -162,6 +175,8 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read` (Auditor role), `admin.operate` (Operator), `admin.moderate` (Moderator), `admin.publish` (Operator); a key never carries Owner |
 | NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
 | LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
+| AuthErrors | `code` extension of problem details | `invalid_current_password`, `invalid_code`, `weak_password` (POST /auth/password; `weak_password` also from the user admin routes), `password_change_required` (403 from the must-change gate) |
+| PasswordRules | every new password | 12–256 characters, not blank, not the user name (case-insensitive); for POST /auth/password also not the current password |
 | ListingEligibilities | AdminCatalogVariantDto.Eligibility / AdminCatalogSourceDto.Eligibility keys | `PendingReview`, `Eligible`, `Excluded`, `Absent`, `TakenDown` (every key present, zero included) |
 | SourceSettingsKeys | keys of `settingsJson` | `bundleId`, `name`, `developer`, `iconUrl`, `category`, `modification`, `includePrereleases`, `assetPattern` |
 | SettingValues | SettingDto.Value | `(hidden)` for secret-looking keys (containing secret, token, password, apikey, api_key, webhook, or ending in `key`) |

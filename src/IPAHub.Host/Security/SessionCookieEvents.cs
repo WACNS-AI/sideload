@@ -13,7 +13,7 @@ namespace IPAHub.Host.Security;
 /// Cookie session behaviour: API requests get 401/403 instead of login redirects, and the principal is re-checked
 /// against the database at most once per <see cref="SecurityOptions.RevalidateSeconds"/>. A changed security stamp
 /// (password change, disable, MFA change or reset, sign-out) or a disabled/deleted account ends the session; changed
-/// roles are applied to the session in place. A session also ends <see cref="SecurityOptions.MaxSessionHours"/> after
+/// roles and a changed must-change-password flag are applied to the session in place. A session also ends <see cref="SecurityOptions.MaxSessionHours"/> after
 /// sign-in however actively it is used, so a copied cookie cannot be kept alive forever by sliding renewal.
 /// </summary>
 public sealed class SessionCookieEvents(IUserStore users, TimeProvider clock, IOptions<SecurityOptions> options, ILogger<SessionCookieEvents> log)
@@ -93,7 +93,8 @@ public sealed class SessionCookieEvents(IUserStore users, TimeProvider clock, IO
 
         var current = SecurityPrincipals.Roles(principal!);
         var actual = SecurityPrincipals.RoleNames(user.Roles).Order(StringComparer.Ordinal).ToList();
-        if (!current.SequenceEqual(actual, StringComparer.Ordinal) || principal!.HasClaim("amr", "mfa") != user.MfaEnabled)
+        if (!current.SequenceEqual(actual, StringComparer.Ordinal) || principal!.HasClaim("amr", "mfa") != user.MfaEnabled
+            || SecurityPrincipals.MustChangePassword(principal) != user.MustChangePassword)
             context.ReplacePrincipal(SecurityPrincipals.ForUser(user));
 
         MarkValidated(context.Properties, now);

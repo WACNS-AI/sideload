@@ -52,6 +52,20 @@ public sealed class PasswordServiceTests
     {
         Assert.Equal(ok, PasswordService.Validate(password) is null);
     }
+
+    [Fact]
+    public void Password_policy_bounds_name_and_current_password()
+    {
+        Assert.Null(PasswordService.Validate(new string('a', PasswordService.MinLength)));
+        Assert.NotNull(PasswordService.Validate(new string('a', PasswordService.MinLength - 1)));
+        Assert.Null(PasswordService.Validate(new string('a', PasswordService.MaxLength)));
+        Assert.Equal("Password must be at most 256 characters.", PasswordService.Validate(new string('a', PasswordService.MaxLength + 1)));
+        Assert.Equal("Password must not be the user name.", PasswordService.Validate("Long-User-Name-01", "long-user-name-01"));
+        Assert.Null(PasswordService.Validate("Long-User-Name-01", "someone-else"));
+        Assert.Equal("The new password must be different from the current password.",
+            PasswordService.Validate("same-password-123", "user", "same-password-123"));
+        Assert.Null(PasswordService.Validate("Same-password-123", "user", "same-password-123"));
+    }
 }
 
 public sealed class LockoutPolicyTests
@@ -395,6 +409,39 @@ public sealed class LoginServiceTests
         Assert.False(await _login.ReauthenticateAsync(_store.Get(u.Id), Password, null, default));
     }
 
+    [Fact]
+    public async Task Password_change_check_counts_wrong_passwords_toward_the_network_lock()
+    {
+        var u = AddUser();
+        _client.RemoteAddress = Attacker;
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(PasswordChangeCheck.InvalidPassword, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), "bad-password-x", null, default));
+        Assert.Equal(5, _store.Throttle(u.Id, AttackerNet).FailedLogins);
+        Assert.NotNull(_store.Throttle(u.Id, AttackerNet).LockedUntil);
+        // Locked: even the right password is refused, and sign-in from that network is refused too.
+        Assert.Equal(PasswordChangeCheck.InvalidPassword, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, null, default));
+        Assert.Equal(LoginStatus.InvalidCredentials, await LoginFromAsync(Attacker, Password));
+        _client.RemoteAddress = Home;
+        Assert.Equal(PasswordChangeCheck.Ok, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, null, default));
+    }
+
+    [Fact]
+    public async Task Password_change_check_needs_a_fresh_code_when_mfa_is_on()
+    {
+        var secret = Totp.NewSecret();
+        var u = AddUser(totp: secret);
+        _client.RemoteAddress = Home;
+        var code = Totp.Compute(secret, Totp.StepAt(_clock.GetUtcNow()));
+        // A missing code is not a failure (like MfaRequired at sign-in); a wrong or replayed code is.
+        Assert.Equal(PasswordChangeCheck.InvalidCode, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, null, default));
+        Assert.Equal(0, _store.Get(u.Id).FailedLogins);
+        Assert.Equal(PasswordChangeCheck.InvalidPassword, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), "bad-password-x", code, default));
+        Assert.Equal(PasswordChangeCheck.InvalidCode, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, "000000", default));
+        Assert.Equal(PasswordChangeCheck.Ok, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, code, default));
+        Assert.Equal(PasswordChangeCheck.InvalidCode, await _login.VerifyForPasswordChangeAsync(_store.Get(u.Id), Password, code, default));
+        Assert.Equal(3, _store.Get(u.Id).FailedLogins);
+    }
+
     private sealed class FakeClient : ILoginClientAddress
     {
         public IPAddress? RemoteAddress { get; set; }
@@ -427,7 +474,8 @@ public sealed class LoginServiceTests
 
         public Task<IReadOnlyList<UserRecord>> ListAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<UserRecord>>(_users.Values.ToList());
 
-        public Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct) =>
+        public Task<long?> CreateAsync(string userName, string passwordHash, IReadOnlyCollection<Role> roles, DateTimeOffset now, CancellationToken ct,
+            bool mustChangePassword = false) =>
             throw new NotSupportedException();
 
         public Task<bool> AnyOwnerAsync(CancellationToken ct) => Task.FromResult(_users.Values.Any(u => u.Roles.Contains(Role.Owner)));
@@ -484,6 +532,10 @@ public sealed class LoginServiceTests
         public Task EnableTotpAsync(long id, string protectedSecret, long usedStep, string newSecurityStamp, CancellationToken ct) => throw new NotSupportedException();
         public Task DisableTotpAsync(long id, string newSecurityStamp, CancellationToken ct) => throw new NotSupportedException();
         public Task<bool> RotateSecurityStampAsync(long id, string expectedStamp, string newSecurityStamp, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string newPasswordHash, string newSecurityStamp,
+            DateTimeOffset now, CancellationToken ct) =>
             throw new NotSupportedException();
 
         public Task<UserUpdateResult> UpdateAsync(long id, UserChange change, long? actingUserId, DateTimeOffset now, CancellationToken ct) =>

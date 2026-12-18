@@ -64,6 +64,8 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Null(after.TotpPendingSecret);
         Assert.Null(after.TotpLastStep);
         Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+        // Whoever re-arms it set Admin:InitialPassword themselves.
+        Assert.False(after.MustChangePassword);
     }
 
     [MySqlFact]
@@ -145,6 +147,46 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Null(t.LockedUntil);
         // The account counter restarts too.
         Assert.Equal(new LoginFailureCounts(1, 1), await store.RecordLoginFailureAsync(id, a, Now.AddMinutes(1), default));
+    }
+
+    [MySqlFact]
+    public async Task Must_change_password_is_set_by_create_and_other_users_resets_and_cleared_by_the_own_change()
+    {
+        var store = new UserStore(db.Db);
+        var plain = (await store.CreateAsync("store-mcp-plain", "hash", [Role.Operator], Now, default))!.Value;
+        Assert.False((await store.FindByIdAsync(plain, default))!.MustChangePassword);
+        var id = (await store.CreateAsync("store-mcp", "hash-0", [Role.Operator], Now, default, mustChangePassword: true))!.Value;
+        Assert.True((await store.FindByIdAsync(id, default))!.MustChangePassword);
+
+        // Changing roles leaves the flag alone; a reset stores what the caller decided (another user's reset: true).
+        await store.UpdateAsync(id, new UserChange([Role.Auditor], null, null, MustChangePassword: false), null, Now, default);
+        Assert.True((await store.FindByIdAsync(id, default))!.MustChangePassword);
+        await store.UpdateAsync(id, new UserChange(null, null, "hash-1", MustChangePassword: false), id, Now, default);
+        Assert.False((await store.FindByIdAsync(id, default))!.MustChangePassword);
+        await store.UpdateAsync(id, new UserChange(null, null, "hash-2", MustChangePassword: true), plain, Now, default);
+        var reset = (await store.FindByIdAsync(id, default))!;
+        Assert.True(reset.MustChangePassword);
+        Assert.True(Assert.Single(await store.ListAsync(default), u => u.Id == id).MustChangePassword);
+
+        // The own change is compare-and-swap on the hash, rotates the stamp and clears the flag and every lock.
+        const string net = "198.51.100.0/24";
+        await store.RecordLoginFailureAsync(id, net, Now, default);
+        await store.LockNetworkAsync(id, net, Now.AddHours(1), default);
+        await store.LockAsync(id, Now.AddHours(1), default);
+        var stamp = UserStore.NewSecurityStamp();
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "stale-hash", "hash-3", stamp, Now, default));
+        Assert.Equal("hash-2", (await store.FindByIdAsync(id, default))!.PasswordHash);
+        Assert.True(await store.ChangeOwnPasswordAsync(id, "hash-2", "hash-3", stamp, Now, default));
+        var changed = (await store.FindByIdAsync(id, default))!;
+        Assert.Equal("hash-3", changed.PasswordHash);
+        Assert.Equal(stamp, changed.SecurityStamp);
+        Assert.False(changed.MustChangePassword);
+        Assert.Equal(0, changed.FailedLogins);
+        Assert.Null(changed.LockedUntil);
+        var t = await store.GetLoginThrottleAsync(id, net, default);
+        Assert.Equal(0, t.FailedLogins);
+        Assert.Null(t.LockedUntil);
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "hash-2", "hash-4", UserStore.NewSecurityStamp(), Now, default));
     }
 
     [MySqlFact]
@@ -286,6 +328,8 @@ public sealed class OwnerBootstrapTests(MySqlFixture db) : IClassFixture<MySqlFi
         var owners = (await store.ListAsync(default)).Where(u => u.Roles.Contains(Role.Owner)).ToList();
         var owner = Assert.Single(owners);
         Assert.Equal("owner", owner.UserName);
+        // The bootstrap owner already holds Admin:InitialPassword, so it is not asked to change it.
+        Assert.False(owner.MustChangePassword);
         Assert.Equal(PasswordCheck.Ok, new PasswordService(10_000).Verify(owner.PasswordHash, "a-strong-initial-pass"));
 
         // The only enabled owner can be neither demoted nor disabled, and cannot disable themselves.
@@ -317,7 +361,7 @@ public sealed class OwnerBootstrapMfaTests(MySqlFixture db) : IClassFixture<MySq
     {
         var store = new UserStore(db.Db);
         Assert.False(await store.AnyOwnerAsync(default));
-        var id = (await store.CreateAsync("owner", "old-hash", [Role.Operator], Now, default))!.Value;
+        var id = (await store.CreateAsync("owner", "old-hash", [Role.Operator], Now, default, mustChangePassword: true))!.Value;
         await store.EnableTotpAsync(id, "undecryptable-secret", 7, UserStore.NewSecurityStamp(), default);
         await store.SetPendingTotpAsync(id, "undecryptable-pending", default);
         var before = (await store.FindByIdAsync(id, default))!;
@@ -332,5 +376,7 @@ public sealed class OwnerBootstrapMfaTests(MySqlFixture db) : IClassFixture<MySq
         Assert.Null(after.TotpPendingSecret);
         Assert.Null(after.TotpLastStep);
         Assert.NotEqual(before.SecurityStamp, after.SecurityStamp);
+        // Whoever re-arms it set Admin:InitialPassword themselves.
+        Assert.False(after.MustChangePassword);
     }
 }

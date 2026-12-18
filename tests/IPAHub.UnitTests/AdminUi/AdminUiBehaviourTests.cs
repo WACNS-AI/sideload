@@ -97,6 +97,63 @@ public partial class AdminUiBehaviourTests
         Assert.Contains("IH.confirmAction({", users[users.IndexOf("function resetMfa", StringComparison.Ordinal)..], StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ account page: change password, must change
+
+    [Fact]
+    public void Account_page_changes_the_password_with_labelled_fields_and_inline_errors()
+    {
+        var account = Script("js/pages/account.js");
+        Assert.Contains("field('account-current', 'Current password', { type: 'password', autocomplete: 'current-password', required: true })", account, StringComparison.Ordinal);
+        Assert.Contains("field('account-new', 'New password', { type: 'password', autocomplete: 'new-password'", account, StringComparison.Ordinal);
+        Assert.Contains("field('account-confirm', 'Repeat the new password'", account, StringComparison.Ordinal);
+        Assert.Contains("h('label', { 'class': 'form-label', 'for': id, text: label })", account, StringComparison.Ordinal);
+        // The code field appears only when two-factor sign-in is on.
+        Assert.Contains("var totp = me.mfaEnabled", account, StringComparison.Ordinal);
+        Assert.Contains("autocomplete: 'one-time-code'", account, StringComparison.Ordinal);
+        // Client-side checks mirror the server policy.
+        Assert.Contains("password.length < C.passwordMinLength", account, StringComparison.Ordinal);
+        Assert.Contains("password.length > C.passwordMaxLength", account, StringComparison.Ordinal);
+        Assert.Contains("'The password must not be your user name.'", account, StringComparison.Ordinal);
+        Assert.Contains("'The new password must be different from your current password.'", account, StringComparison.Ordinal);
+        Assert.Contains("'The passwords do not match.'", account, StringComparison.Ordinal);
+        // Server errors land on the field they concern; the success message names the effect on other sessions.
+        Assert.Contains("code === 'invalid_current_password'", account, StringComparison.Ordinal);
+        Assert.Contains("code === 'invalid_code' && totp", account, StringComparison.Ordinal);
+        Assert.Contains("code === 'weak_password'", account, StringComparison.Ordinal);
+        Assert.Contains("IH.flash('Password changed. Other sessions are signed out.');", account, StringComparison.Ordinal);
+        Assert.Contains("IH.setMe(updated)", account, StringComparison.Ordinal);
+        Assert.Contains("clearPasswords();", account, StringComparison.Ordinal);
+        Assert.Contains("h('a', { href: '/admin/mfa.html' }", account, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_session_that_must_change_its_password_is_sent_to_the_account_page_without_navigation()
+    {
+        var core = Script("js/admin.js");
+        var account = Script("js/pages/account.js");
+        Assert.Contains("'Choose a new password to continue'", account, StringComparison.Ordinal);
+        Assert.Contains("if (mustChangePassword() && toAccountPage()) return;", core, StringComparison.Ordinal);
+        Assert.Contains("if (state.page && state.page.id === 'account') return false;", core, StringComparison.Ordinal);
+        Assert.Contains("window.location.replace(C.accountPage);", core, StringComparison.Ordinal);
+        Assert.Contains("if (res.mustChangePassword && state.page && state.page.id !== 'account')", core, StringComparison.Ordinal);
+        Assert.Contains("if (resp.status === 403 && data && data.code === C.passwordChangeRequiredCode) toAccountPage();", core, StringComparison.Ordinal);
+        Assert.Contains("var shown = !!state.me && !mustChangePassword();", core, StringComparison.Ordinal);
+        Assert.Contains("limited ? null : h('li'", core, StringComparison.Ordinal);
+        Assert.Contains("h('li', null, signOut)", core, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Users_page_explains_the_forced_change_and_marks_pending_users()
+    {
+        var users = Script("js/pages/users.js");
+        Assert.Contains("must choose a new password at their next sign-in", users, StringComparison.Ordinal);
+        Assert.Contains("u.mustChangePassword ?", users, StringComparison.Ordinal);
+        Assert.Contains("text: 'Must change password'", users, StringComparison.Ordinal);
+        Assert.Contains("passwordFields('New password', u.userName)", users, StringComparison.Ordinal);
+        var reset = users[users.IndexOf("function resetPassword", StringComparison.Ordinal)..users.IndexOf("function resetMfa", StringComparison.Ordinal)];
+        Assert.Contains("users.reload();", reset, StringComparison.Ordinal);
+    }
+
     // ------------------------------------------------------------------ MFA page: password re-authentication
 
     [Fact]

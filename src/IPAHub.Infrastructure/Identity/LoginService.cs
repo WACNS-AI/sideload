@@ -15,6 +15,16 @@ public enum LoginStatus
 
 public sealed record LoginResult(LoginStatus Status, UserRecord? User);
 
+/// <summary>Outcome of <see cref="LoginService.VerifyForPasswordChangeAsync"/>.</summary>
+public enum PasswordChangeCheck
+{
+    Ok,
+    /// <summary>Wrong current password, locked client network or disabled account.</summary>
+    InvalidPassword,
+    /// <summary>MFA is on and the code is missing, wrong or already used.</summary>
+    InvalidCode,
+}
+
 /// <summary>
 /// Password + optional TOTP verification with login throttling per (account, client network) and an account-wide soft
 /// limit (<see cref="LockoutPolicy"/> explains the design and why it resists lockout denial of service).
@@ -110,6 +120,48 @@ public sealed class LoginService(
                  && (!user.MfaEnabled || await VerifyTotpAsync(user, totpCode, now, ct));
         if (!ok) await RecordFailureAsync(user, network, now, ct);
         return ok;
+    }
+
+    /// <summary>
+    /// Re-authentication for a self-service password change (POST /auth/password), with the same verifier, throttling and
+    /// TOTP replay protection as sign-in, but distinguishable outcomes for the user who already holds a session. A locked
+    /// client network, a disabled account or a wrong password is <see cref="PasswordChangeCheck.InvalidPassword"/> and
+    /// (except the lock) counts as a failed sign-in, so this route cannot be used to guess passwords. With MFA on, a
+    /// missing code is <see cref="PasswordChangeCheck.InvalidCode"/> without counting (as <see cref="LoginStatus.MfaRequired"/>
+    /// is not counted at sign-in); a wrong or replayed code counts. The account-wide soft limit does not apply, as for
+    /// <see cref="ReauthenticateAsync"/>.
+    /// </summary>
+    public async Task<PasswordChangeCheck> VerifyForPasswordChangeAsync(UserRecord user, string currentPassword, string? totpCode, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var network = LoginNetwork.Of(client.RemoteAddress);
+        var throttle = await users.GetLoginThrottleAsync(user.Id, network, ct);
+        if (throttle.IsLockedAt(now))
+        {
+            passwords.VerifyDummy(currentPassword);
+            log.LogWarning("Password change refused for user {UserId}: the client network is locked until {LockedUntil:o}", user.Id, throttle.LockedUntil);
+            return PasswordChangeCheck.InvalidPassword;
+        }
+
+        var check = passwords.Verify(user.PasswordHash, currentPassword);
+        if (user.IsDisabled) return PasswordChangeCheck.InvalidPassword;
+        if (check == PasswordCheck.Failed)
+        {
+            await RecordFailureAsync(user, network, now, ct);
+            return PasswordChangeCheck.InvalidPassword;
+        }
+
+        if (user.MfaEnabled)
+        {
+            if (string.IsNullOrWhiteSpace(totpCode)) return PasswordChangeCheck.InvalidCode;
+            if (!await VerifyTotpAsync(user, totpCode, now, ct))
+            {
+                await RecordFailureAsync(user, network, now, ct);
+                return PasswordChangeCheck.InvalidCode;
+            }
+        }
+
+        return PasswordChangeCheck.Ok;
     }
 
     private async Task<bool> VerifyTotpAsync(UserRecord user, string? code, DateTimeOffset now, CancellationToken ct)

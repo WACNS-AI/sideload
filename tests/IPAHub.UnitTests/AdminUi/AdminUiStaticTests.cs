@@ -61,7 +61,7 @@ public partial class AdminHtmlPageTests
         string[] required =
         [
             "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "publications.html", "jobs.html",
-            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "mfa.html",
+            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "mfa.html", "account.html",
         ];
         var present = AdminUiFiles.HtmlPages().Select(AdminUiFiles.Relative).ToHashSet(StringComparer.Ordinal);
         Assert.All(required, page => Assert.Contains(page, present));
@@ -296,6 +296,16 @@ public partial class AdminScriptTests
             Assert.True(File.Exists(Path.Combine(AdminUiFiles.AdminRoot, "js", "pages", id + ".js")), id);
             Assert.Contains("id: '" + id + "'", AdminUiFiles.Read("js/pages/" + id + ".js"), StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Account_page_is_for_every_signed_in_user_and_linked_from_the_user_menu()
+    {
+        var contract = AdminUiFiles.Read("js/contract.js");
+        Assert.Contains("{ id: 'account', href: '/admin/account.html', label: 'Your account', icon: 'UserCog', policy: 'signedIn' }", contract, StringComparison.Ordinal);
+        Assert.Contains("accountPage: '/admin/account.html'", contract, StringComparison.Ordinal);
+        Assert.Contains("policy: 'signedIn'", AdminUiFiles.Read("js/pages/account.js"), StringComparison.Ordinal);
+        Assert.Contains("h('a', { 'class': 'dropdown-item', href: C.accountPage }, icon('UserCog'), ' Your account')", AdminUiFiles.Read("js/admin.js"), StringComparison.Ordinal);
     }
 
     [Fact]

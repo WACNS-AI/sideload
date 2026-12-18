@@ -7,6 +7,8 @@ namespace IPAHub.Host.Security;
 /// Start-up task: when no user holds the Owner role, creates (or re-arms) the account "owner" with
 /// Admin:InitialPassword. Outside Development/Testing a missing or short (&lt; 12 characters) password stops start-up.
 /// Idempotent: once an Owner exists it does nothing. Logs that it happened, never the password.
+/// The account is not marked "must change password" (unlike users an owner creates or resets): whoever set
+/// Admin:InitialPassword already holds it. It should still be changed under Your account after the first sign-in.
 /// </summary>
 public sealed class OwnerBootstrap(
     IUserStore users,

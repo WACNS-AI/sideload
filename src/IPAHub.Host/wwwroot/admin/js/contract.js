@@ -50,8 +50,14 @@
       { id: 'backups', href: '/admin/backups.html', label: 'Backups', icon: 'HardDrive', policy: 'read' },
       { id: 'settings', href: '/admin/settings.html', label: 'Settings', icon: 'Settings', policy: 'read' },
       { id: 'users', href: '/admin/users.html', label: 'Users and API keys', icon: 'Users', policy: 'owner' },
+      { id: 'account', href: '/admin/account.html', label: 'Your account', icon: 'UserCog', policy: 'signedIn' },
       { id: 'mfa', href: '/admin/mfa.html', label: 'Two-factor sign-in', icon: 'ShieldCheck', policy: 'signedIn' }
     ]),
+
+    /* The page a session that must change its password is sent to (MeDto.mustChangePassword, LoginResponse.mustChangePassword).
+       The server answers every other admin and auth call with 403 and code authErrors 'password_change_required'. */
+    accountPage: '/admin/account.html',
+    passwordChangeRequiredCode: 'password_change_required',
 
     /* Domain enums (stored and serialized by name). */
     sourceStatuses: Object.freeze(['Discovered', 'Validating', 'PendingApproval', 'Active', 'Degraded', 'Offline', 'Disabled', 'Quarantined', 'Retired']),
@@ -154,6 +160,19 @@
       invalid_code: 'That code was not accepted. Wait for the next code and try again.'
     }),
 
+    /* AuthErrors: the "code" of problem details from POST /auth/password, the user admin routes and the must-change gate. */
+    authErrors: Object.freeze(['invalid_current_password', 'invalid_code', 'weak_password', 'password_change_required']),
+    authErrorMessages: freezeMap({
+      invalid_current_password: 'Your current password is not correct.',
+      invalid_code: 'That code was not accepted. Enter a current code from your authenticator app; each code works once.',
+      weak_password: 'Choose a stronger password.',
+      password_change_required: 'Choose a new password to continue.'
+    }),
+
+    /* PasswordRules: the password policy the server enforces for new users, owner resets and your own change. */
+    passwordMinLength: 12,
+    passwordMaxLength: 256,
+
     /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub releases needs
        bundleId; the UI also asks for name). */
     sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
@@ -179,6 +198,7 @@
       login: '/auth/login',
       logout: '/auth/logout',
       me: '/auth/me',
+      password: '/auth/password',
       mfaSetup: '/auth/mfa/setup',
       mfaEnable: '/auth/mfa/enable',
       mfaDisable: '/auth/mfa/disable'
