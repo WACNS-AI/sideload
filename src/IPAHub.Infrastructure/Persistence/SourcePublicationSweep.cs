@@ -11,7 +11,8 @@ namespace IPAHub.Infrastructure.Persistence;
 /// <list type="bullet">
 /// <item>Display fields (subtitle, description, icon, developer, category) the source filled for an application whose
 /// provider is publishable are dropped while it is not publishable (<see cref="DisplayPrecedence.Withhold"/>, the rule the
-/// writer applies on every observation).</item>
+/// writer applies on every observation). The applications the source is the provider of are re-checked too: once it
+/// becomes publishable, their display is published again, without what unpublishable sources filled meanwhile.</item>
 /// <item>The published tags of every application the source stated tags for or lists are brought in line with the
 /// sources that count for it now (<see cref="ApplicationTagSync.ReconcileAsync"/>), both ways: a source that became
 /// publishable again gets its tags back.</item>
@@ -35,7 +36,8 @@ public static class SourcePublicationSweep
         // Plain read: each batch re-reads its applications under their bundle locks.
         var apps = (await c.QueryAsync<(long Id, string Bundle)>(new CommandDefinition("""
             SELECT a.Id, a.CanonicalBundleId FROM Applications a
-            WHERE a.SubtitleSourceId = @sourceId OR a.DescriptionSourceId = @sourceId OR a.IconSourceId = @sourceId
+            WHERE a.DisplaySourceId = @sourceId
+               OR a.SubtitleSourceId = @sourceId OR a.DescriptionSourceId = @sourceId OR a.IconSourceId = @sourceId
                OR a.DeveloperSourceId = @sourceId OR a.CategorySourceId = @sourceId
             UNION
             SELECT a.Id, a.CanonicalBundleId FROM ApplicationTagSources ats JOIN Applications a ON a.Id = ats.ApplicationId

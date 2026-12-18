@@ -513,4 +513,24 @@ public sealed class CatalogWriterFixesTests(MySqlFixture db) : IClassFixture<MyS
         Assert.Equal(0, await SourcePublicationSweep.ApplyAsync(db.Db, provider.Id, _clock.GetUtcNow(), CancellationToken.None));
         Assert.Equal("Filler description", (await DisplayAsync(bundle))!.Description);
     }
+
+    [MySqlFact]
+    public async Task The_sweep_of_a_provider_granted_its_rights_drops_what_an_unpublishable_source_filled_meanwhile()
+    {
+        var provider = await SourceAsync(RightsState.Unknown);
+        var filler = await SourceAsync(RightsState.Unknown);
+        var bundle = Unique("sweepgrant");
+        await ApplyAsync(provider, Listing(bundle, Ver($"https://dl.example.com/{bundle}/p.ipa")));
+        // Nothing is published yet: the filler may fill the provider's gaps.
+        await ApplyAsync(filler, Listing(bundle, Ver($"https://cdn.example.com/{bundle}/f.ipa")) with { Description = "Unpermitted description" });
+        Assert.Equal(filler.Id, (await DisplayAsync(bundle))!.DescriptionSourceId);
+
+        await ExecuteAsync("UPDATE Sources SET RightsState = 'Permitted' WHERE Id = @id", new { id = provider.Id });
+        var revision = await RevisionAsync();
+        Assert.Equal(1, await SourcePublicationSweep.ApplyAsync(db.Db, provider.Id, _clock.GetUtcNow(), CancellationToken.None));
+
+        Assert.True(await RevisionAsync() > revision);
+        var d = (await DisplayAsync(bundle))!;
+        Assert.Equal((null, (long?)null, provider.Id), (d.Description, d.DescriptionSourceId, d.DisplaySourceId!.Value));
+    }
 }
