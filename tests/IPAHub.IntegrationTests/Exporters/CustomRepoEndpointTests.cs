@@ -5,6 +5,7 @@ using System.Text.Json;
 using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Publication;
+using IPAHub.Application.Publication.Custom;
 using IPAHub.Domain;
 using IPAHub.Host.Api;
 using IPAHub.IntegrationTests.Infrastructure;
@@ -42,13 +43,23 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private WebApplicationFactory<Program> Factory(HostFactory host, FakeFetcher fetcher) =>
+    /// <summary>A stored snapshot that cannot be read right now (a sharing violation, a disk hiccup).</summary>
+    private sealed class FailingSnapshotFiles : IPublishedSnapshotFiles
+    {
+        public bool Fail { get; set; } = true;
+        public Stream? Open(string generation) => Fail ? throw new IOException("sharing violation") : null;
+    }
+
+    private WebApplicationFactory<Program> Factory(HostFactory host, FakeFetcher fetcher, IPublishedSnapshotFiles? files = null) =>
         host.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             // The public API module registers and maps the custom repository builder; calling it again is a no-op.
             services.AddCustomRepos();
             services.RemoveAll<ISafeFetcher>();
             services.AddSingleton<ISafeFetcher>(fetcher);
+            if (files is null) return;
+            services.RemoveAll<IPublishedSnapshotFiles>();
+            services.AddSingleton(files);
         }));
 
     private static string Doc(string prefix, int count) => JsonSerializer.Serialize(new
@@ -185,5 +196,29 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         Assert.Equal(HttpStatusCode.OK, head.StatusCode);
         Assert.Equal(etag, head.Headers.ETag);
         Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+    }
+
+    [MySqlFact]
+    public async Task A_snapshot_that_cannot_be_read_right_now_answers_503_with_retry_after_not_other_content()
+    {
+        // Review finding: a transient read error switched the generation to the live catalog for good.
+        var prefix = "cu" + Guid.NewGuid().ToString("N")[..8];
+        var fetcher = new FakeFetcher();
+        var files = new FailingSnapshotFiles();
+        using var host = new HostFactory(db);
+        using var factory = Factory(host, fetcher, files);
+        using var client = factory.CreateClient();
+        await SeedAndPublishAsync(factory.Services, fetcher, prefix);
+
+        var unavailable = await client.GetAsync("/custom/altstore.json?limit=1");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(CustomRepoEndpoints.RetryAfterSeconds), unavailable.Headers.RetryAfter?.Delta);
+        Assert.True(unavailable.Headers.CacheControl?.NoStore);
+        Assert.Null(unavailable.Headers.ETag);
+        Assert.Equal("Temporarily unavailable", (await ProblemAsync(unavailable)).GetProperty("title").GetString());
+
+        // Once the file reads again the same URL is served (the failure was not cached).
+        files.Fail = false;
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/custom/altstore.json?limit=1")).StatusCode);
     }
 }

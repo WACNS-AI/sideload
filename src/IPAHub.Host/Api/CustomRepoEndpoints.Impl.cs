@@ -13,11 +13,15 @@ namespace IPAHub.Host.Api;
 /// canonical URL (written as sourceURL and sent in a Link rel="canonical" header): AltStore and SideStore identify a
 /// source by its URL without the query string, so only the path form keeps two custom repositories apart there.
 /// The filters are validated first (400 problem details with per-parameter errors, 404 for an unknown installer); the
-/// output comes from <see cref="CustomExportService"/>. ETag covers generation, canonical query and content, so a
+/// output comes from <see cref="CustomExportService"/>; 503 before the first publication, and 503 with Retry-After when
+/// the published snapshot cannot be read just now (never other content under the published X-Generation). ETag covers generation, canonical query and content, so a
 /// matching If-None-Match gets 304. Rate-limited with the <c>custom-repo</c> policy.
 /// </summary>
 public static partial class CustomRepoEndpoints
 {
+    /// <summary>Retry-After of a 503 answered while the stored snapshot cannot be read.</summary>
+    public const int RetryAfterSeconds = 5;
+
     /// <summary>Registers the custom repository builder. Safe to call more than once.</summary>
     public static IServiceCollection AddCustomRepos(this IServiceCollection services)
     {
@@ -69,6 +73,14 @@ public static partial class CustomRepoEndpoints
         if (export.Status == CustomExportStatus.NoPublication)
             return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "No publication yet",
                 detail: "The first catalog has not been published.");
+        if (export.Status == CustomExportStatus.Unavailable)
+        {
+            // A transient read error of the stored snapshot: say when to try again rather than serve other content.
+            ctx.Response.Headers.RetryAfter = RetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Temporarily unavailable",
+                detail: "The published catalog could not be read just now. Try again shortly.");
+        }
 
         var etag = new EntityTagHeaderValue(export.ETag!);
         var headers = ctx.Response.GetTypedHeaders();

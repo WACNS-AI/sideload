@@ -26,6 +26,9 @@ public enum CustomExportStatus
     Ok,
     /// <summary>Nothing has been published yet; custom repositories follow the published generation.</summary>
     NoPublication,
+    /// <summary>The generation's stored snapshot could not be read just now (an I/O error, not damage). Nothing is
+    /// cached; the next request tries again.</summary>
+    Unavailable,
 }
 
 /// <summary>One built custom repository. <see cref="ETag"/> is strong and derived from the generation, the canonical
@@ -33,6 +36,8 @@ public enum CustomExportStatus
 public sealed record CustomExport(CustomExportStatus Status, string? Generation, byte[] Body, string? ETag, int Entries, DateTimeOffset BuiltAt)
 {
     public static CustomExport NoPublication { get; } = new(CustomExportStatus.NoPublication, null, [], null, 0, default);
+
+    public static CustomExport Unavailable(string generation) => new(CustomExportStatus.Unavailable, generation, [], null, 0, default);
 }
 
 /// <summary>
@@ -88,6 +93,7 @@ public sealed class CustomExportService : IDisposable
         {
             if (_cache.TryGetValue(key, out hit) && hit is not null) return hit;
             var built = await BuildAsync(query, generation, ct);
+            if (built.Status != CustomExportStatus.Ok) return built;
             _cache.Set(key, built, new MemoryCacheEntryOptions
             {
                 Size = built.Body.Length + (key.Length * 2) + 256,
@@ -108,7 +114,8 @@ public sealed class CustomExportService : IDisposable
 
         var started = _clock.GetTimestamp();
         var now = _clock.GetUtcNow();
-        var (lease, apps) = await SelectAsync(query.ToFilter(), generation, now, ct);
+        var selected = await SelectAsync(query.ToFilter(), generation, now, ct);
+        if (selected is not var (lease, apps)) return CustomExport.Unavailable(generation);
         var (snapshot, published) = (lease.Snapshot, lease.Published);
         var view = published ? snapshot : snapshot with { GeneratedAt = now };
         var identity = Identity(query);
@@ -133,28 +140,52 @@ public sealed class CustomExportService : IDisposable
         return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
     }
 
+    /// <summary>Attempts at reading a generation's stored snapshot within one build before it answers
+    /// <see cref="CustomExportStatus.Unavailable"/>.</summary>
+    public const int SnapshotReadAttempts = 2;
+
     /// <summary>The listings of one output, from the generation's snapshot. The generation's own snapshot is used as
     /// published, so "updatedWithin" is relative to the publication time and agrees with the static files of the same
-    /// X-Generation; the live fallback is relative to the time of this build. A catalog too large to hold is read from the
-    /// stored file one listing at a time, holding at most one output; if that file proves unreadable past its header, the
-    /// generation is marked so and this build (and later ones) use the live catalog.</summary>
-    private async Task<(SnapshotLease Lease, IReadOnlyList<ExportApp> Apps)> SelectAsync(ExportFilter filter, string generation, DateTimeOffset now,
+    /// X-Generation; the live fallback is relative to the time of this build. A catalog too large to hold is selected on
+    /// its index and only the kept listings are read from the stored file.
+    /// <para>
+    /// Failures are told apart. Damaged content (<see cref="JsonException"/>, <see cref="InvalidDataException"/>) marks
+    /// the generation unreadable, and this build uses the live catalog directly — never by loading a generation's entry
+    /// again, which could evict a newer generation loaded meanwhile. An <see cref="IOException"/> says nothing about the
+    /// file: the read is retried, and if it still fails this build answers null (served as unavailable, not cached) and
+    /// the generation keeps following its published snapshot.
+    /// </para></summary>
+    private async Task<(SnapshotLease Lease, IReadOnlyList<ExportApp> Apps)?> SelectAsync(ExportFilter filter, string generation, DateTimeOffset now,
         CancellationToken ct)
     {
-        var lease = await _snapshots.GetForGenerationAsync(generation, ct);
-        if (!lease.Streamed) return (lease, filter.Apply(lease.Published ? lease.Snapshot : lease.Snapshot with { GeneratedAt = now }));
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            return (lease, await StreamingFilter.ApplyAsync(filter, lease.Snapshot, lease.ReadListingsAsync(ct), ct));
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException)
-        {
-            _snapshots.MarkUnreadable(generation, ex);
-        }
+            try
+            {
+                var lease = await _snapshots.GetForGenerationAsync(generation, ct);
+                if (!lease.Published) return (lease, filter.Apply(lease.Snapshot with { GeneratedAt = now }));
+                return (lease, await lease.SelectAsync(filter, ct));
+            }
+            catch (IOException ex) when (!ct.IsCancellationRequested)
+            {
+                if (attempt < SnapshotReadAttempts)
+                {
+                    _log.LogWarning(ex, "Reading the catalog snapshot of generation {Generation} failed; retrying", generation);
+                    continue;
+                }
 
-        lease = await _snapshots.GetForGenerationAsync(generation, ct);
-        if (lease.Streamed) throw new InvalidOperationException($"The catalog snapshot of generation {generation} is unreadable.");
-        return (lease, filter.Apply(lease.Published ? lease.Snapshot : lease.Snapshot with { GeneratedAt = now }));
+                _log.LogError(ex, "Reading the catalog snapshot of generation {Generation} failed {Attempts} times; the custom repository is unavailable for now",
+                    generation, attempt);
+                return null;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                if (!_snapshots.MarkUnreadable(generation, ex))
+                    _log.LogWarning(ex, "The catalog snapshot of generation {Generation} is unreadable; this build uses the live catalog", generation);
+                var live = await _snapshots.GetAsync(ct);
+                return (new SnapshotLease(live, false), filter.Apply(live with { GeneratedAt = now }));
+            }
+        }
     }
 
     /// <summary>

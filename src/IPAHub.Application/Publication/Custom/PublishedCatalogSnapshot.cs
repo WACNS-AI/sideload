@@ -124,6 +124,168 @@ public static class PublishedCatalogSnapshot
         }
     }
 
+    /// <summary>Longest line accepted by <see cref="ScanAsync"/>; a longer one is treated as damage, not buffered.</summary>
+    public const int MaxLineBytes = 64 * 1024 * 1024;
+
+    private const int ScanBufferBytes = 64 * 1024;
+
+    /// <summary>
+    /// Reads a format 2 snapshot line by line and reports every listing with the byte offset and length of its line,
+    /// so a later read can fetch that one listing (<see cref="ReadAtAsync"/>) without parsing the rest of the file.
+    /// Returns the header (<see cref="CatalogSnapshot.Apps"/> empty). Throws <see cref="InvalidDataException"/> or
+    /// <see cref="JsonException"/> when the content is not a complete format 2 snapshot (format 1 has no lines to
+    /// locate), and lets an <see cref="IOException"/> of the stream through. The caller keeps ownership of
+    /// <paramref name="input"/>.
+    /// </summary>
+    public static async Task<CatalogSnapshot> ScanAsync(Stream input, Action<long, int, ExportApp> onListing, CancellationToken ct)
+    {
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(ScanBufferBytes);
+        try
+        {
+            CatalogSnapshot? header = null;
+            int declared = 0, count = 0;
+            int start = 0, end = 0;
+            long bufferOffset = 0; // file offset of buffer[0]
+            var eof = false;
+            while (true)
+            {
+                var newline = buffer.AsSpan(start, end - start).IndexOf((byte)'\n');
+                int lineEnd, next;
+                if (newline >= 0)
+                {
+                    lineEnd = start + newline;
+                    next = lineEnd + 1;
+                }
+                else if (eof)
+                {
+                    if (start == end) break;
+                    lineEnd = end; // the last line has no newline
+                    next = end;
+                }
+                else
+                {
+                    if (start > 0)
+                    {
+                        Buffer.BlockCopy(buffer, start, buffer, 0, end - start);
+                        bufferOffset += start;
+                        end -= start;
+                        start = 0;
+                    }
+
+                    if (end == buffer.Length)
+                    {
+                        if (buffer.Length >= MaxLineBytes) throw new InvalidDataException("A line of the snapshot is too long.");
+                        var larger = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Min(MaxLineBytes, buffer.Length * 2));
+                        Buffer.BlockCopy(buffer, 0, larger, 0, end);
+                        System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                        buffer = larger;
+                    }
+
+                    var read = await input.ReadAsync(buffer.AsMemory(end), ct);
+                    if (read == 0) eof = true;
+                    end += read;
+                    continue;
+                }
+
+                var offset = bufferOffset + start;
+                var length = lineEnd - start;
+                var line = ParseLine(buffer.AsSpan(start, length));
+                start = next;
+                if (line is null) continue; // blank line
+
+                if (header is null)
+                {
+                    if (line.Format != Format || line.CatalogRevision is not { } revision || line.GeneratedAt is not { } generatedAt
+                        || line.Listings is not { } listings || listings < 0 || line.App is not null)
+                        throw new InvalidDataException($"Not a {Format} document.");
+                    header = new CatalogSnapshot(revision, generatedAt, [], line.Sources ?? []);
+                    declared = listings;
+                    continue;
+                }
+
+                var app = Listing(line);
+                if (++count > declared) throw new InvalidDataException("The snapshot holds more listings than its header says.");
+                onListing(offset, length, app);
+            }
+
+            if (header is null) throw new InvalidDataException($"Not a {Format} document.");
+            if (count != declared) throw new InvalidDataException($"The snapshot holds {count} listings; its header says {declared}.");
+            return header;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Reads the listings on the given lines of a format 2 snapshot, as located by <see cref="ScanAsync"/>. The lines must
+    /// be in ascending offset order; the listings come back in that order. A seekable stream is positioned at each line;
+    /// any other stream (a compressed one) is read forward, skipping the bytes in between without parsing them. Throws
+    /// <see cref="InvalidDataException"/> or <see cref="JsonException"/> when a line is not a listing or the file ends
+    /// early.
+    /// </summary>
+    public static async Task<IReadOnlyList<ExportApp>> ReadAtAsync(Stream input, IReadOnlyList<(long Offset, int Length)> lines, CancellationToken ct)
+    {
+        var apps = new List<ExportApp>(lines.Count);
+        if (lines.Count == 0) return apps;
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(ScanBufferBytes, lines.Max(l => l.Length)));
+        try
+        {
+            long position = 0; // a stream that cannot seek is read from its start
+            long previousEnd = 0;
+            foreach (var (offset, length) in lines)
+            {
+                if (offset < previousEnd || length < 0 || length > MaxLineBytes) throw new ArgumentException("Lines must be in ascending order and must not overlap.", nameof(lines));
+                previousEnd = offset + length;
+                if (input.CanSeek) input.Seek(offset, SeekOrigin.Begin);
+                else
+                {
+                    while (position < offset)
+                    {
+                        var skipped = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, offset - position)), ct);
+                        if (skipped == 0) throw new InvalidDataException("The snapshot ends before a listing it was indexed with.");
+                        position += skipped;
+                    }
+                }
+
+                try
+                {
+                    await input.ReadExactlyAsync(buffer.AsMemory(0, length), ct);
+                }
+                catch (EndOfStreamException eos)
+                {
+                    // A shorter file than the one indexed is damage, not a transient read error (EndOfStreamException is
+                    // an IOException, which callers treat as transient).
+                    throw new InvalidDataException("The snapshot ends before a listing it was indexed with.", eos);
+                }
+
+                if (!input.CanSeek) position += length;
+                apps.Add(Listing(ParseLine(buffer.AsSpan(0, length)) ?? throw new InvalidDataException("A line of the snapshot is not a listing.")));
+            }
+
+            return apps;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>One line as a top-level value, or null when it is blank.</summary>
+    private static Line? ParseLine(ReadOnlySpan<byte> line)
+    {
+        if (line.Trim(" \t\r"u8).IsEmpty) return null;
+        return JsonSerializer.Deserialize<Line>(line, Options) ?? throw new InvalidDataException("A line of the snapshot is not a listing.");
+    }
+
+    private static ExportApp Listing(Line? line)
+    {
+        if (line is not { App: { } app } || line.Format is not null) throw new InvalidDataException("A line of the snapshot is not a listing.");
+        if (app.Versions is not { Count: > 0 }) throw new InvalidDataException("A listing has no versions.");
+        return app;
+    }
+
     /// <summary>A snapshot being read: its header, and its listings one at a time.</summary>
     public sealed class SnapshotReader : IAsyncDisposable
     {

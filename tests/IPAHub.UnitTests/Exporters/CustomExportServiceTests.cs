@@ -251,26 +251,6 @@ public sealed class CustomExportServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task A_streamed_catalog_gives_the_same_output_as_a_held_one()
-    {
-        var snapshot = new CatalogSnapshot(7, ExportFixtures.Now, ExportFixtures.Apps, []);
-        var held = new SnapshotLease(snapshot, true);
-        var streamed = new SnapshotLease(snapshot with { Apps = [] }, true, ct => held.ReadListingsAsync(ct));
-        Assert.True(streamed.Streamed);
-        foreach (var q in new[] { "", "limit=1", "limit=2", "categories=games,emulators", "verified=true", "minScore=70", "sources=2", "updatedWithin=30" })
-        {
-            var filter = Q("altstore", q).ToFilter();
-            var expected = filter.Apply(snapshot);
-            foreach (var chunk in new[] { 1, 2, 3, 1000 })
-            {
-                var actual = await StreamingFilter.ApplyAsync(filter, streamed.Snapshot, streamed.ReadListingsAsync(CancellationToken.None),
-                    CancellationToken.None, chunk);
-                Assert.Equal(expected.Select(a => a.ListingId), actual.Select(a => a.ListingId));
-            }
-        }
-    }
-
-    [Fact]
     public async Task Output_cache_is_bounded_by_size()
     {
         using var tiny = new CustomExportService(_snapshots, _store, [new ScarletExporter()],
