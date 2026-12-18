@@ -83,9 +83,12 @@ public static class DownloadCheckPolicy
         IsPublishable(before) && IsPublishable(after) && (before == LinkState.Available) != (after == LinkState.Available);
 
     /// <summary>A retired link (its source no longer lists the URL) is not looked at again for about this long (± up to
-    /// 10 %), so it leaves the due range instead of being re-read by every scan. A link listed again is checked at the latest
-    /// then. Retirement is usually final (re-uploads, rotating CDN URLs), hence the long interval.</summary>
-    public static readonly TimeSpan RetiredRecheck = MaxBackoff;
+    /// 10 %), so it leaves the due range instead of being re-read by every scan. Listing the URL again clears RetiredAt but
+    /// not the parked time, and the link is exported again at once with the state it had when it was retired, so this is
+    /// how stale that state can get: the daily check interval (<see cref="Healthy"/>), the same as for any other link,
+    /// not the 7-day failure backoff (a dead URL could otherwise be published for a week after it is listed again). A
+    /// retired link costs one row read and one update per day.</summary>
+    public static readonly TimeSpan RetiredRecheck = Healthy;
 
     /// <summary>A link that cannot be checked for now (its source is not polled, is quarantined or blocked, or no listing
     /// of the link's version by that source can be published) is looked at again after about this long (± up to 10 %).</summary>

@@ -19,7 +19,8 @@ public sealed record DownloadCheckBatchResult(int Checked, int SkippedNotDue, in
 /// <para>Retired links (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this URL) are
 /// never published, so they are never checked: they are neither listed as due nor probed when a batch names them (a link
 /// can be retired between listing and running), and the due scan parks them out of the due range (see <see cref="ListDueAsync"/>).
-/// A link listed again is no longer retired and is checked again at the latest when its parked time comes.</para>
+/// A link listed again is no longer retired and is checked again at the latest when its parked time comes (about a day,
+/// <see cref="DownloadCheckPolicy.RetiredRecheck"/>).</para>
 /// </summary>
 public sealed class DownloadCheckService(
     Db db,
@@ -65,7 +66,8 @@ public sealed class DownloadCheckService(
     /// (retired) or <see cref="DownloadCheckPolicy.IdleRecheck"/> (source not polled, listing absent or moderated) from now.
     /// Without that, their next check stays in the past for ever and every
     /// scan walks past all of them (index entry, row lookup and source join each) before it finds a due link. A link that
-    /// becomes checkable again (listed again, source re-enabled) is checked when its parked time comes.</para></summary>
+    /// becomes checkable again (listed again, source re-enabled) is checked when its parked time comes, within about a day
+    /// (the daily check interval, so its exported state is no staler than any other link's).</para></summary>
     public async Task<IReadOnlyList<long>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
     {
         if (max <= 0) return [];

@@ -114,7 +114,8 @@ public sealed class DownloadCheckPolicyTests
     {
         foreach (var id in Enumerable.Range(1, 3000).Select(i => (long)i))
         {
-            Assert.InRange(DownloadCheckPolicy.ParkDelay(true, id), TimeSpan.FromDays(7) * 0.9, TimeSpan.FromDays(7) * 1.1);
+            // Retired links too: a link listed again is exported at once with its frozen state, so it must not wait a week.
+            Assert.InRange(DownloadCheckPolicy.ParkDelay(true, id), TimeSpan.FromHours(24) * 0.9, TimeSpan.FromHours(24) * 1.1);
             Assert.InRange(DownloadCheckPolicy.ParkDelay(false, id), TimeSpan.FromHours(24) * 0.9, TimeSpan.FromHours(24) * 1.1);
         }
 
@@ -122,7 +123,8 @@ public sealed class DownloadCheckPolicyTests
         // The integer formula the scan's UPDATE uses: seconds * (9000 + id MOD 2001) DIV 10000.
         Assert.Equal(86_400L * (9000 + 1234) / 10000, DownloadCheckPolicy.ParkSeconds(86_400, 1234));
         Assert.Equal(86_400L * (9000 + 5) / 10000, DownloadCheckPolicy.ParkSeconds(86_400, 2006));
-        Assert.Equal(TimeSpan.FromSeconds(DownloadCheckPolicy.ParkSeconds(604_800, 42)), DownloadCheckPolicy.ParkDelay(true, 42));
+        Assert.Equal(TimeSpan.FromSeconds(DownloadCheckPolicy.ParkSeconds(86_400, 42)), DownloadCheckPolicy.ParkDelay(true, 42));
+        Assert.Equal(DownloadCheckPolicy.Healthy, DownloadCheckPolicy.RetiredRecheck);
     }
 }
 
@@ -170,7 +172,8 @@ public sealed class DiskPressureTests
             Assert.Equal(IncidentKinds.DiskUsage, c.DedupKey);
             Assert.Equal(used >= 85, c.Title.Contains("paused", StringComparison.Ordinal));
             // From 95 % source fetching and publication stop too, and the incident says so.
-            Assert.Equal(used >= 95, c.Title.Contains("source fetching, publication", StringComparison.Ordinal));
+            Assert.Equal(used >= 95, c.Title.Contains("source fetching, scheduled publication", StringComparison.Ordinal));
+            Assert.Equal(used >= 95, c.Title.Contains("takedowns still publish", StringComparison.Ordinal));
             Assert.Equal(used >= 95, c.Evidence!.Contains("\"fetchAndPublicationPaused\":true", StringComparison.Ordinal));
         }
     }

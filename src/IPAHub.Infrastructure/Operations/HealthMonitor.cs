@@ -13,22 +13,26 @@ public sealed record HealthEvaluation(IReadOnlyList<IncidentCondition> Active, I
 /// <summary>
 /// Many sources failing at once (section <c>Health:SourceFailureAggregation</c>). A shared cause (DNS, egress, the server's
 /// network) makes every polled source fail; one incident per source would then send one message per source and channel on
-/// opening and again on resolving. When more than <see cref="MaxSeparateIncidents"/> failing sources had a fetch within
-/// <see cref="WindowHours"/>, they are reported as one incident instead.
+/// opening and again on resolving. When more than <see cref="MaxSeparateIncidents"/> failing sources started failing within
+/// <see cref="WindowHours"/>, they are reported as one incident instead. "Started failing" is the first fetch after the
+/// source's last success (fetch history), not its last attempt: a source broken for weeks is retried daily, and counting
+/// retries would make unrelated long-standing failures look like one shared outage.
 /// </summary>
 public sealed class SourceFailureAggregationOptions
 {
     public const string Section = "Health:SourceFailureAggregation";
 
-    /// <summary>Failing sources reported one incident each, at most; more than this (within the window) become one
-    /// aggregate incident. 0 or less turns aggregation off.</summary>
+    /// <summary>Failing sources reported one incident each, at most; more than this that started failing within the window
+    /// become one aggregate incident. 0 or less turns aggregation off.</summary>
     public int MaxSeparateIncidents { get; set; } = 5;
 
-    /// <summary>A failing source counts towards opening the aggregate when its last fetch (a failed one, since it is failing)
-    /// is at most this old. The default is longer than the 24 h cap of the fetch backoff plus its 20 % jitter, so every source
-    /// still being retried counts. Only opening uses the window: an open aggregate stays while more than
-    /// <see cref="MaxSeparateIncidents"/> sources are failing, even when fetching has stopped.</summary>
-    public double WindowHours { get; set; } = 30;
+    /// <summary>How close together sources must have started failing to count as "at once", in hours. A source only counts
+    /// once it has failed <see cref="HealthOptions.SourceFailureThreshold"/> fetches in a row, which with the fetch backoff
+    /// (half the tier interval, doubling) takes about 2.6 h for the busiest tier and 7.75 h (up to 9.3 h with jitter) for
+    /// the Normal tier at the default threshold of 6; the window must be longer than that or no source could ever count.
+    /// While the aggregate is open, a source belongs to it when it started failing at most this long before or after the
+    /// aggregate opened; a source that starts failing later gets an incident (and a notification) of its own.</summary>
+    public double WindowHours { get; set; } = 12;
 }
 
 /// <summary>
@@ -113,50 +117,60 @@ public sealed class HealthMonitor(
         }
     }
 
-    private sealed record FailingSource(long Id, int Failures, string Status, DateTime? LastFetchAt);
+    private sealed record FailingSource(long Id, int Failures, string Status, DateTime? FailingSince);
 
     /// <summary>
     /// One condition per failing source, unless more than <see cref="SourceFailureAggregationOptions.MaxSeparateIncidents"/>
-    /// of them had a fetch within the window: then those become one aggregate condition (<see cref="ManySourcesFailingKey"/>).
-    /// The window only gates entry: while the aggregate incident is open it stays as long as more than that many sources are
-    /// failing at all, and every failing source without an incident of its own is part of it. Fetching may have stopped
-    /// (the critical disk mark, a stopped worker), freezing LastFetchAt; the aggregate must not then resolve and fan out into
-    /// one incident per source. A source whose own incident is already open keeps it (it would otherwise "resolve" while
-    /// still failing), so an outage sends at most MaxSeparateIncidents + 1 messages per channel when it starts and about as
-    /// many when it ends, whatever the number of sources. Before the aggregate opens, failing sources outside the window
-    /// (not fetched for a long time) keep separate incidents.
+    /// of them started failing (first fetch after their last success) within the window: then those become one aggregate
+    /// condition (<see cref="ManySourcesFailingKey"/>). Sources failing since before the window, or whose start is unknown
+    /// (fetch history pruned, so long ago), keep separate incidents: being retried at the same time is not a shared cause.
+    /// <para>Once the aggregate incident is open, its members are anchored to when it opened, not to the sliding window:
+    /// every failing source that started failing within the window before or after that moment. So the aggregate does not
+    /// resolve and fan out into one incident per source when the outage outlasts the window or fetching stops (the critical
+    /// disk mark, a stopped worker), and a source that starts failing well after it opened is a new problem with an incident
+    /// of its own (and a notification) instead of being folded in silently. A member whose own incident is already open
+    /// keeps it (it would otherwise "resolve" while still failing) and still counts, so an outage sends at most
+    /// MaxSeparateIncidents + 1 messages per channel when it starts and about as many when it ends.</para>
     /// </summary>
     private async Task<IReadOnlyList<IncidentCondition>> FailingSourcesAsync(DateTimeOffset now, CancellationToken ct)
     {
+        var max = _aggregation.MaxSeparateIncidents;
         List<FailingSource> rows;
+        Dictionary<string, DateTime> open;
         await using (var c = await db.OpenAsync(ct))
         {
+            // The success row itself has StartedAt = LastSuccessAt (both are the fetch's start), so "after" excludes it.
             rows = (await c.QueryAsync<FailingSource>(new CommandDefinition("""
-                SELECT Id, ConsecutiveFailures AS Failures, Status, LastFetchAt FROM Sources
-                WHERE ConsecutiveFailures >= @threshold AND Status IN ('Active','Degraded','Offline','Validating')
-                ORDER BY Id
+                SELECT s.Id, s.ConsecutiveFailures AS Failures, s.Status,
+                  (SELECT MIN(h.StartedAt) FROM SourceFetchHistory h
+                   WHERE h.SourceId = s.Id AND (s.LastSuccessAt IS NULL OR h.StartedAt > s.LastSuccessAt)) AS FailingSince
+                FROM Sources s
+                WHERE s.ConsecutiveFailures >= @threshold AND s.Status IN ('Active','Degraded','Offline','Validating')
+                ORDER BY s.Id
                 """, new { threshold = Math.Max(1, _o.SourceFailureThreshold) }, cancellationToken: ct))).ToList();
+
+            if (max <= 0 || rows.Count <= max) return rows.Select(SourceCondition).ToList();
+
+            open = (await c.QueryAsync<(string DedupKey, DateTime OpenedAt)>(new CommandDefinition(
+                    "SELECT DedupKey, OpenedAt FROM Incidents WHERE Kind = @kind AND State = 'Open' ORDER BY Id",
+                    new { kind = IncidentKinds.SourceFailing }, cancellationToken: ct)))
+                .GroupBy(r => r.DedupKey, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().OpenedAt, StringComparer.Ordinal);
         }
 
-        var max = _aggregation.MaxSeparateIncidents;
-        if (max <= 0 || rows.Count <= max) return rows.Select(SourceCondition).ToList();
-
-        var openKeys = (await incidents.ListOpenAsync(ct))
-            .Where(i => i.Kind == IncidentKinds.SourceFailing)
-            .Select(i => i.DedupKey)
-            .ToHashSet(StringComparer.Ordinal);
-        var aggregateOpen = openKeys.Contains(ManySourcesFailingKey);
-        var windowStart = now - TimeSpan.FromHours(Math.Clamp(_aggregation.WindowHours, 0.1, 24 * 30));
-        var members = aggregateOpen
-            ? rows
-            : rows.Where(r => r.LastFetchAt is { } at && SourceRepository.Utc(at)!.Value >= windowStart).ToList();
+        var window = TimeSpan.FromHours(Math.Clamp(_aggregation.WindowHours, 0.1, 24 * 30));
+        DateTimeOffset? openedAt = open.TryGetValue(ManySourcesFailingKey, out var o) ? SourceRepository.Utc(o) : null;
+        var (from, to) = openedAt is { } at ? (at - window, at + window) : (now - window, DateTimeOffset.MaxValue);
+        var members = rows.Where(r => r.FailingSince is { } since && SourceRepository.Utc(since)!.Value is var start && start >= from && start <= to)
+            .ToList();
         if (members.Count <= max) return rows.Select(SourceCondition).ToList();
 
         var memberIds = members.Select(r => r.Id).ToHashSet();
         var conditions = rows
-            .Where(r => !memberIds.Contains(r.Id) || openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id)))
+            .Where(r => !memberIds.Contains(r.Id) || open.ContainsKey(Key(IncidentKinds.SourceFailing, r.Id)))
             .Select(SourceCondition)
             .ToList();
+        var firstFailure = members.Min(r => r.FailingSince!.Value);
         // Only ids and counts: source names come from upstream documents and stay out of incident text.
         conditions.Add(new IncidentCondition(
             IncidentKinds.SourceFailing,
@@ -168,12 +182,13 @@ public sealed class HealthMonitor(
                 failingSources = members.Count,
                 windowHours = _aggregation.WindowHours,
                 failureThreshold = Math.Max(1, _o.SourceFailureThreshold),
+                firstFailureAt = SourceRepository.Utc(firstFailure)!.Value.ToString("O", CultureInfo.InvariantCulture),
                 sourceIds = members.Select(r => r.Id).Take(MaxListedSourceIds).ToArray(),
                 moreSourceIds = Math.Max(0, members.Count - MaxListedSourceIds),
-                separateIncidents = members.Count(r => openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id))),
+                separateIncidents = members.Count(r => open.ContainsKey(Key(IncidentKinds.SourceFailing, r.Id))),
             })));
-        if (!aggregateOpen)
-            log.LogWarning("{Count} sources failed within {Hours} h; reported as one incident", members.Count,
+        if (openedAt is null)
+            log.LogWarning("{Count} sources started failing within {Hours} h; reported as one incident", members.Count,
                 string.Create(CultureInfo.InvariantCulture, $"{_aggregation.WindowHours:0.#}"));
         return conditions;
     }
@@ -213,7 +228,7 @@ public sealed class HealthMonitor(
         };
         var paused = level switch
         {
-            DiskLevel.Critical => "; source fetching, publication, discovery and download checks paused",
+            DiskLevel.Critical => "; source fetching, scheduled publication, discovery and download checks paused (takedowns still publish)",
             _ when DiskPressure.PausesNonessentialWork(level) => "; discovery and download checks paused",
             _ => "",
         };
@@ -230,7 +245,8 @@ public sealed class HealthMonitor(
     }
 
     /// <summary>At the critical high-water mark (95 %, spec §3) source fetching and publication stop as well: both write to
-    /// the storage disk (snapshots, generations). Unknown usage stops nothing. Applied by the job worker's queue in the host.</summary>
+    /// the storage disk (snapshots, generations). Publications an operator requested (takedowns, "generate") still run.
+    /// Unknown usage stops nothing. Applied by the job worker's queue in the host.</summary>
     public static bool StopsWrites(DiskUsageSample? sample) =>
         sample is not null && DiskPressure.LevelOf(sample.UsedPercent) == DiskLevel.Critical;
 

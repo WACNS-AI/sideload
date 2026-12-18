@@ -1,6 +1,9 @@
+using Dapper;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
+using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Operations;
+using IPAHub.Infrastructure.Persistence;
 
 namespace IPAHub.Host.Operations;
 
@@ -14,8 +17,18 @@ namespace IPAHub.Host.Operations;
 /// and the scheduler's recurring enqueue never revives a Dead job). The disk incident turns Critical and says so
 /// (<see cref="HealthMonitor.DiskCondition"/>). An unknown usage (the probe failed) stops nothing. Everything else is
 /// passed through unchanged.</para>
+/// <para>One exception: a publication an operator asked for (a takedown, "generate", ending a rollback pin; queued with
+/// <see cref="AdminCatalogService.PublishPriority"/>) is still claimed. A takedown must leave every export promptly and
+/// overrides grace periods (spec §10), and a generation is small next to the source snapshots that fetching writes.
+/// Scheduled publications (lower priority) wait. <paramref name="requestedPublicationDue"/> answers whether such a request
+/// is due; without it (no database) every publication waits.</para>
 /// </summary>
-public sealed class DiskCriticalJobQueue(IJobQueue inner, IDiskUsageProbe disk, TimeProvider clock, ILogger<DiskCriticalJobQueue> log) : IJobQueue
+public sealed class DiskCriticalJobQueue(
+    IJobQueue inner,
+    IDiskUsageProbe disk,
+    TimeProvider clock,
+    ILogger<DiskCriticalJobQueue> log,
+    Func<DateTimeOffset, CancellationToken, Task<bool>>? requestedPublicationDue = null) : IJobQueue
 {
     /// <summary>Job types not claimed while the disk is critical.</summary>
     public static readonly IReadOnlySet<JobType> DiskWritingTypes = new HashSet<JobType> { JobType.FetchSource, JobType.Publish };
@@ -53,14 +66,49 @@ public sealed class DiskCriticalJobQueue(IJobQueue inner, IDiskUsageProbe disk, 
         }
     }
 
-    public Task<IReadOnlyList<JobRecord>> ClaimAsync(string workerId, IReadOnlyCollection<JobType> types, int max, TimeSpan lease, DateTimeOffset now,
-        CancellationToken ct)
+    public async Task<IReadOnlyList<JobRecord>> ClaimAsync(string workerId, IReadOnlyCollection<JobType> types, int max, TimeSpan lease,
+        DateTimeOffset now, CancellationToken ct)
     {
-        if (!types.Any(DiskWritingTypes.Contains) || !WritesPaused()) return inner.ClaimAsync(workerId, types, max, lease, now, ct);
+        if (!types.Any(DiskWritingTypes.Contains) || !WritesPaused()) return await inner.ClaimAsync(workerId, types, max, lease, now, ct);
         var allowed = types.Where(t => !DiskWritingTypes.Contains(t)).ToList();
-        return allowed.Count == 0
-            ? Task.FromResult<IReadOnlyList<JobRecord>>([])
-            : inner.ClaimAsync(workerId, allowed, max, lease, now, ct);
+        if (types.Contains(JobType.Publish) && await RequestedPublicationDueAsync(now, ct))
+        {
+            log.LogWarning("Storage disk at the critical mark: running a publication an operator requested (takedown or generate)");
+            allowed.Add(JobType.Publish);
+        }
+
+        return allowed.Count == 0 ? [] : await inner.ClaimAsync(workerId, allowed, max, lease, now, ct);
+    }
+
+    /// <summary>Whether an operator-requested publication is due. A failed lookup holds publication, as before.</summary>
+    private async Task<bool> RequestedPublicationDueAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (requestedPublicationDue is null) return false;
+        try
+        {
+            return await requestedPublicationDue(now, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            log.LogWarning("Could not look for a requested publication at the critical disk mark: {Error}", ex.GetType().Name);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether a pending publication requested by an operator is due: the publication job (one row, key
+    /// <see cref="AdminCatalogService.PublishKey"/>, shared with the scheduler) at <see cref="AdminCatalogService.PublishPriority"/>
+    /// or more urgent. A request coalesces into a pending scheduled job by lowering its priority, so this also finds a
+    /// takedown queued while a scheduled publication was waiting.
+    /// </summary>
+    public static async Task<bool> RequestedPublicationDueAsync(Db db, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+            SELECT EXISTS (SELECT 1 FROM ScheduledJobs
+                           WHERE JobType = @type AND State = 'Pending' AND DueAt <= @now AND Priority <= @priority)
+            """, new { type = nameof(JobType.Publish), now = now.UtcDateTime, priority = AdminCatalogService.PublishPriority },
+            cancellationToken: ct)) != 0;
     }
 
     public Task<bool> EnqueueAsync(JobType type, long? entityId, string idempotencyKey, DateTimeOffset dueAt, int priority, string? payloadJson,
@@ -100,7 +148,8 @@ public sealed class DiskCriticalJobQueue(IJobQueue inner, IDiskUsageProbe disk, 
             CreateInner(sp, existing),
             sp.GetRequiredService<IDiskUsageProbe>(),
             sp.GetService<TimeProvider>() ?? TimeProvider.System,
-            sp.GetRequiredService<ILogger<DiskCriticalJobQueue>>()), existing.Lifetime);
+            sp.GetRequiredService<ILogger<DiskCriticalJobQueue>>(),
+            sp.GetService<Db>() is { } db ? (now, ct) => RequestedPublicationDueAsync(db, now, ct) : null), existing.Lifetime);
         services.AddSingleton<Decorated>();
     }
 

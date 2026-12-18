@@ -225,14 +225,14 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Null(stale.LastCheckedAt);
         Assert.Equal("Unknown", stale.State);
 
-        // The scan parked it out of the due range (about a week), so later scans no longer walk past it.
-        Assert.InRange((await LinkAsync(retired)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromDays(6.3), TimeSpan.FromDays(7.7));
+        // The scan parked it out of the due range (about a day), so later scans no longer walk past it.
+        Assert.InRange((await LinkAsync(retired)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromHours(21.6), TimeSpan.FromHours(26.4));
 
-        // Listed again by its source (RetiredAt cleared): checked again once its parked time comes.
+        // Listed again by its source (RetiredAt cleared, parked time kept): it is exported again at once with its old
+        // state, so it is checked within about a day (the daily interval), not after the week it was parked for before.
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))
             await c.ExecuteAsync("UPDATE DownloadLinks SET RetiredAt = NULL WHERE Id = @retired", new { retired });
-        Assert.DoesNotContain(retired, await Service().ListDueAsync(now.AddDays(1), 100_000, CancellationToken.None));
-        Assert.Contains(retired, await Service().ListDueAsync(now.AddDays(8), 100_000, CancellationToken.None));
+        Assert.Contains(retired, await Service().ListDueAsync(now.AddHours(26.5), 100_000, CancellationToken.None));
     }
 
     /// <summary>Regression: links that are never checked (retired, source not polled, quarantined or blocked, listing
@@ -272,9 +272,7 @@ public sealed class DownloadCheckTests(MySqlFixture db) : IClassFixture<MySqlFix
         Assert.Contains(due, first);
         Assert.DoesNotContain(first, id => retired.Contains(id) || id == ofDisabled || id == ofQuarantined || id == ofAbsent);
 
-        foreach (var id in retired)
-            Assert.InRange((await LinkAsync(id)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromDays(6.3), TimeSpan.FromDays(7.7));
-        foreach (var id in new[] { ofDisabled, ofQuarantined, ofAbsent })
+        foreach (var id in retired.Concat([ofDisabled, ofQuarantined, ofAbsent]))
             Assert.InRange((await LinkAsync(id)).NextCheckAt!.Value - now.UtcDateTime, TimeSpan.FromHours(21.6), TimeSpan.FromHours(26.4));
         // Due links are not touched by the scan.
         Assert.Equal(old.AddMinutes(14).UtcDateTime, (await LinkAsync(due)).NextCheckAt);
