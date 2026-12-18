@@ -88,19 +88,16 @@ public sealed class AbuseLimitRuleTests
     [InlineData("", false)]
     [InlineData("?days=365", false)]
     [InlineData("?cursor=abc&limit=100", false)]
-    [InlineData("?category=games", false)]
-    [InlineData("?category=games&limit=50", false)]
-    // A category with anything that bypasses the cached first page walks IX_Versions_UpdateKey until it finds a page.
+    [InlineData("?category=%20&days=365", false)]
+    // A category walks IX_Versions_UpdateKey until it finds a page of that category. The cached first page does not
+    // help a category with nothing to find: a walk cut at the time limit is not cached, so it would run on every request.
+    [InlineData("?category=games", true)]
+    [InlineData("?category=games&limit=50", true)]
     [InlineData("?category=games&limit=51", true)]
     [InlineData("?category=games&days=365", true)]
     [InlineData("?category=games&cursor=abc", true)]
-    [InlineData("?category=%20&days=365", false)]
-    [InlineData("?category=games&limit=x", false)]
-    public void Updates_by_category_off_the_cached_first_page_are_costly(string query, bool costly)
-    {
+    public void Updates_by_category_are_costly(string query, bool costly) =>
         Assert.Equal(costly, CostlyFilterMetadata.Updates.Applies(Query(query)));
-        Assert.Equal(50, CatalogQueries.CachedUpdatesMaxLimit);
-    }
 
     [Fact]
     public async Task A_read_over_the_time_limit_answers_503_with_retry_after()
@@ -289,6 +286,7 @@ public sealed class AbuseLimitTests(MySqlFixture db) : IClassFixture<MySqlFixtur
         Assert.Equal(StatusCodes.Status200OK, (await SendAsync(factory, "GET", "/api/v1/apps", ip, query: "?updatedWithin=1&limit=1")).Response.StatusCode);
         Assert.Equal(StatusCodes.Status200OK,
             (await SendAsync(factory, "GET", "/api/v1/apps", ip, query: "?updatedWithin=1&sort=score&limit=1")).Response.StatusCode);
-        Assert.Equal(StatusCodes.Status200OK, (await SendAsync(factory, "GET", "/api/v1/updates", ip, query: "?category=games&limit=5")).Response.StatusCode);
+        Assert.Equal(StatusCodes.Status429TooManyRequests, (await SendAsync(factory, "GET", "/api/v1/updates", ip, query: "?category=games")).Response.StatusCode);
+        Assert.Equal(StatusCodes.Status200OK, (await SendAsync(factory, "GET", "/api/v1/updates", ip, query: "?days=365&limit=5")).Response.StatusCode);
     }
 }

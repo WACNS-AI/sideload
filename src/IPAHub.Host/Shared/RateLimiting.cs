@@ -36,10 +36,11 @@ public sealed class CostlyFilterMetadata
     public static readonly CostlyFilterMetadata AppList = new(AppListIsCostly);
 
     /// <summary>
-    /// /updates. Costly: a category with anything that bypasses the cached first page (a cursor, <c>days</c>, or a page
-    /// larger than <see cref="CatalogQueries.CachedUpdatesMaxLimit"/>). The walk of <c>IX_Versions_UpdateKey</c> stops after
-    /// one page of the category's published versions, so a category with few or none walks the whole index. Without a
-    /// category nearly every version is a match; the cached first page costs one query per catalog revision.
+    /// /updates. Costly: any category. The walk of <c>IX_Versions_UpdateKey</c> stops after one page of the category's
+    /// published versions, so a category with few or none walks the whole index. The first page is cached per catalog
+    /// revision, but a walk cut at the time limit is not cached (<see cref="ReadModelCache"/> keeps no failed
+    /// computation), so each request for an empty category would run it again. Without a category nearly every version
+    /// is a match and the walk stops after one page.
     /// </summary>
     public static readonly CostlyFilterMetadata Updates = new(UpdatesIsCostly);
 
@@ -61,14 +62,7 @@ public sealed class CostlyFilterMetadata
                && !string.Equals(sort, "score", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool UpdatesIsCostly(IQueryCollection query)
-    {
-        if (!Given(query, "category")) return false;
-        if (Given(query, "cursor") || Given(query, "days")) return true;
-        var limit = query["limit"].LastOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
-        return int.TryParse(limit, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var n)
-               && n > CatalogQueries.CachedUpdatesMaxLimit;
-    }
+    private static bool UpdatesIsCostly(IQueryCollection query) => Given(query, "category");
 
     private static bool Given(IQueryCollection query, string name) => query[name].Any(v => !string.IsNullOrWhiteSpace(v));
 }
