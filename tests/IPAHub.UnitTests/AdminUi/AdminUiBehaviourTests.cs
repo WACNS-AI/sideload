@@ -121,6 +121,11 @@ public partial class AdminUiBehaviourTests
         Assert.Contains("code === 'invalid_code' && totp", account, StringComparison.Ordinal);
         Assert.Contains("code === 'weak_password'", account, StringComparison.Ordinal);
         Assert.Contains("IH.flash('Password changed. Other sessions are signed out.');", account, StringComparison.Ordinal);
+        // A 401 goes through the normal session-ended path (sign-in form), not an inline message.
+        Assert.DoesNotContain("allow401", account, StringComparison.Ordinal);
+        // After a successful change the rebuilt form does not drop keyboard focus on <body>.
+        Assert.Matches(new Regex(@"render\(\);\s*IH\.flash\('Password changed\. Other sessions are signed out\.'\);\s*(//[^\n]*\n\s*)*focusMain\(\);"), account);
+        Assert.Contains("var main = IH.byId('main');", account, StringComparison.Ordinal);
         Assert.Contains("IH.setMe(updated)", account, StringComparison.Ordinal);
         Assert.Contains("clearPasswords();", account, StringComparison.Ordinal);
         Assert.Contains("h('a', { href: '/admin/mfa.html' }", account, StringComparison.Ordinal);

@@ -23,6 +23,9 @@ public enum PasswordChangeCheck
     InvalidPassword,
     /// <summary>MFA is on and the code is missing, wrong or already used.</summary>
     InvalidCode,
+    /// <summary>The current password (and, while the account is restricted, the code) checked out, but the new password
+    /// breaks <see cref="PasswordService.Validate"/>. Unless restricted, no code was used up.</summary>
+    WeakPassword,
 }
 
 /// <summary>
@@ -123,15 +126,22 @@ public sealed class LoginService(
     }
 
     /// <summary>
-    /// Re-authentication for a self-service password change (POST /auth/password), with the same verifier, throttling and
-    /// TOTP replay protection as sign-in, but distinguishable outcomes for the user who already holds a session. A locked
-    /// client network, a disabled account or a wrong password is <see cref="PasswordChangeCheck.InvalidPassword"/> and
-    /// (except the lock) counts as a failed sign-in, so this route cannot be used to guess passwords. With MFA on, a
-    /// missing code is <see cref="PasswordChangeCheck.InvalidCode"/> without counting (as <see cref="LoginStatus.MfaRequired"/>
-    /// is not counted at sign-in); a wrong or replayed code counts. The account-wide soft limit does not apply, as for
-    /// <see cref="ReauthenticateAsync"/>.
+    /// Re-authentication for a self-service password change (POST /auth/password), with the same verifier, throttling,
+    /// account-wide soft limit and TOTP replay protection as sign-in, but distinguishable outcomes for the user who already
+    /// holds a session. A locked client network, a disabled account or a wrong password is
+    /// <see cref="PasswordChangeCheck.InvalidPassword"/>; a wrong password counts as a failed sign-in, so this route cannot
+    /// be used to guess passwords. While the account is restricted (<see cref="LockoutPolicy"/>), a network that is not
+    /// known and already failed recently is refused without the password being evaluated unless MFA is on and a code was
+    /// sent, exactly as at sign-in, so a stolen session cookie gives no more guesses than the sign-in form.
+    /// <paramref name="newPassword"/> is checked against <see cref="PasswordService.Validate"/> after the current password
+    /// (a wrong current password always counts) but before the TOTP code, so a refused new password does not use up a
+    /// code (<see cref="PasswordChangeCheck.WeakPassword"/>). While restricted the code is checked first instead, so a
+    /// policy answer cannot confirm the password to a network without the second factor. With MFA on, a missing code is
+    /// <see cref="PasswordChangeCheck.InvalidCode"/> without counting (as <see cref="LoginStatus.MfaRequired"/> is not
+    /// counted at sign-in); a wrong or replayed code counts (and while restricted gets the wrong-password answer).
     /// </summary>
-    public async Task<PasswordChangeCheck> VerifyForPasswordChangeAsync(UserRecord user, string currentPassword, string? totpCode, CancellationToken ct)
+    public async Task<PasswordChangeCheck> VerifyForPasswordChangeAsync(UserRecord user, string currentPassword, string? newPassword, string? totpCode,
+        CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         var network = LoginNetwork.Of(client.RemoteAddress);
@@ -143,6 +153,16 @@ public sealed class LoginService(
             return PasswordChangeCheck.InvalidPassword;
         }
 
+        // The account-wide soft limit, as in LoginAsync.
+        var restricted = user.IsLockedAt(now) && !throttle.IsKnownAt(now) && throttle.HasRecentFailureAt(now);
+        if (restricted && (!user.MfaEnabled || string.IsNullOrWhiteSpace(totpCode)))
+        {
+            passwords.VerifyDummy(currentPassword);
+            log.LogWarning("Password change refused for user {UserId}: networks with recent failures need MFA until {LockedUntil:o}",
+                user.Id, user.LockedUntil);
+            return PasswordChangeCheck.InvalidPassword;
+        }
+
         var check = passwords.Verify(user.PasswordHash, currentPassword);
         if (user.IsDisabled) return PasswordChangeCheck.InvalidPassword;
         if (check == PasswordCheck.Failed)
@@ -151,17 +171,21 @@ public sealed class LoginService(
             return PasswordChangeCheck.InvalidPassword;
         }
 
+        var weak = PasswordService.Validate(newPassword, user.UserName, currentPassword) is not null;
+        if (weak && !restricted) return PasswordChangeCheck.WeakPassword;
+
         if (user.MfaEnabled)
         {
             if (string.IsNullOrWhiteSpace(totpCode)) return PasswordChangeCheck.InvalidCode;
             if (!await VerifyTotpAsync(user, totpCode, now, ct))
             {
                 await RecordFailureAsync(user, network, now, ct);
-                return PasswordChangeCheck.InvalidCode;
+                // While restricted, do not tell a guesser from a failed network that the password was right.
+                return restricted ? PasswordChangeCheck.InvalidPassword : PasswordChangeCheck.InvalidCode;
             }
         }
 
-        return PasswordChangeCheck.Ok;
+        return weak ? PasswordChangeCheck.WeakPassword : PasswordChangeCheck.Ok;
     }
 
     private async Task<bool> VerifyTotpAsync(UserRecord user, string? code, DateTimeOffset now, CancellationToken ct)

@@ -147,7 +147,7 @@ public partial class AdminContractParityTests
         Assert.Contains("'/admin/catalog/unmerge'", AdminUiFiles.Read("js/pages/catalog.js"), StringComparison.Ordinal);
         Assert.Contains("'/admin/catalog/apps/' + id", AdminUiFiles.Read("js/pages/catalog.js"), StringComparison.Ordinal);
         Assert.Contains("password: v.password, code:", AdminUiFiles.Read("js/pages/mfa.js"), StringComparison.Ordinal);
-        Assert.Contains("IH.api('POST', C.auth.password, { body: body, allow401: true })", AdminUiFiles.Read("js/pages/account.js"), StringComparison.Ordinal);
+        Assert.Contains("IH.api('POST', C.auth.password, { body: body })", AdminUiFiles.Read("js/pages/account.js"), StringComparison.Ordinal);
         Assert.Contains("password: '/auth/password'", Contract, StringComparison.Ordinal);
         Assert.Contains("expectedVersion: 0", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
         Assert.Contains("settingsJson", AdminUiFiles.Read("js/pages/sources.js"), StringComparison.Ordinal);

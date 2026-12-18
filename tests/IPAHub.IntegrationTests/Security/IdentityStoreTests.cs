@@ -174,9 +174,18 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         await store.LockNetworkAsync(id, net, Now.AddHours(1), default);
         await store.LockAsync(id, Now.AddHours(1), default);
         var stamp = UserStore.NewSecurityStamp();
-        Assert.False(await store.ChangeOwnPasswordAsync(id, "stale-hash", "hash-3", stamp, Now, default));
+        var sessionStamp = (await store.FindByIdAsync(id, default))!.SecurityStamp;
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "stale-hash", sessionStamp, "hash-3", stamp, Now, default));
+        // Bound to the calling session's stamp: a session revoked by a rotation cannot change the password.
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "hash-2", "revoked-session-stamp", "hash-3", stamp, Now, default));
+        // Nor can a disabled user's session.
+        await store.UpdateAsync(id, new UserChange(null, true, null), null, Now, default);
+        var disabledStamp = (await store.FindByIdAsync(id, default))!.SecurityStamp;
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "hash-2", disabledStamp, "hash-3", stamp, Now, default));
+        await store.UpdateAsync(id, new UserChange(null, false, null), null, Now, default);
         Assert.Equal("hash-2", (await store.FindByIdAsync(id, default))!.PasswordHash);
-        Assert.True(await store.ChangeOwnPasswordAsync(id, "hash-2", "hash-3", stamp, Now, default));
+        sessionStamp = (await store.FindByIdAsync(id, default))!.SecurityStamp;
+        Assert.True(await store.ChangeOwnPasswordAsync(id, "hash-2", sessionStamp, "hash-3", stamp, Now, default));
         var changed = (await store.FindByIdAsync(id, default))!;
         Assert.Equal("hash-3", changed.PasswordHash);
         Assert.Equal(stamp, changed.SecurityStamp);
@@ -186,7 +195,7 @@ public sealed class IdentityStoreTests(MySqlFixture db) : IClassFixture<MySqlFix
         var t = await store.GetLoginThrottleAsync(id, net, default);
         Assert.Equal(0, t.FailedLogins);
         Assert.Null(t.LockedUntil);
-        Assert.False(await store.ChangeOwnPasswordAsync(id, "hash-2", "hash-4", UserStore.NewSecurityStamp(), Now, default));
+        Assert.False(await store.ChangeOwnPasswordAsync(id, "hash-2", stamp, "hash-4", UserStore.NewSecurityStamp(), Now, default));
     }
 
     [MySqlFact]

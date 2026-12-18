@@ -120,12 +120,16 @@
             totpCode: totp ? String(totp.input.value).replace(/\s+/g, '') : null
           };
           submit.disabled = true;
-          IH.api('POST', C.auth.password, { body: body, allow401: true }).then(function (updated) {
+          // No allow401: a session that ended meanwhile (revoked, expired, disabled) goes to the sign-in form like on
+          // every other page.
+          IH.api('POST', C.auth.password, { body: body }).then(function (updated) {
             body = null;
             clearPasswords();
             if (updated && typeof updated === 'object' && updated.csrfToken !== undefined) IH.setMe(updated);
             render();
             IH.flash('Password changed. Other sessions are signed out.');
+            // The form (and the focused button) was rebuilt: keep keyboard and screen-reader users in the page.
+            focusMain();
           }, function (err) {
             body = null;
             submit.disabled = false;
@@ -139,6 +143,7 @@
               totp.setError(C.authErrorMessages.invalid_code);
               totp.input.focus();
             } else if (code === 'weak_password') {
+              // The server checks the policy before the code, so the code in the form was not used up and can be resent.
               next.setError(err.detail || C.authErrorMessages.weak_password);
               next.input.focus();
             } else {
@@ -151,6 +156,11 @@
           h('h2', { 'class': 'h6', id: 'account-password-title', text: 'Change password' }),
           h('p', { text: 'Changing your password signs you out everywhere else; this session stays signed in.' }),
           status, form), focus: function () { current.input.focus(); } };
+      }
+
+      function focusMain() {
+        var main = IH.byId('main');
+        if (main) main.focus();
       }
 
       function render() {

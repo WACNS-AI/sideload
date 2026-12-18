@@ -292,6 +292,9 @@ public sealed class PasswordChangeTests(MySqlFixture db) : IClassFixture<MySqlFi
         await AssertProblemAsync(await ChangeAsync(c, InitialPw, NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCode);
         // The code that turned MFA on was used already.
         await AssertProblemAsync(await ChangeAsync(c, InitialPw, NewPw, Totp.Compute(key, step)), HttpStatusCode.BadRequest, AuthErrors.InvalidCode);
+        // A refused new password does not use up the code: the corrected request with the same code goes through.
+        await AssertProblemAsync(await ChangeAsync(c, InitialPw, "short", Totp.Compute(key, step + 1)), HttpStatusCode.BadRequest, AuthErrors.WeakPassword);
+        await AssertProblemAsync(await ChangeAsync(c, InitialPw, InitialPw, Totp.Compute(key, step + 1)), HttpStatusCode.BadRequest, AuthErrors.WeakPassword);
         var changed = await ChangeAsync(c, InitialPw, NewPw, Totp.Compute(key, step + 1));
         Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
         Assert.True((await changed.Content.ReadFromJsonAsync<MeDto>())!.MfaEnabled);
@@ -299,6 +302,98 @@ public sealed class PasswordChangeTests(MySqlFixture db) : IClassFixture<MySqlFi
         using var next = f.NewClientFrom("192.0.2.71");
         Assert.Equal("mfa_required", (await (await next.LoginAsync("pc-mfa", NewPw)).Content.ReadFromJsonAsync<LoginResponse>())!.Error);
     }
+
+    [MySqlFact]
+    public async Task A_session_revoked_but_not_yet_revalidated_cannot_change_the_password_or_survive()
+    {
+        // Default re-validation (60 s): a copied cookie keeps authenticating for a while after its stamp was rotated.
+        using var f = new SecurityHostFactory(db);
+        using (var owner = f.NewClientFrom("192.0.2.1"))
+        {
+            await owner.SignInAsync("owner", OwnerPw);
+            await CreateUserAsync(owner, "pc-stale", "Operator");
+        }
+
+        await TestUsers.SkipPasswordChangeAsync(db, "pc-stale");
+        using var stale = f.NewClientFrom("192.0.2.100");
+        UseCsrf(stale, (await stale.SignInAsync("pc-stale", InitialPw)).CsrfToken);
+        await using var conn = await db.Db.OpenAsync(default);
+        var hashBefore = await conn.ExecuteScalarAsync<string>("SELECT PasswordHash FROM Users WHERE UserName = 'pc-stale'");
+
+        // Signing out from another device ends every session of the user (the stamp rotates).
+        using (var other = f.NewClientFrom("192.0.2.101"))
+        {
+            UseCsrf(other, (await other.SignInAsync("pc-stale", InitialPw)).CsrfToken);
+            Assert.Equal(HttpStatusCode.NoContent, (await other.PostAsync("/api/v1/auth/logout", null)).StatusCode);
+        }
+
+        var stampAfterLogout = await conn.ExecuteScalarAsync<string>("SELECT SecurityStamp FROM Users WHERE UserName = 'pc-stale'");
+        // Not re-validated yet: the revoked session still authenticates...
+        Assert.Equal(HttpStatusCode.OK, (await stale.GetAsync("/api/v1/auth/me")).StatusCode);
+        // ...but cannot change the password, does not get a fresh cookie, and is signed out.
+        var refused = await ChangeAsync(stale, InitialPw, NewPw);
+        Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await stale.GetAsync("/api/v1/auth/me")).StatusCode);
+        Assert.Equal(hashBefore, await conn.ExecuteScalarAsync<string>("SELECT PasswordHash FROM Users WHERE UserName = 'pc-stale'"));
+        Assert.Equal(stampAfterLogout, await conn.ExecuteScalarAsync<string>("SELECT SecurityStamp FROM Users WHERE UserName = 'pc-stale'"));
+        Assert.Equal(0, await conn.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM AuditLogs WHERE Action = 'user.password_changed' AND ActorName = 'pc-stale'"));
+        // Not counted as a failed sign-in either: nothing was evaluated.
+        Assert.Equal(0, await conn.ExecuteScalarAsync<int>("SELECT FailedLogins FROM Users WHERE UserName = 'pc-stale'"));
+    }
+
+    [MySqlFact]
+    public async Task A_stolen_cookie_gets_no_more_guesses_than_sign_in_while_the_account_is_restricted()
+    {
+        using var f = new SecurityHostFactory(db);
+        using (var owner = f.NewClientFrom("192.0.2.1"))
+        {
+            await owner.SignInAsync("owner", OwnerPw);
+            await CreateUserAsync(owner, "pc-restricted", "Operator");
+        }
+
+        await TestUsers.SkipPasswordChangeAsync(db, "pc-restricted");
+        using var victim = f.NewClientFrom("203.0.113.40");
+        UseCsrf(victim, (await victim.SignInAsync("pc-restricted", InitialPw)).CsrfToken);
+
+        // A distributed guessing attack: four wrong passwords from each of five networks restricts the account.
+        for (var n = 0; n < LockoutPolicy.AccountSoftLimit / 4; n++)
+        {
+            using var guesser = f.NewClientFrom($"100.64.{n}.9");
+            for (var i = 0; i < 4; i++)
+                Assert.Equal(HttpStatusCode.Unauthorized, (await guesser.LoginAsync("pc-restricted", "wrong-guess-" + i)).StatusCode);
+        }
+
+        await using var conn = await db.Db.OpenAsync(default);
+        Assert.NotNull(await conn.ExecuteScalarAsync<DateTime?>("SELECT LockedUntil FROM Users WHERE UserName = 'pc-restricted'"));
+
+        // The session cookie, used from one of the attacking networks: even the right password is refused unevaluated.
+        void MoveTo(string ip)
+        {
+            victim.DefaultRequestHeaders.Remove(SecurityHostFactory.ClientIpHeader);
+            victim.DefaultRequestHeaders.Add(SecurityHostFactory.ClientIpHeader, ip);
+        }
+
+        MoveTo("100.64.0.10");
+        await AssertProblemAsync(await ChangeAsync(victim, InitialPw, NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        await AssertProblemAsync(await ChangeAsync(victim, "wrong-guess-9", NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        Assert.Equal(4, await ThrottleFailuresAsync(conn, "pc-restricted", "100.64.0.0/24"));
+
+        // From a fresh network: one evaluated guess, then refused like the attackers whatever is sent.
+        MoveTo("100.65.0.10");
+        await AssertProblemAsync(await ChangeAsync(victim, "wrong-guess-10", NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        await AssertProblemAsync(await ChangeAsync(victim, "wrong-guess-11", NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        await AssertProblemAsync(await ChangeAsync(victim, InitialPw, NewPw), HttpStatusCode.BadRequest, AuthErrors.InvalidCurrentPassword);
+        Assert.Equal(1, await ThrottleFailuresAsync(conn, "pc-restricted", "100.65.0.0/24"));
+
+        // The user's own network, where they signed in, is still evaluated.
+        MoveTo("203.0.113.40");
+        Assert.Equal(HttpStatusCode.OK, (await ChangeAsync(victim, InitialPw, NewPw)).StatusCode);
+    }
+
+    private static Task<int> ThrottleFailuresAsync(System.Data.Common.DbConnection conn, string user, string network) =>
+        conn.ExecuteScalarAsync<int>("""
+            SELECT t.FailedLogins FROM LoginThrottles t JOIN Users u ON u.Id = t.UserId WHERE u.UserName = @user AND t.Network = @network
+            """, new { user, network });
 
     [MySqlFact]
     public async Task Api_keys_are_refused_and_cookie_sessions_need_the_csrf_token()

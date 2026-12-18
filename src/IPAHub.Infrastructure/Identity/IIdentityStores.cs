@@ -50,12 +50,14 @@ public interface IUserStore
 
     /// <summary>
     /// A user's own password change: stores <paramref name="newPasswordHash"/> only while the stored hash still equals
-    /// <paramref name="expectedPasswordHash"/> (so two concurrent changes cannot both win), rotates the security stamp to
-    /// <paramref name="newSecurityStamp"/> (every other session ends at its next re-validation), clears MustChangePassword
-    /// and every sign-in counter and lock of the user. False when the password changed meanwhile.
+    /// <paramref name="expectedPasswordHash"/> (so two concurrent changes cannot both win), the stored security stamp still
+    /// equals <paramref name="expectedSecurityStamp"/> (the calling session's: a session revoked by a stamp rotation cannot
+    /// change the password) and the user is not disabled. Rotates the security stamp to <paramref name="newSecurityStamp"/>
+    /// (every other session ends at its next re-validation), clears MustChangePassword and every sign-in counter and lock of
+    /// the user. False when any of those changed meanwhile.
     /// </summary>
-    Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string newPasswordHash, string newSecurityStamp, DateTimeOffset now,
-        CancellationToken ct);
+    Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string expectedSecurityStamp, string newPasswordHash,
+        string newSecurityStamp, DateTimeOffset now, CancellationToken ct);
 
     /// <summary>Applies an owner's change under row locks, enforcing <see cref="UserAdminRules"/>. Password or disable
     /// changes rotate the security stamp (signs the user out everywhere). A password reset also clears every sign-in

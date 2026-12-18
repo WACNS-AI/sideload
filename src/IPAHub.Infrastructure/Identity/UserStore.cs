@@ -208,16 +208,17 @@ public sealed class UserStore(Db db) : IUserStore
             """, new { id, expectedStamp, newSecurityStamp }, cancellationToken: ct)) == 1;
     }
 
-    public Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string newPasswordHash, string newSecurityStamp, DateTimeOffset now,
-        CancellationToken ct) =>
+    public Task<bool> ChangeOwnPasswordAsync(long id, string expectedPasswordHash, string expectedSecurityStamp, string newPasswordHash,
+        string newSecurityStamp, DateTimeOffset now, CancellationToken ct) =>
         db.InTransactionAsync(async (c, tx) =>
         {
             var changed = await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE Users
                 SET PasswordHash = @newPasswordHash, PasswordChangedAt = @now, SecurityStamp = @newSecurityStamp, MustChangePassword = 0,
                     FailedLogins = 0, LockedUntil = NULL, LastFailedLoginAt = NULL
-                WHERE Id = @id AND PasswordHash = @expectedPasswordHash
-                """, new { id, expectedPasswordHash, newPasswordHash, newSecurityStamp, now = now.UtcDateTime }, tx, cancellationToken: ct)) == 1;
+                WHERE Id = @id AND PasswordHash = @expectedPasswordHash AND SecurityStamp = @expectedSecurityStamp AND IsDisabled = 0
+                """, new { id, expectedPasswordHash, expectedSecurityStamp, newPasswordHash, newSecurityStamp, now = now.UtcDateTime }, tx,
+                cancellationToken: ct)) == 1;
             if (changed)
                 await c.ExecuteAsync(new CommandDefinition("UPDATE LoginThrottles SET FailedLogins = 0, LockedUntil = NULL WHERE UserId = @id",
                     new { id }, tx, cancellationToken: ct));
