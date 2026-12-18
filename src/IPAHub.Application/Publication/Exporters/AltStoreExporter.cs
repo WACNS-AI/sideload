@@ -269,7 +269,7 @@ public static class ExportJson
     }
 
     /// <summary>The text in a comparable form: trimmed, whitespace runs collapsed to one space. Case is kept;
-    /// comparisons ignore it. Ingestion already stores names and labels in one Unicode form (<c>TextNormalizer.Clean</c>).</summary>
+    /// comparisons ignore it.</summary>
     private static string Comparable(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;

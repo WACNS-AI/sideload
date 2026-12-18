@@ -196,16 +196,20 @@ public sealed class ExportRulesTests
         var fresh = App("Fresh", "fresh", null, [V(10, "1.0", now.AddDays(-5), 2)], id: 2, [2]) with { UpdatedAt = now.AddDays(-5) };
         // Source 2's build with no known date at all (a snapshot without first-seen dates), on a listing updated today.
         var undated = App("Undated", "undated", null, [V(20, "1.0", null, 1), V(21, "0.9", null, 2)], id: 3, [1, 2]) with { UpdatedAt = now };
-        var snapshot = new CatalogSnapshot(1, now, [shared, fresh, undated], []);
+        // Wholly source 2's and undated: nothing was removed, so its own update time (two days ago) still counts.
+        var ownUndated = App("Own Undated", "own", null, [V(30, "1.0", null, 2)], id: 4, [2]) with { UpdatedAt = now.AddDays(-2) };
+        var snapshot = new CatalogSnapshot(1, now, [shared, fresh, undated, ownUndated], []);
 
         var recent = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, UpdatedWithinDays = 7 }.Apply(snapshot);
-        Assert.Equal(["Fresh"], recent.Select(a => a.Name)); // Shared's remaining build is 20 days old; Undated's is unknown
+        // Shared's remaining build is 20 days old; Undated's remaining build has no known date.
+        Assert.Equal(["Fresh", "Own Undated"], recent.Select(a => a.Name));
 
-        var top = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, Limit = 2 }.Apply(snapshot);
-        Assert.Equal(["Fresh", "Shared"], top.Select(a => a.Name)); // unknown recency ranks last
+        var top = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, Limit = 3 }.Apply(snapshot);
+        Assert.Equal(["Fresh", "Own Undated", "Shared"], top.Select(a => a.Name)); // unknown recency ranks last
 
-        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(shared with { Versions = [shared.Versions[1]] }, sourceRestricted: true));
-        Assert.Null(ExportFilter.Recency(undated, sourceRestricted: true));
+        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(shared with { Versions = [shared.Versions[1]] }, versionsRemoved: true));
+        Assert.Null(ExportFilter.Recency(undated with { Versions = [undated.Versions[1]] }, versionsRemoved: true));
+        Assert.Equal(now, ExportFilter.Recency(undated, versionsRemoved: false));
     }
 
     [Fact]
@@ -224,7 +228,7 @@ public sealed class ExportRulesTests
 
         var top = new ExportFilter { Key = "top", Limit = 2 }.Apply(snapshot);
         Assert.Equal(["Released", "Unknown"], top.Select(a => a.Name));
-        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(seenEarlier, sourceRestricted: false));
+        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(seenEarlier, versionsRemoved: false));
     }
 
     // ------------------------------------------------------------------ version cap
