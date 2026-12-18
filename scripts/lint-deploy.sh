@@ -136,7 +136,7 @@ grep -qF -- '--skip-log-bin' deploy/restore-drill.sh || problem "restore-drill.s
 
 echo "== vulnerable-package gate"
 for wf in .github/workflows/ci.yml .github/workflows/deploy.yml; do
-  code_lines "$wf" | grep -qE 'run:[[:blank:]]+bash scripts/ci/vulnerable-packages\.sh' || problem "$wf does not run scripts/ci/vulnerable-packages.sh"
+  code_lines "$wf" | grep -E 'run:[[:blank:]]+bash scripts/ci/vulnerable-packages\.sh' >/dev/null || problem "$wf does not run scripts/ci/vulnerable-packages.sh"
 done
 
 echo "== no public IPv4 addresses"
