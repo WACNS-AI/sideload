@@ -24,10 +24,10 @@ public sealed class SourceFailureAggregationOptions
     /// aggregate incident. 0 or less turns aggregation off.</summary>
     public int MaxSeparateIncidents { get; set; } = 5;
 
-    /// <summary>A failing source counts towards the aggregate when its last fetch (a failed one, since it is failing) is at
-    /// most this old. The default is longer than the 24 h cap of the fetch backoff plus its 20 % jitter, so a source that keeps
-    /// failing through a long outage stays counted between its attempts and the aggregate does not resolve (and fan out
-    /// into separate incidents) in the middle of the outage. Sources not fetched for longer keep separate incidents.</summary>
+    /// <summary>A failing source counts towards opening the aggregate when its last fetch (a failed one, since it is failing)
+    /// is at most this old. The default is longer than the 24 h cap of the fetch backoff plus its 20 % jitter, so every source
+    /// still being retried counts. Only opening uses the window: an open aggregate stays while more than
+    /// <see cref="MaxSeparateIncidents"/> sources are failing, even when fetching has stopped.</summary>
     public double WindowHours { get; set; } = 30;
 }
 
@@ -118,9 +118,13 @@ public sealed class HealthMonitor(
     /// <summary>
     /// One condition per failing source, unless more than <see cref="SourceFailureAggregationOptions.MaxSeparateIncidents"/>
     /// of them had a fetch within the window: then those become one aggregate condition (<see cref="ManySourcesFailingKey"/>).
-    /// A source whose own incident is already open keeps it (it would otherwise "resolve" while still failing), so an outage
-    /// sends at most MaxSeparateIncidents + 1 messages per channel when it starts and as many when it ends, whatever the
-    /// number of sources. Failing sources outside the window (not fetched for a long time) keep separate incidents.
+    /// The window only gates entry: while the aggregate incident is open it stays as long as more than that many sources are
+    /// failing at all, and every failing source without an incident of its own is part of it. Fetching may have stopped
+    /// (the critical disk mark, a stopped worker), freezing LastFetchAt; the aggregate must not then resolve and fan out into
+    /// one incident per source. A source whose own incident is already open keeps it (it would otherwise "resolve" while
+    /// still failing), so an outage sends at most MaxSeparateIncidents + 1 messages per channel when it starts and about as
+    /// many when it ends, whatever the number of sources. Before the aggregate opens, failing sources outside the window
+    /// (not fetched for a long time) keep separate incidents.
     /// </summary>
     private async Task<IReadOnlyList<IncidentCondition>> FailingSourcesAsync(DateTimeOffset now, CancellationToken ct)
     {
@@ -135,36 +139,42 @@ public sealed class HealthMonitor(
         }
 
         var max = _aggregation.MaxSeparateIncidents;
-        var windowStart = now - TimeSpan.FromHours(Math.Clamp(_aggregation.WindowHours, 0.1, 24 * 30));
-        var recent = rows.Where(r => r.LastFetchAt is { } at && SourceRepository.Utc(at)!.Value >= windowStart).ToList();
-        if (max <= 0 || recent.Count <= max) return rows.Select(SourceCondition).ToList();
+        if (max <= 0 || rows.Count <= max) return rows.Select(SourceCondition).ToList();
 
         var openKeys = (await incidents.ListOpenAsync(ct))
             .Where(i => i.Kind == IncidentKinds.SourceFailing)
             .Select(i => i.DedupKey)
             .ToHashSet(StringComparer.Ordinal);
-        var recentIds = recent.Select(r => r.Id).ToHashSet();
+        var aggregateOpen = openKeys.Contains(ManySourcesFailingKey);
+        var windowStart = now - TimeSpan.FromHours(Math.Clamp(_aggregation.WindowHours, 0.1, 24 * 30));
+        var members = aggregateOpen
+            ? rows
+            : rows.Where(r => r.LastFetchAt is { } at && SourceRepository.Utc(at)!.Value >= windowStart).ToList();
+        if (members.Count <= max) return rows.Select(SourceCondition).ToList();
+
+        var memberIds = members.Select(r => r.Id).ToHashSet();
         var conditions = rows
-            .Where(r => !recentIds.Contains(r.Id) || openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id)))
+            .Where(r => !memberIds.Contains(r.Id) || openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id)))
             .Select(SourceCondition)
             .ToList();
-        var hours = string.Create(CultureInfo.InvariantCulture, $"{_aggregation.WindowHours:0.#}");
         // Only ids and counts: source names come from upstream documents and stay out of incident text.
         conditions.Add(new IncidentCondition(
             IncidentKinds.SourceFailing,
             ManySourcesFailingKey,
             IncidentSeverity.Major,
-            Inv($"{recent.Count} sources failing at once (likely a shared cause such as DNS or the network)"),
+            Inv($"{members.Count} sources failing at once (likely a shared cause such as DNS or the network)"),
             Json(new
             {
-                failingSources = recent.Count,
+                failingSources = members.Count,
                 windowHours = _aggregation.WindowHours,
                 failureThreshold = Math.Max(1, _o.SourceFailureThreshold),
-                sourceIds = recent.Select(r => r.Id).Take(MaxListedSourceIds).ToArray(),
-                moreSourceIds = Math.Max(0, recent.Count - MaxListedSourceIds),
-                separateIncidents = recent.Count(r => openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id))),
+                sourceIds = members.Select(r => r.Id).Take(MaxListedSourceIds).ToArray(),
+                moreSourceIds = Math.Max(0, members.Count - MaxListedSourceIds),
+                separateIncidents = members.Count(r => openKeys.Contains(Key(IncidentKinds.SourceFailing, r.Id))),
             })));
-        log.LogWarning("{Count} sources failed within {Hours} h; reported as one incident", recent.Count, hours);
+        if (!aggregateOpen)
+            log.LogWarning("{Count} sources failed within {Hours} h; reported as one incident", members.Count,
+                string.Create(CultureInfo.InvariantCulture, $"{_aggregation.WindowHours:0.#}"));
         return conditions;
     }
 

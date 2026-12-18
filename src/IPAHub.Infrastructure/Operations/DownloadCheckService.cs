@@ -62,8 +62,8 @@ public sealed class DownloadCheckService(
     /// checked are returned (see <see cref="CheckableSql"/>; spec §9: subject to permission and rate limits).
     /// <para>The scan reads the head of the due range (at most <paramref name="max"/> + <see cref="ParkPerScan"/> rows) and
     /// parks the links in it that cannot be checked: their next check moves to about <see cref="DownloadCheckPolicy.RetiredRecheck"/>
-    /// (retired) or <see cref="DownloadCheckPolicy.IdleRecheck"/> (source not polled, listing absent or moderated) from now,
-    /// re-testing the condition in the same statement. Without that, their next check stays in the past for ever and every
+    /// (retired) or <see cref="DownloadCheckPolicy.IdleRecheck"/> (source not polled, listing absent or moderated) from now.
+    /// Without that, their next check stays in the past for ever and every
     /// scan walks past all of them (index entry, row lookup and source join each) before it finds a due link. A link that
     /// becomes checkable again (listed again, source re-enabled) is checked when its parked time comes.</para></summary>
     public async Task<IReadOnlyList<long>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct)
@@ -81,12 +81,15 @@ public sealed class DownloadCheckService(
         var park = rows.Where(r => r.Checkable == 0).Select(r => r.Id).ToArray();
         if (park.Length > 0)
         {
-            // Same spread as DownloadCheckPolicy.ParkDelay: seconds * (9000 + id MOD 2001) DIV 10000.
-            var parked = await c.ExecuteAsync(new CommandDefinition($"""
-                UPDATE DownloadLinks l JOIN Sources s ON s.Id = l.SourceId
-                SET l.NextCheckAt = DATE_ADD(@now, INTERVAL
-                    (CASE WHEN l.RetiredAt IS NOT NULL THEN @retiredSeconds ELSE @idleSeconds END) * (9000 + MOD(l.Id, 2001)) DIV 10000 SECOND)
-                WHERE l.Id IN @park AND (l.NextCheckAt IS NULL OR l.NextCheckAt <= @now) AND NOT ({CheckableSql})
+            // Same spread as DownloadCheckPolicy.ParkDelay: seconds * (9000 + id MOD 2001) DIV 10000. Decided from the scan
+            // above; the statement touches only DownloadLinks rows (no locks on Sources or VersionSources, which ingestion
+            // writes before it touches links), guarded by "still due". A link that became checkable in between waits one
+            // park interval.
+            var parked = await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE DownloadLinks
+                SET NextCheckAt = DATE_ADD(@now, INTERVAL
+                    (CASE WHEN RetiredAt IS NOT NULL THEN @retiredSeconds ELSE @idleSeconds END) * (9000 + MOD(Id, 2001)) DIV 10000 SECOND)
+                WHERE Id IN @park AND (NextCheckAt IS NULL OR NextCheckAt <= @now)
                 """, new
             {
                 now = now.UtcDateTime,

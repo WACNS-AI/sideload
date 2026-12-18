@@ -97,7 +97,17 @@ public sealed class SourceFailureAggregationTests(MySqlFixture db) : IClassFixtu
         Assert.Empty(r2.Opened);
         Assert.Empty(r2.Resolved);
         Assert.Equal(4, await Messages());
-        Assert.StartsWith("7 sources failing at once", (await QueryAggregateAsync()).Title, StringComparison.Ordinal);
+        // Once open, every failing source without its own incident is counted (the stale one has its own).
+        Assert.StartsWith("8 sources failing at once", (await QueryAggregateAsync()).Title, StringComparison.Ordinal);
+
+        // Fetching stops (critical disk, stopped worker): LastFetchAt freezes and the window passes. The aggregate stays;
+        // it does not resolve and fan out into one incident per source.
+        _clock.Advance(TimeSpan.FromHours(31));
+        var stopped = await Monitor().RunAsync(CancellationToken.None);
+        Assert.Empty(stopped.Opened);
+        Assert.Empty(stopped.Resolved);
+        Assert.Equal(4, await Messages());
+        Assert.Contains(HealthMonitor.ManySourcesFailingKey, await OpenKeysAsync());
 
         // The network is back: all but one recover. The aggregate resolves (one message), the remaining one is reported on
         // its own, and the recovered sources' own incidents resolve.
