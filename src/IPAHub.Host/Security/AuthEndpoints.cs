@@ -237,7 +237,10 @@ public static class AuthEndpoints
     internal static async Task SignInAsync(HttpContext ctx, UserRecord user, TimeProvider clock, DateTimeOffset? signedInAt = null)
     {
         var now = clock.GetUtcNow();
-        var props = new AuthenticationProperties { IsPersistent = false, AllowRefresh = true };
+        // Persistent (the cookie carries an expiry, renewed by the 8-hour sliding window and capped by MaxSessionHours):
+        // a browser-session cookie is thrown away whenever a phone browser unloads the tab or app in the background, which
+        // signed admins out many times a day although the server-side session was still valid.
+        var props = new AuthenticationProperties { IsPersistent = true, AllowRefresh = true };
         SessionCookieEvents.MarkValidated(props, now);
         SessionCookieEvents.MarkSignedIn(props, signedInAt ?? now);
         await ctx.SignInAsync(SecuritySchemes.Cookie, SecurityPrincipals.ForUser(user), props);

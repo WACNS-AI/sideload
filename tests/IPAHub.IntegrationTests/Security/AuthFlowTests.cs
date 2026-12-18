@@ -67,8 +67,10 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         var cookie = ok.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("ipahub=", StringComparison.Ordinal));
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("path=/", cookie, StringComparison.OrdinalIgnoreCase);
+        // Persistent: an expiry date, so phone browsers keep the session when they unload the tab in the background.
+        Assert.Contains("expires=", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.True(ok.Headers.CacheControl?.NoStore);
 
         var me = (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
@@ -495,7 +497,7 @@ public sealed class AuthFlowTests(MySqlFixture db) : IClassFixture<MySqlFixture>
         var cookie = ok.Headers.GetValues("Set-Cookie").Single(v => v.StartsWith("__Host-ipahub=", StringComparison.Ordinal));
         Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("samesite=lax", cookie, StringComparison.OrdinalIgnoreCase);
 
         var me = (await c.GetFromJsonAsync<MeDto>("/api/v1/auth/me"))!;
         Assert.False(string.IsNullOrEmpty(me.CsrfToken));

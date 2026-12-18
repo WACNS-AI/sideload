@@ -39,7 +39,10 @@ public static partial class SecurityModule
                 o.Cookie.Name = relaxed ? "ipahub" : "__Host-ipahub";
                 o.Cookie.HttpOnly = true;
                 o.Cookie.SecurePolicy = secure;
-                o.Cookie.SameSite = SameSiteMode.Strict;
+                // Lax, not Strict: with Strict, opening the admin panel from a link in another app or site (a chat message, an
+                // email, GitHub) arrives without the cookie and shows the sign-in form. Lax still withholds the cookie from
+                // cross-site POSTs, and every state-changing request also needs the X-CSRF-Token header (antiforgery).
+                o.Cookie.SameSite = SameSiteMode.Lax;
                 o.Cookie.Path = "/";
                 o.ExpireTimeSpan = TimeSpan.FromHours(8);
                 o.SlidingExpiration = true;
