@@ -217,8 +217,9 @@ public sealed class DatabaseOutageAlerter(
     NotificationChannelChanges? changes = null)
 {
     /// <summary>
-    /// Where one alert goes. <see cref="Secret"/> (decrypted from the database; never logged) wins over
-    /// <see cref="SecretRef"/> (read from configuration at send time). With neither, <see cref="Error"/> says why.
+    /// Where one alert goes. <see cref="Secret"/> (decrypted from the database; never logged) is tried first; when it is
+    /// missing or its send fails, <see cref="SecretRef"/> (read from configuration at send time) is used. With neither,
+    /// <see cref="Error"/> says why.
     /// </summary>
     private sealed record AlertTarget(string Kind, string? Target, string? SecretRef, string? Secret, string? Error)
     {
@@ -355,7 +356,7 @@ public sealed class DatabaseOutageAlerter(
         if (r.SecretCiphertext is { Length: > 0 })
         {
             var stored = sender.Secrets.Resolve(r.SecretCiphertext, null);
-            if (stored.Value is not null) return new(key, new AlertTarget(r.Kind, r.Target, null, stored.Value, null));
+            if (stored.Value is not null) return new(key, new AlertTarget(r.Kind, r.Target, hasRef ? r.SecretRef : null, stored.Value, null));
             if (hasRef)
             {
                 log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted; database alerts use its configuration fallback", r.Id);
@@ -400,11 +401,23 @@ public sealed class DatabaseOutageAlerter(
         return all;
     }
 
-    private Task<DeliveryResult> SendAsync(AlertTarget channel, string body, CancellationToken ct)
+    /// <summary>
+    /// Sends with the stored secret; when that is refused (for example a revoked bot token stored in the admin UI) and
+    /// the channel also has a SecretRef, tries the configured secret once, so a break-glass chat whose configured token
+    /// still works is not silenced by a bad stored one.
+    /// </summary>
+    private async Task<DeliveryResult> SendAsync(AlertTarget channel, string body, CancellationToken ct)
     {
-        if (channel.Secret is not null) return sender.SendWithSecretAsync(channel.Kind, channel.Secret, channel.Target, body, ct);
-        if (channel.SecretRef is not null) return sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
-        return Task.FromResult(new DeliveryResult(false, channel.Error ?? NotificationSecretErrors.Missing));
+        if (channel.Secret is not null)
+        {
+            var stored = await sender.SendWithSecretAsync(channel.Kind, channel.Secret, channel.Target, body, ct);
+            if (stored.Success || channel.SecretRef is null) return stored;
+            log.LogWarning("Database alert with the stored secret of a {ChannelKind} channel failed ({Error}); trying its configuration fallback",
+                channel.Kind, stored.Error);
+        }
+
+        if (channel.SecretRef is not null) return await sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
+        return new DeliveryResult(false, channel.Error ?? NotificationSecretErrors.Missing);
     }
 
     /// <summary>

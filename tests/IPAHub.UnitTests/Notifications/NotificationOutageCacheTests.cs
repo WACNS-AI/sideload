@@ -89,7 +89,12 @@ public sealed class NotificationOutageCacheTests
     private readonly RecordStore _store = new();
     private readonly LosableKeyRing _keys = new(new EphemeralDataProtectionProvider());
     private readonly NotificationChannelChanges _changes = new();
-    private readonly NotificationSenderTests.RecordingHandler _handler = new(_ => new HttpResponseMessage(HttpStatusCode.OK));
+    private readonly NotificationSenderTests.RecordingHandler _handler;
+
+    public NotificationOutageCacheTests() => _handler = new(r => Respond(r));
+
+    /// <summary>The provider's answer to each request; OK unless a test changes it.</summary>
+    private Func<HttpRequestMessage, HttpResponseMessage> Respond { get; set; } = _ => new HttpResponseMessage(HttpStatusCode.OK);
 
     private byte[] Encrypt(string secret, IDataProtectionProvider? keys = null) => new NotificationChannelSecretProtector(keys ?? _keys).Protect(secret);
 
@@ -226,6 +231,35 @@ public sealed class NotificationOutageCacheTests
         await alerter.ProbeOnceAsync(CancellationToken.None);
         Assert.Equal(1, (await GoDownAsync(alerter)).Sent);
         // One message to the chat, with the secret stored in the admin UI rather than the (possibly stale) configured one.
+        Assert.Equal(["/bot" + Token + "/sendMessage"], TelegramPaths());
+    }
+
+    [Fact]
+    public async Task A_refused_stored_secret_falls_back_to_the_configured_secret_of_the_same_chat()
+    {
+        // The stored token was revoked (Telegram answers 401); the configured break-glass token still works.
+        Respond = r => new HttpResponseMessage(r.RequestUri!.AbsolutePath.Contains(Token, StringComparison.Ordinal)
+            ? HttpStatusCode.Unauthorized : HttpStatusCode.OK);
+        _store.Records = [new AlertChannelRecord(9, "Telegram", "Notifications:Telegram:Ops", "-100123", Encrypt(Token))];
+        var alerter = Alerter(new DatabaseAlertOptions
+        {
+            FailuresToAlert = 1,
+            Channels = [new DatabaseAlertChannel { Kind = "telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" }],
+        });
+        await alerter.ProbeOnceAsync(CancellationToken.None);
+        var down = await GoDownAsync(alerter);
+        Assert.Equal((1, 0), (down.Sent, down.Failed));
+        Assert.Equal(["/bot" + Token + "/sendMessage", "/bot111111111:CONFIGURED-abcdefghijklmnopqrstuvwxyz/sendMessage"], TelegramPaths());
+
+        // Without a SecretRef there is nothing to fall back to: the refusal is the result.
+        _handler.Requests.Clear();
+        _store.Broken = false;
+        _store.Records = [new AlertChannelRecord(10, "Telegram", null, "-100999", Encrypt(Token))];
+        var alone = Alerter(new DatabaseAlertOptions { FailuresToAlert = 1 });
+        _probe.Next = null;
+        await alone.ProbeOnceAsync(CancellationToken.None);
+        var refused = await GoDownAsync(alone);
+        Assert.Equal((0, 1), (refused.Sent, refused.Failed));
         Assert.Equal(["/bot" + Token + "/sendMessage"], TelegramPaths());
     }
 

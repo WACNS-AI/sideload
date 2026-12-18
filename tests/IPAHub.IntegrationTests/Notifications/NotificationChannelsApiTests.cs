@@ -451,6 +451,22 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
                 "SELECT EventType, CAST(FilterJson AS CHAR), IsEnabled FROM Subscriptions WHERE ChannelId = @id", new { id })).ToList();
             Assert.Equal(("incident.opened", (string?)null, true), Assert.Single(rows));
         }
+
+        // A filtered wildcard replaced by concrete events: each new row carries the wildcard's filter.
+        var other = (await CreateAsync(owner, Create(events: []))).GetProperty("id").GetInt64();
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("""
+                INSERT INTO Subscriptions (ChannelId, EventType, FilterJson, IsEnabled, CreatedAt) VALUES (@other, '*', '{"minSeverity":"Critical"}', 1, UTC_TIMESTAMP(6))
+                """, new { other });
+        await (await owner.PatchJson($"{Channels}/{other}", new { events = new[] { "incident.opened" }, reason = "openings only" })).JsonAsync(HttpStatusCode.OK);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            var rows = (await c.QueryAsync<(string EventType, string? FilterJson, bool IsEnabled)>(
+                "SELECT EventType, CAST(FilterJson AS CHAR), IsEnabled FROM Subscriptions WHERE ChannelId = @other", new { other })).ToList();
+            var row = Assert.Single(rows);
+            Assert.Equal(("incident.opened", true), (row.EventType, row.IsEnabled));
+            Assert.Contains("Critical", row.FilterJson, StringComparison.Ordinal);
+        }
     }
 
     [MySqlFact]
