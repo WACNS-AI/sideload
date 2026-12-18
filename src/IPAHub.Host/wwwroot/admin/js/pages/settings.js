@@ -12,6 +12,8 @@
   var C = IH.C;
 
   var integerTypes = ['int', 'long', 'duration-seconds'];
+  /* Errors that mean Sideload is not answering at all (no connection, or the proxy has no app behind it). */
+  var restartDownStatuses = [0, 502, 503, 504];
   var integerPattern = /^-?\d+$/;
   var decimalPattern = /^-?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
   var uid = 0;
@@ -26,10 +28,11 @@
     return Array.isArray(def.allowedValues) && def.allowedValues.length ? def.allowedValues : null;
   }
 
-  /** The value as the UI compares and sends it: booleans as "true"/"false", free text verbatim, the rest trimmed. */
+  /** The value as the UI compares and sends it: booleans as "true"/"false" ('' while none is chosen), free text verbatim,
+      the rest trimmed. */
   function normalize(def, value) {
     if (value === null || value === undefined) return '';
-    if (def.type === 'bool') return isTrue(value) ? 'true' : 'false';
+    if (def.type === 'bool') return String(value).trim() === '' ? '' : isTrue(value) ? 'true' : 'false';
     if (def.type === 'string') return String(value);
     return String(value).trim();
   }
@@ -39,7 +42,9 @@
   /** Client-side check before the server validates again (400 "invalid_setting"). Returns a message or null. */
   function validate(def, value) {
     var list = choices(def);
-    if (def.sensitive && value === '') return 'Enter the new value. To go back to the default, use Reset to default.';
+    if (def.sensitive && value === '') {
+      return (def.type === 'bool' || list ? 'Choose the new value.' : 'Enter the new value.') + ' To go back to the default, use Reset to default.';
+    }
     if (def.type === 'bool') return value === 'true' || value === 'false' ? null : 'Turn it on or off.';
     if (list) return list.indexOf(value) >= 0 ? null : 'Choose one of the listed values.';
     if (def.type === 'enum') return value === '' ? 'Choose a value.' : null;
@@ -102,6 +107,17 @@
   function buildControl(def, id, describedBy) {
     var list = choices(def);
     var control;
+    if (def.sensitive && (def.type === 'bool' || list)) {
+      // A secret choice starts with nothing chosen: neither the stored value (the server sends "(hidden)") nor a guess
+      // such as Off or the first allowed value is shown, and validate() asks for a choice before anything is sent.
+      control = h('select', { 'class': 'form-select form-select-sm ih-setting-input', id: id, name: 'value', required: true, 'aria-describedby': describedBy });
+      control.appendChild(h('option', { value: '', text: 'Choose a new value' }));
+      (def.type === 'bool' ? ['true', 'false'] : list).forEach(function (v) {
+        control.appendChild(h('option', { value: v, text: def.type === 'bool' ? (v === 'true' ? 'On' : 'Off') : v }));
+      });
+      control.value = '';
+      return { node: control, control: control, read: function () { return String(control.value); } };
+    }
     if (def.type === 'bool') {
       control = h('input', { 'class': 'form-check-input', type: 'checkbox', role: 'switch', id: id, name: 'value', 'aria-describedby': describedBy, checked: isTrue(def.currentValue) });
       var state = h('span', { 'class': 'ih-setting-switch-state', 'aria-hidden': 'true', text: control.checked ? 'On' : 'Off' });
@@ -111,9 +127,9 @@
     if (list) {
       control = h('select', { 'class': 'form-select form-select-sm ih-setting-input', id: id, name: 'value', 'aria-describedby': describedBy });
       var current = normalize(def, def.currentValue);
-      if (!def.sensitive && list.indexOf(current) < 0) control.appendChild(h('option', { value: current, text: (current === '' ? '(empty)' : current) + ' (current; not an allowed value)' }));
+      if (list.indexOf(current) < 0) control.appendChild(h('option', { value: current, text: (current === '' ? '(empty)' : current) + ' (current; not an allowed value)' }));
       list.forEach(function (v) { control.appendChild(h('option', { value: v, text: v })); });
-      control.value = def.sensitive ? list[0] : current;
+      control.value = current;
       return { node: control, control: control, read: function () { return String(control.value); } };
     }
     var props = { 'class': 'form-control form-control-sm ih-setting-input', id: id, name: 'value', 'aria-describedby': describedBy, autocomplete: 'off', spellcheck: 'false' };
@@ -347,11 +363,12 @@
         }).then(function (r) { if (r) waitForRestart(); });
       }
 
-      /** Polls until Sideload has been seen down and answers again (or answers with no restart pending), then reloads. */
+      /** Polls until Sideload answers with no restart pending, then reloads. Only that answer proves the new process is up:
+          the old one can still answer while it drains, and an error (a 429, a 500 or 503 from the old process, a network
+          blip) proves nothing, so errors just keep the polling going until C.restartPollMaxMs. */
       function waitForRestart() {
         restarting = true;
         var started = Date.now();
-        var seenDown = false;
         var answered = false;
         IH.replace(restartHost, h('div', { 'class': 'alert alert-info ih-settings-restart' },
           h('p', { 'class': 'mb-0' }, h('span', { 'class': 'spinner-border spinner-border-sm me-2', 'aria-hidden': 'true' }),
@@ -360,12 +377,11 @@
         function tick() {
           IH.api('GET', C.settings.page, { allow401: true }).then(function (p) {
             answered = true;
-            if (seenDown || !readPage(p).restartPending) { window.location.reload(); return; }
+            if (p && p.restartPending === false) { window.location.reload(); return; }
             next();
           }, function (err) {
             if (err.status === 401) { window.location.reload(); return; }
-            answered = false;
-            seenDown = true;
+            if (restartDownStatuses.indexOf(err.status) >= 0) answered = false;
             next();
           });
         }

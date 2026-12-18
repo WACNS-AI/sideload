@@ -82,32 +82,71 @@ public partial class AdminSettingsPageTests
         Assert.Contains("var expected = def.version || 0;", js, StringComparison.Ordinal);
     }
 
+    /// <summary>The variable that holds each record in settings.js: a row's SettingDefinitionDto is "def", the raw
+    /// SettingsPageDto is "p" (readPage). A bare ".min" or ".type" would also match props.min or control.type.</summary>
+    private static readonly Dictionary<string, string> DtoReceivers = new(StringComparer.Ordinal)
+    {
+        ["SettingDefinitionDto"] = "def",
+        ["SettingsPageDto"] = "p",
+    };
+
+    /// <summary>The records the page reads and sends, by name in IPAHub.Contracts.Admin, with their camelCase fields.</summary>
+    private static Dictionary<string, string[]> ContractRecords() => new(DtoFields, StringComparer.Ordinal)
+    {
+        ["SaveSettingRequest"] = ["key", "value", "expectedVersion", "reason"],
+        ["ResetSettingRequest"] = ["key", "expectedVersion", "reason"],
+        ["RestartRequest"] = ["reason"],
+    };
+
+    /// <summary>A contract record by its full name, so a renamed, moved or nested record is not found.</summary>
+    private static Type? ContractRecord(string name) => typeof(AdminLimits).Assembly.GetType("IPAHub.Contracts.Admin." + name, throwOnError: false);
+
+    private static string[] CamelCaseProperties(Type type) =>
+        type.GetProperties().Where(p => p.Name != "EqualityContract").Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..]).ToArray();
+
     [Fact]
     public void Reads_every_field_of_the_settings_dtos()
     {
         var js = Script;
-        foreach (var field in DtoFields.Values.SelectMany(f => f))
-            Assert.Matches(new Regex("\\." + Regex.Escape(field) + "\\b"), js);
+        foreach (var (dto, fields) in DtoFields)
+        {
+            foreach (var field in fields)
+                Assert.Matches(new Regex("\\b" + DtoReceivers[dto] + "\\." + Regex.Escape(field) + "\\b"), js);
+        }
     }
 
-    /// <summary>Once SettingsContracts.cs is present, its records must have exactly the fields the page reads and sends.</summary>
     [Fact]
-    public void Dto_fields_match_the_contract_records_when_they_exist()
+    public void The_field_check_ignores_other_objects_with_the_same_property_names()
     {
-        var types = typeof(AdminLimits).Assembly.GetTypes();
-        var expected = new Dictionary<string, string[]>(DtoFields, StringComparer.Ordinal)
+        // Regression guard: props.min and control.type must not count as reading SettingDefinitionDto.Min and .Type.
+        var definition = new Regex("\\b" + DtoReceivers["SettingDefinitionDto"] + "\\.min\\b");
+        Assert.DoesNotMatch(definition, "props.min = 1; control.type = 'x';");
+        Assert.Matches(definition, "bound(def.min)");
+    }
+
+    /// <summary>The settings contract records must exist under their exact names and have exactly the fields the page
+    /// reads and sends. A missing or renamed record fails instead of being skipped.</summary>
+    [Fact]
+    public void Dto_fields_match_the_contract_records()
+    {
+        foreach (var (name, fields) in ContractRecords())
         {
-            ["SaveSettingRequest"] = ["key", "value", "expectedVersion", "reason"],
-            ["ResetSettingRequest"] = ["key", "expectedVersion", "reason"],
-            ["RestartRequest"] = ["reason"],
-        };
-        foreach (var (name, fields) in expected)
-        {
-            var type = types.FirstOrDefault(t => t.Name == name);
-            if (type is null) continue;
-            var actual = type.GetProperties().Where(p => p.Name != "EqualityContract").Select(p => char.ToLowerInvariant(p.Name[0]) + p.Name[1..]);
-            Assert.Equal(fields.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
+            var type = ContractRecord(name);
+            Assert.True(type is not null, "IPAHub.Contracts.Admin." + name + " is missing (src/IPAHub.Contracts/SettingsContracts.cs).");
+            Assert.Equal(fields.Order(StringComparer.Ordinal), CamelCaseProperties(type).Order(StringComparer.Ordinal));
         }
+    }
+
+    [Fact]
+    public void The_record_lookup_finds_only_the_exact_full_name()
+    {
+        // Regression guard for the check itself: a record that is not there, or one only matching by short name
+        // elsewhere, is null rather than silently skipped or matched.
+        Assert.Null(ContractRecord("SettingDefinition"));
+        Assert.Null(ContractRecord("SettingsPageDtoRenamed"));
+        Assert.Null(typeof(AdminLimits).Assembly.GetType("IPAHub.Contracts.SettingDefinitionDto", throwOnError: false));
+        Assert.Equal(typeof(AdminLimits), ContractRecord(nameof(AdminLimits)));
+        Assert.Equal(new[] { "key", "updatedAt", "updatedBy", "value", "version" }, CamelCaseProperties(typeof(SettingDto)).Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -194,6 +233,34 @@ public partial class AdminSettingsPageTests
     }
 
     [Fact]
+    public void Sensitive_bool_and_choice_settings_start_with_nothing_chosen_and_need_a_choice()
+    {
+        var js = Script;
+        var build = js[js.IndexOf("function buildControl(", StringComparison.Ordinal)..];
+        build = build[..build.IndexOf("IH.page(", StringComparison.Ordinal)];
+        // The sensitive branch comes before the bool switch and the allowed-values select, so neither ever sees a secret.
+        const string sensitiveChoice = "if (def.sensitive && (def.type === 'bool' || list)) {";
+        var at = build.IndexOf(sensitiveChoice, StringComparison.Ordinal);
+        Assert.True(at >= 0, "buildControl has no branch for sensitive bool and choice settings.");
+        Assert.True(at < build.IndexOf("if (def.type === 'bool') {", StringComparison.Ordinal), "A sensitive bool would get the switch, set from the hidden value.");
+        Assert.True(at < build.IndexOf("if (list) {", StringComparison.Ordinal), "A sensitive choice would get the select of allowed values.");
+        var branch = build[at..build.IndexOf("if (def.type === 'bool') {", StringComparison.Ordinal)];
+        Assert.Contains("control.appendChild(h('option', { value: '', text: 'Choose a new value' }));", branch, StringComparison.Ordinal);
+        Assert.Contains("(def.type === 'bool' ? ['true', 'false'] : list).forEach(", branch, StringComparison.Ordinal);
+        Assert.Contains("control.value = '';", branch, StringComparison.Ordinal);
+        Assert.DoesNotContain("currentValue", branch, StringComparison.Ordinal);
+        Assert.DoesNotContain("checked", branch, StringComparison.Ordinal);
+        // No sensitive setting is preselected to the first allowed value any more.
+        Assert.DoesNotContain("list[0]", js, StringComparison.Ordinal);
+        // An unchosen bool stays '' (it used to become "false") so validate() rejects it instead of sending Off.
+        Assert.Contains("if (def.type === 'bool') return String(value).trim() === '' ? '' : isTrue(value) ? 'true' : 'false';", js, StringComparison.Ordinal);
+        Assert.Contains("return (def.type === 'bool' || list ? 'Choose the new value.' : 'Enter the new value.') + ' To go back to the default, use Reset to default.';", js, StringComparison.Ordinal);
+        var validate = js[js.IndexOf("function validate(", StringComparison.Ordinal)..];
+        Assert.True(validate.IndexOf("if (def.sensitive && value === '')", StringComparison.Ordinal) < validate.IndexOf("if (def.type === 'bool')", StringComparison.Ordinal),
+            "The empty-secret check must run before the bool and list checks.");
+    }
+
+    [Fact]
     public void Restart_is_confirmed_explaining_the_downtime_and_waits_for_the_app_to_return()
     {
         var js = Script;
@@ -203,7 +270,17 @@ public partial class AdminSettingsPageTests
         Assert.Contains(".then(function (r) { if (r) waitForRestart(); });", restart, StringComparison.Ordinal);
         Assert.Contains("window.setTimeout(tick, C.restartPollFirstMs);", js, StringComparison.Ordinal);
         Assert.Contains("window.setTimeout(tick, C.restartPollMs);", js, StringComparison.Ordinal);
-        Assert.Contains("if (seenDown || !readPage(p).restartPending) { window.location.reload(); return; }", js, StringComparison.Ordinal);
+        // Only an answer with RestartPending false proves the new process is up. Errors (429, a 500 or 503 while the old
+        // process drains, a network blip) keep polling: there is no "seen down, so the next answer is the new process".
+        var wait = js[js.IndexOf("function waitForRestart()", StringComparison.Ordinal)..];
+        wait = wait[..wait.IndexOf("function next()", StringComparison.Ordinal)];
+        Assert.Contains("if (p && p.restartPending === false) { window.location.reload(); return; }", wait, StringComparison.Ordinal);
+        Assert.Contains("if (err.status === 401) { window.location.reload(); return; }", wait, StringComparison.Ordinal);
+        Assert.Equal(2, Regex.Count(wait, Regex.Escape("window.location.reload()")));
+        Assert.DoesNotContain("seenDown", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("!readPage(p).restartPending", js, StringComparison.Ordinal);
+        Assert.Contains("var restartDownStatuses = [0, 502, 503, 504];", js, StringComparison.Ordinal);
+        Assert.Contains("if (restartDownStatuses.indexOf(err.status) >= 0) answered = false;", wait, StringComparison.Ordinal);
         // The banner appears only while the server says a restart is pending.
         Assert.Contains("if (!pending.restartPending) { IH.clear(restartHost); return; }", js, StringComparison.Ordinal);
     }
@@ -224,6 +301,18 @@ public partial class AdminSettingsPageTests
 public partial class AdminBrandLinkTests
 {
     public static TheoryData<string> Pages() => AdminUiFiles.Pages();
+
+    [Fact]
+    public void Every_admin_page_is_checked_including_account()
+    {
+        // The theory below runs on every *.html in the admin folder; the account page (added on main after the brand fix
+        // was first written) must be among them so its brand link is checked too.
+        var pages = AdminUiFiles.HtmlPages().Select(AdminUiFiles.Relative).ToArray();
+        Assert.Contains("account.html", pages);
+        Assert.Contains("index.html", pages);
+        Assert.Contains("settings.html", pages);
+        Assert.All(pages, p => Assert.Contains("class=\"ih-brand\"", AdminUiFiles.Read(p), StringComparison.Ordinal));
+    }
 
     [Theory]
     [MemberData(nameof(Pages))]
