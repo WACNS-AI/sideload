@@ -70,7 +70,9 @@ public static class ApplicationMerges
 /// spec §8) until a publishable source supplies them; screenshots are published only from a source that publishes a
 /// listing of the application (rows without a source were not written by ingestion and are kept). An Offline source's
 /// listings are published only within <see cref="CatalogOptions.OfflineFreshnessDays"/> of its last successful fetch
-/// (<see cref="OfflineFresh"/>).</para>
+/// (<see cref="OfflineFresh"/>); the source itself stays in the snapshot's source directory (the rule of
+/// <see cref="ReadModels.PublishedFilter.Source"/>), where its status and last success show why it lists nothing. Time
+/// alone ends that window, so <see cref="MarkDirtyIfOfflineExpiredAsync"/> must run periodically to republish.</para>
 /// <para>The listing rows (version x source x link) are streamed, never buffered, and carry no long text: each
 /// variant keeps only its <see cref="CatalogOptions.MaxVersionsPerListing"/> newest versions while the rows go by
 /// (<see cref="CompareNewest"/>), and application display fields and changelogs are read afterwards, once per listed
@@ -389,6 +391,8 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             }
         }
 
+        // The source directory keeps an Offline source past its freshness window (it is still an approved source); only
+        // its listings are left out above.
         var sources = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition($"""
             SELECT {SourceRepository.Columns} FROM Sources
             WHERE Status IN ('Active','Degraded','Offline') AND TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed') AND RightsState = 'Permitted'
@@ -418,6 +422,58 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         await c.ExecuteAsync(new CommandDefinition(
             "UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1",
             new { now = now.UtcDateTime }, cancellationToken: ct));
+    }
+
+    /// <summary>
+    /// Marks the catalog dirty when time alone took listings out of it: an Offline source's freshness window
+    /// (<see cref="CatalogOptions.OfflineFreshnessDays"/>) ended after the current publication's snapshot was taken, so
+    /// the published files still carry listings that <see cref="LoadSnapshotAsync"/> now leaves out, and no catalog
+    /// change will ever trigger the republication. Meant for a periodic job (daily retention); returns whether it marked.
+    /// <para>Stateless: the current publication's <c>CreatedAt</c> is the instant its snapshot was taken (the publisher
+    /// passes the same time to both), so the sources whose window ended since then are exactly those with
+    /// <c>OfflineCutoff(published) &lt; COALESCE(LastSuccessAt, CreatedAt) &lt;= OfflineCutoff(now)</c>. Only a publishable
+    /// Offline source with a listing still in the grace period counts. Nothing is marked while the catalog is already
+    /// dirty (the pending publication takes the snapshot after <paramref name="now"/>) or before the first publication,
+    /// so repeated calls never bump the revision again. A source that turns Offline after its window already ended is a
+    /// status change, which its writer must mark itself.</para>
+    /// </summary>
+    public async Task<bool> MarkDirtyIfOfflineExpiredAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var o = options.Value;
+        await using var c = await db.OpenAsync(ct);
+        var (clean, publishedAt) = await c.QuerySingleAsync<(bool Clean, DateTime? PublishedAt)>(new CommandDefinition("""
+            SELECT cs.DirtySince IS NULL,
+                   (SELECT p.CreatedAt FROM Publications p WHERE p.State = @current ORDER BY p.Id DESC LIMIT 1)
+            FROM CatalogState cs WHERE cs.Id = 1
+            """, new { current = nameof(PublicationState.Current) }, cancellationToken: ct));
+        if (!clean || publishedAt is not { } published) return false;
+
+        var lower = o.OfflineCutoff(Utc(published));
+        var upper = o.OfflineCutoff(now);
+        if (upper <= lower) return false;
+
+        var expired = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
+            SELECT s.Id FROM Sources s
+            WHERE s.Status = @offline
+              AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
+              AND s.RightsState = 'Permitted'
+              AND COALESCE(s.LastSuccessAt, s.CreatedAt) > @lower AND COALESCE(s.LastSuccessAt, s.CreatedAt) <= @upper
+              AND EXISTS (SELECT 1 FROM VersionSources vs WHERE vs.SourceId = s.Id AND vs.Eligibility = 'Eligible'
+                          AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace))
+            ORDER BY s.Id LIMIT 1
+            """, new
+            {
+                offline = nameof(SourceStatus.Offline),
+                lower,
+                upper,
+                grace = now.UtcDateTime.AddDays(-o.AbsentGraceDays),
+            }, cancellationToken: ct));
+        if (expired is null) return false;
+
+        // Re-checked under the row lock: a change marked meanwhile keeps its own (earlier) dirty time and revision.
+        return await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE CatalogState SET Revision = Revision + 1, DirtySince = @now, UpdatedAt = @now WHERE Id = 1 AND DirtySince IS NULL",
+            new { now = now.UtcDateTime }, cancellationToken: ct)) > 0;
     }
 
     /// <summary>
