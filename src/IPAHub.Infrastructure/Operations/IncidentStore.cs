@@ -85,19 +85,28 @@ public sealed class IncidentStore(Db db, ILogger<IncidentStore> log) : IDatabase
         return RecordResolvedAsync(condition, outage.Since, outage.LastFailureAt, outage.RecoveredAt, ct);
     }
 
-    public async Task<IReadOnlyList<DatabaseAlertChannel>> ListAlertChannelsAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<DatabaseAlertChannel>> ListAlertChannelsAsync(CancellationToken ct) =>
+        (await ListAlertChannelRecordsAsync(ct))
+        .Where(r => !string.IsNullOrWhiteSpace(r.SecretRef))
+        .Select(r => new DatabaseAlertChannel { Kind = r.Kind, SecretRef = r.SecretRef!, Target = r.Target })
+        .ToList();
+
+    /// <summary>Enabled channels with an enabled subscription (event and filter) that a critical database incident would
+    /// notify, with their encrypted stored secret and SecretRef fallback, one row per channel.</summary>
+    public async Task<IReadOnlyList<AlertChannelRecord>> ListAlertChannelRecordsAsync(CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
         var rows = await c.QueryAsync<AlertChannelRow>(new CommandDefinition("""
-            SELECT ch.Id, ch.Kind, ch.SecretRef, ch.Target, s.FilterJson FROM Subscriptions s
+            SELECT ch.Id, ch.Kind, ch.SecretRef, ch.SecretCiphertext, ch.Target, s.FilterJson FROM Subscriptions s
             JOIN NotificationChannels ch ON ch.Id = s.ChannelId
             WHERE s.IsEnabled = 1 AND ch.IsEnabled = 1 AND s.EventType IN @types
-            ORDER BY ch.Id
+            ORDER BY ch.Id, s.Id
             """, new { types = NotificationEvents.MatchingSubscriptions(NotificationEvents.IncidentOpened) }, cancellationToken: ct));
         return rows
             .Where(r => Matches(r.FilterJson, IncidentKinds.DatabaseUnavailable, IncidentSeverity.Critical))
+            .Where(r => r.SecretCiphertext is { Length: > 0 } || !string.IsNullOrWhiteSpace(r.SecretRef))
             .DistinctBy(r => r.Id)
-            .Select(r => new DatabaseAlertChannel { Kind = r.Kind, SecretRef = r.SecretRef, Target = r.Target })
+            .Select(r => new AlertChannelRecord(r.Id, r.Kind, r.SecretRef, r.Target, r.SecretCiphertext))
             .ToList();
     }
 
@@ -105,7 +114,8 @@ public sealed class IncidentStore(Db db, ILogger<IncidentStore> log) : IDatabase
     {
         public long Id { get; set; }
         public string Kind { get; set; } = "";
-        public string SecretRef { get; set; } = "";
+        public string? SecretRef { get; set; }
+        public byte[]? SecretCiphertext { get; set; }
         public string? Target { get; set; }
         public string? FilterJson { get; set; }
     }

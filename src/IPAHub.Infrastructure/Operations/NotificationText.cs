@@ -4,10 +4,12 @@ using IPAHub.Domain;
 
 namespace IPAHub.Infrastructure.Operations;
 
+/// <summary>Event types emitted by the incident code (the same values as the admin contract's
+/// <see cref="Contracts.Admin.NotificationEvents"/>) and the subscription wildcards that match them.</summary>
 public static class NotificationEvents
 {
-    public const string IncidentOpened = "incident.opened";
-    public const string IncidentResolved = "incident.resolved";
+    public const string IncidentOpened = Contracts.Admin.NotificationEvents.IncidentOpened;
+    public const string IncidentResolved = Contracts.Admin.NotificationEvents.IncidentResolved;
     /// <summary>Subscription wildcards: every incident event, or every event.</summary>
     public const string AnyIncident = "incident.*";
     public const string Any = "*";
