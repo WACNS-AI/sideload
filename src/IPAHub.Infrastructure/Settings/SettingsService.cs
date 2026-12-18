@@ -150,7 +150,8 @@ public sealed class SettingsService(
     // ------------------------------------------------------------------ reset
 
     /// <summary>Deletes the database value; the setting returns to its configuration or default value. Resetting a setting
-    /// that has no database value (ExpectedVersion 0) changes nothing.</summary>
+    /// that has no database value (ExpectedVersion 0) changes nothing. Like a save, the value it returns to must satisfy
+    /// the cross-setting rules (<see cref="SettingsRegistry.Relations"/>); otherwise 400 on the field <c>key</c>.</summary>
     public async Task<SettingsResult<SettingDefinitionDto>> ResetAsync(ResetSettingRequest? req, AdminActor actor, CancellationToken ct)
     {
         if (req is null) return SettingsResult<SettingDefinitionDto>.Invalid("A request body is required.", "body");
@@ -170,6 +171,13 @@ public sealed class SettingsService(
                     throw AdminRejection.Conflict($"Setting '{d.Key}' is at version {currentVersion}, not {req.ExpectedVersion}; reload and retry.");
                 if (current is null) return 0;
 
+                // The value the setting falls back to must satisfy the same cross-setting rules a save does (for example
+                // resetting the Offline threshold below a Degraded threshold stored in the database).
+                var fallback = EffectiveValue(d, null);
+                var others = await ReadRowsAsync(c, tx, ct);
+                if (registry.CheckRelations(d.Key, fallback.Value, other => EffectiveValue(other, others.GetValueOrDefault(other.Key)).Value) is { } relationError)
+                    throw AdminRejection.Invalid($"Reset would set {d.Label} to {fallback.Value}: {relationError} Change the other setting first.");
+
                 var before = EffectiveValue(d, current);
                 await c.ExecuteAsync(new CommandDefinition("DELETE FROM SystemSettings WHERE `Key` = @key AND Version = @expected",
                     new { key = d.Key, expected = req.ExpectedVersion }, tx, cancellationToken: ct));
@@ -180,7 +188,7 @@ public sealed class SettingsService(
         }
         catch (AdminRejection r)
         {
-            return Rejected<SettingDefinitionDto>(r);
+            return Rejected<SettingDefinitionDto>(r, invalidField: "key");
         }
 
         return SettingsResult<SettingDefinitionDto>.Ok(ToDto(d, null));
@@ -229,9 +237,9 @@ public sealed class SettingsService(
         return AdminValidation.IsValidSettingKey(k) ? $"Setting '{k}' does not exist or cannot be changed here." : "Unknown setting.";
     }
 
-    private static SettingsResult<T> Rejected<T>(AdminRejection r) => r.Status switch
+    private static SettingsResult<T> Rejected<T>(AdminRejection r, string invalidField = "value") => r.Status switch
     {
-        AdminStatus.Invalid => SettingsResult<T>.Invalid(r.Message, "value"),
+        AdminStatus.Invalid => SettingsResult<T>.Invalid(r.Message, invalidField),
         AdminStatus.NotFound => SettingsResult<T>.NotFound(r.Message),
         _ => SettingsResult<T>.Conflict(r.Message),
     };

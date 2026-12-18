@@ -2,6 +2,7 @@ namespace IPAHub.Contracts.Admin;
 
 // Settings admin API (/api/v1/admin/settings, /api/v1/admin/system/restart). Only settings in the server's code
 // registry are listed or editable; internal SystemSettings rows (the rollback pin, shrink acceptances) never appear here.
+// A shrink acceptance is written only by POST /api/v1/admin/sources/{id}/accept-shrink.
 // Reads need admin.read; saves, resets and the restart need admin.owner. Every mutation carries a reason (3..1000
 // characters) and is audited with the value before and after.
 
@@ -48,6 +49,16 @@ public sealed record RestartRequest(string Reason);
 
 /// <summary>202 answer of POST /admin/system/restart.</summary>
 public sealed record RestartResponse(bool Restarting);
+
+/// <summary>POST /admin/sources/{id}/accept-shrink (admin.owner): accepts the suspicious shrink of one source now.
+/// <c>ContentHash</c> is the 64-character hexadecimal hash of the exact document to accept, as shown in the
+/// <c>suspicious_shrink</c> rejection message and the fetch history; the next fetch of that document is applied. Audited
+/// as <c>source.accept_shrink</c>. 404 for an unknown source.</summary>
+public sealed record AcceptShrinkRequest(string ContentHash, string Reason);
+
+/// <summary>200 answer of POST /admin/sources/{id}/accept-shrink. <c>FetchQueued</c> is true when an immediate fetch was
+/// queued (approved, polled sources only); otherwise the acceptance applies at the source's next fetch.</summary>
+public sealed record ShrinkAcceptanceDto(long SourceId, string ContentHash, bool FetchQueued);
 
 /// <summary>Values of <see cref="SettingDefinitionDto.Type"/>.</summary>
 public static class SettingTypes

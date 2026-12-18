@@ -19,7 +19,7 @@ public static class AdminEndpoints
         MapSources(admin);
         MapCatalog(admin);
         MapOperations(admin);
-        AdminSettingsEndpoints.MapSettings(admin); // GET/PUT /settings, POST /settings/reset, POST /system/restart
+        AdminSettingsEndpoints.MapSettings(admin); // GET/PUT /settings, POST /settings/reset, POST /system/restart, POST /sources/{id}/accept-shrink
         return app;
     }
 

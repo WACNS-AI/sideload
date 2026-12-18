@@ -1,3 +1,4 @@
+using IPAHub.Application.Ingestion;
 using IPAHub.Application.Publication;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Settings;
@@ -92,24 +93,25 @@ public sealed class SystemSettingsProviderTests
     [Fact]
     public async Task Refresh_reads_rows_only_when_the_fingerprint_changed_and_monitors_see_the_change()
     {
+        const string perHour = "DownloadChecks:MaxPerHour"; // live
         var store = new FakeStore();
         var (config, layer) = Build(store);
         var services = new ServiceCollection();
-        services.AddOptions<PublicationOptions>().Bind(config.GetSection(PublicationOptions.Section));
+        services.AddOptions<DownloadCheckOptions>().Bind(config.GetSection(DownloadCheckOptions.Section));
         services.AddSingleton<IConfiguration>(config);
         await using var sp = services.BuildServiceProvider();
-        var monitor = sp.GetRequiredService<IOptionsMonitor<PublicationOptions>>();
+        var monitor = sp.GetRequiredService<IOptionsMonitor<DownloadCheckOptions>>();
         var changes = 0;
         using var _ = monitor.OnChange(_ => changes++);
-        Assert.Equal("From config", monitor.CurrentValue.RepositoryName);
+        Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
 
         Assert.False(await layer.RefreshAsync(CancellationToken.None));
         Assert.Equal(1, store.RowReads); // only the start-up load read rows
 
-        store.Set("Publication:RepositoryName", "From database");
+        store.Set(perHour, "42");
         Assert.True(await layer.RefreshAsync(CancellationToken.None));
         Assert.Equal(2, store.RowReads);
-        Assert.Equal("From database", monitor.CurrentValue.RepositoryName);
+        Assert.Equal(42, monitor.CurrentValue.MaxPerHour);
         Assert.True(changes >= 1);
 
         // A change to a row that is not a registry key is invisible to the fingerprint.
@@ -117,35 +119,106 @@ public sealed class SystemSettingsProviderTests
         Assert.False(await layer.RefreshAsync(CancellationToken.None));
         Assert.Equal(2, store.RowReads);
 
-        // Reset (row deleted): back to configuration.
-        store.Delete("Publication:RepositoryName");
+        // Reset (row deleted): back to the default.
+        store.Delete(perHour);
         Assert.True(await layer.RefreshAsync(CancellationToken.None));
-        Assert.Equal("From config", monitor.CurrentValue.RepositoryName);
+        Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
 
-        // The start-up snapshot does not move: it is what restart-only consumers still use.
+        // The start-up snapshot does not move.
         Assert.Empty(layer.StartupValues!);
     }
 
+    /// <summary>
+    /// Regression: the refresh used to put restart-only values into the live configuration, so an options class first
+    /// read after start-up (a Lazy, or IOptions&lt;T&gt; resolved on demand) picked up a value saved after start-up without a
+    /// restart, and kept it after a reset while the settings page reported nothing pending.
+    /// </summary>
     [Fact]
-    public async Task An_unreachable_database_at_start_up_does_not_fail_and_later_refreshes_recover()
+    public async Task Restart_only_values_saved_after_start_up_stay_out_of_the_configuration_until_a_restart()
+    {
+        const string grace = "Publication:PreviousGenerationGraceSeconds"; // restart-only, read on demand
+        const string depth = "Ingestion:MaxJsonDepth";                     // restart-only, IOptions<IngestionOptions>
+        var store = new FakeStore();
+        var (config, layer) = Build(store); // no rows at start-up
+        var services = new ServiceCollection();
+        services.AddOptions<IngestionOptions>().Bind(config.GetSection(IngestionOptions.Section));
+        services.AddSingleton<IConfiguration>(config);
+        await using var sp = services.BuildServiceProvider();
+
+        store.Set(grace, "600");
+        store.Set(depth, "100");
+        Assert.False(await layer.RefreshAsync(CancellationToken.None)); // nothing live changed: no reload
+        Assert.Equal("100", layer.Values[depth]);                        // read, but not applied
+
+        // First reads after the save: still the start-up values.
+        Assert.Null(config[grace]);
+        Assert.Equal(48, sp.GetRequiredService<IOptions<IngestionOptions>>().Value.MaxJsonDepth);
+        Assert.Equal("48", config[depth]);
+
+        // Reset: still the start-up values, which is what the process runs with.
+        store.Delete(grace);
+        store.Delete(depth);
+        Assert.False(await layer.RefreshAsync(CancellationToken.None));
+        Assert.Null(config[grace]);
+        Assert.Equal("48", config[depth]);
+
+        // IConfigurationRoot.Reload re-runs Load: still frozen.
+        store.Set(depth, "100");
+        ((IConfigurationRoot)config).Reload();
+        Assert.Equal("48", config[depth]);
+    }
+
+    [Fact]
+    public async Task A_restart_only_value_present_at_start_up_keeps_that_value_after_a_change_or_a_reset()
+    {
+        const string depth = "Ingestion:MaxJsonDepth";
+        const string perHour = "DownloadChecks:MaxPerHour";
+        var store = new FakeStore();
+        store.Set(depth, "100");
+        var (config, layer) = Build(store);
+        Assert.Equal("100", config[depth]);
+
+        store.Set(depth, "120");
+        store.Set(perHour, "42"); // a live change in the same refresh still applies
+        Assert.True(await layer.RefreshAsync(CancellationToken.None));
+        Assert.Equal("100", config[depth]);
+        Assert.Equal("42", config[perHour]);
+
+        var services = new ServiceCollection();
+        services.AddOptions<IngestionOptions>().Bind(config.GetSection(IngestionOptions.Section));
+        await using var sp = services.BuildServiceProvider();
+        Assert.Equal(100, sp.GetRequiredService<IOptions<IngestionOptions>>().Value.MaxJsonDepth);
+
+        store.Delete(depth);
+        await layer.RefreshAsync(CancellationToken.None);
+        Assert.Equal("100", config[depth]);
+        Assert.Equal(new Dictionary<string, string> { [depth] = "100" }, layer.StartupValues);
+    }
+
+    [Fact]
+    public async Task An_unreachable_database_at_start_up_does_not_fail_and_later_refreshes_recover_live_settings_only()
     {
         var store = new FakeStore { Down = true };
         store.Down = false;
-        store.Set("Ingestion:MaxJsonDepth", "100");
+        store.Set("Ingestion:MaxJsonDepth", "100");     // restart-only
+        store.Set("DownloadChecks:MaxPerHour", "42");   // live
         store.Down = true;
 
         var (config, layer) = Build(store); // must not throw
 
         Assert.Equal("48", config["Ingestion:MaxJsonDepth"]); // configuration and defaults apply
+        Assert.Null(config["DownloadChecks:MaxPerHour"]);
         Assert.Null(layer.StartupValues);
         Assert.True(layer.LastAttemptFailed);
         Assert.False(await layer.RefreshAsync(CancellationToken.None)); // still down: no exception, nothing changes
 
         store.Down = false;
         Assert.True(await layer.RefreshAsync(CancellationToken.None));
-        Assert.Equal("100", config["Ingestion:MaxJsonDepth"]);
+        Assert.Equal("42", config["DownloadChecks:MaxPerHour"]);
+        // The process started without the database values: restart-only ones wait for a restart.
+        Assert.Equal("48", config["Ingestion:MaxJsonDepth"]);
         Assert.False(layer.LastAttemptFailed);
-        Assert.Null(layer.StartupValues); // the process did not start with the database values
+        Assert.Null(layer.StartupValues);
     }
 
     [Fact]

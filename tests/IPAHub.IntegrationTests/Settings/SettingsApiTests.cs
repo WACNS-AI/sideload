@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using static IPAHub.IntegrationTests.Admin.AdminTestData;
 
@@ -34,13 +35,18 @@ public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixtu
 
     private sealed class Host : IDisposable
     {
-        public Host(MySqlFixture db)
+        /// <param name="withoutRefresher">Removes the 15 s background refresh of the database layer, so a test that calls
+        /// RefreshAsync itself is not raced by it.</param>
+        public Host(MySqlFixture db, bool withoutRefresher = false)
         {
             Inner = new HostFactory(db);
             Factory = Inner.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
             {
                 s.RemoveAll<IApplicationRestarter>();
                 s.AddSingleton<IApplicationRestarter>(Restarter);
+                if (withoutRefresher)
+                    foreach (var refresher in s.Where(d => d.ServiceType == typeof(IHostedService) && d.ImplementationType == typeof(SystemSettingsRefresher)).ToList())
+                        s.Remove(refresher);
             }));
             Owner = Client(Factory, "owner-user", "Owner");
             Operator = Client(Factory, "op-user", "Operator");
@@ -270,8 +276,11 @@ public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixtu
     public async Task The_database_layer_is_attached_at_start_up_and_refreshes_live_consumers()
     {
         await ClearAsync(PerHour, "DownloadChecks:Enabled");
-        using var host = new Host(db);
+        // Regression: with the host's own refresher running, a tick between the PUT and RefreshAsync applied the change
+        // first and RefreshAsync returned false now and then.
+        using var host = new Host(db, withoutRefresher: true);
         var owner = host.Owner;
+        Assert.DoesNotContain(host.Factory.Services.GetServices<IHostedService>(), h => h is SystemSettingsRefresher);
         var config = host.Factory.Services.GetRequiredService<IConfiguration>();
         var layer = SystemSettingsConfiguration.Find(config);
         Assert.NotNull(layer);
@@ -288,6 +297,106 @@ public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixtu
         await (await owner.PostAsJsonAsync(Base + "/settings/reset", new { key = PerHour, expectedVersion = 1, reason = "back" })).JsonAsync(HttpStatusCode.OK);
         Assert.True(await layer.RefreshAsync(CancellationToken.None));
         Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
+    }
+
+    [MySqlFact]
+    public async Task The_host_runs_the_settings_refresher()
+    {
+        using var host = new Host(db);
+        Assert.Contains(host.Factory.Services.GetServices<IHostedService>(), h => h is SystemSettingsRefresher);
+    }
+
+    /// <summary>Regression: reset skipped the cross-setting rules a save enforces, so resetting the Offline threshold to its
+    /// configured 6 left a stored Degraded threshold of 50 above it.</summary>
+    [MySqlFact]
+    public async Task Reset_is_refused_when_the_value_it_returns_to_breaks_a_relation()
+    {
+        const string offline = "Ingestion:OfflineAfterFailures";
+        const string degraded = "Ingestion:DegradedAfterFailures";
+        await ClearAsync(offline, degraded);
+        try
+        {
+            using var host = new Host(db);
+            await (await Put(host.Owner, new { key = offline, value = "100", expectedVersion = 0, reason = "patient" })).JsonAsync(HttpStatusCode.OK);
+            await (await Put(host.Owner, new { key = degraded, value = "50", expectedVersion = 0, reason = "patient too" })).JsonAsync(HttpStatusCode.OK);
+            var resets = await AuditCountAsync(db.Db, SettingsService.ResetAction, offline);
+
+            await AssertInvalidAsync(await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = offline, expectedVersion = 1, reason = "back" }), "key");
+            Assert.Equal("100", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @k", new { k = offline }));
+            Assert.Equal(resets, await AuditCountAsync(db.Db, SettingsService.ResetAction, offline));
+
+            // In the other order both resets go through (2 < 100, then 2 < 6).
+            await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = degraded, expectedVersion = 1, reason = "back" })).JsonAsync(HttpStatusCode.OK);
+            var reset = await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = offline, expectedVersion = 1, reason = "back" }))
+                .JsonAsync(HttpStatusCode.OK);
+            Assert.Equal("6", reset.GetProperty("currentValue").GetString());
+        }
+        finally
+        {
+            await ClearAsync(offline, degraded);
+        }
+    }
+
+    // ------------------------------------------------------------------ shrink acceptance
+
+    private static string Hash(char c) => new(c, 64);
+
+    private static Task<HttpResponseMessage> AcceptShrink(HttpClient c, long sourceId, object body) => c.PostJson($"/sources/{sourceId}/accept-shrink", body);
+
+    [MySqlFact]
+    public async Task The_owner_accepts_a_suspicious_shrink_and_the_ingestion_store_sees_it()
+    {
+        var sourceId = await SourceAsync(db.Db);
+        var state = new IPAHub.Infrastructure.Persistence.IngestionStateStore(db.Db);
+        using var host = new Host(db);
+
+        var accepted = await (await AcceptShrink(host.Owner, sourceId, new { contentHash = " " + Hash('A') + " ", reason = "upstream removed apps" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(Hash('a'), accepted.GetProperty("contentHash").GetString());
+        Assert.True(accepted.GetProperty("fetchQueued").GetBoolean());
+        Assert.Equal(Hash('a'), await state.GetShrinkAcceptanceAsync(sourceId, CancellationToken.None));
+        Assert.Equal(1, await ScalarAsync<long>(db.Db,
+            "SELECT COUNT(*) FROM ScheduledJobs WHERE JobType = 'FetchSource' AND EntityId = @sourceId", new { sourceId }));
+
+        // A later document: the acceptance moves to it, and both writes are audited.
+        await (await AcceptShrink(host.Owner, sourceId, new { contentHash = Hash('b'), reason = "upstream removed more" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(Hash('b'), await state.GetShrinkAcceptanceAsync(sourceId, CancellationToken.None));
+        Assert.Equal(2, await AuditCountAsync(db.Db, ShrinkAcceptanceService.AcceptAction, sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        Assert.Equal($"{Hash('a')}|{Hash('b')}", await ScalarAsync<string>(db.Db, """
+            SELECT CONCAT_WS('|', JSON_UNQUOTE(JSON_EXTRACT(BeforeJson, '$.contentHash')), JSON_UNQUOTE(JSON_EXTRACT(AfterJson, '$.contentHash')))
+            FROM AuditLogs WHERE Action = @action AND TargetId = @id ORDER BY Id DESC LIMIT 1
+            """, new { action = ShrinkAcceptanceService.AcceptAction, id = sourceId.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
+
+        // Still an internal row: never on the settings page.
+        var page = await (await host.Owner.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.DoesNotContain(page.GetProperty("settings").EnumerateArray(),
+            x => x.GetProperty("key").GetString()!.StartsWith("Ingestion:AcceptShrink", StringComparison.Ordinal));
+    }
+
+    [MySqlFact]
+    public async Task Accepting_a_shrink_of_a_source_that_is_not_polled_queues_no_fetch()
+    {
+        var sourceId = await SourceAsync(db.Db, IPAHub.Domain.SourceStatus.Disabled);
+        using var host = new Host(db);
+        var accepted = await (await AcceptShrink(host.Owner, sourceId, new { contentHash = Hash('c'), reason = "accept before resuming" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.False(accepted.GetProperty("fetchQueued").GetBoolean());
+        Assert.Equal(0, await ScalarAsync<long>(db.Db, "SELECT COUNT(*) FROM ScheduledJobs WHERE EntityId = @sourceId AND JobType = 'FetchSource'", new { sourceId }));
+    }
+
+    [MySqlFact]
+    public async Task Accepting_a_shrink_is_owner_only_and_validated()
+    {
+        var sourceId = await SourceAsync(db.Db);
+        using var host = new Host(db);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await AcceptShrink(host.Operator, sourceId, new { contentHash = Hash('d'), reason = "operator" })).StatusCode);
+        await AssertInvalidAsync(await AcceptShrink(host.Owner, sourceId, new { contentHash = "abc", reason = "short hash" }), "contentHash");
+        await AssertInvalidAsync(await AcceptShrink(host.Owner, sourceId, new { contentHash = new string('g', 64), reason = "not hex" }), "contentHash");
+        await AssertInvalidAsync(await AcceptShrink(host.Owner, sourceId, new { contentHash = Hash('d'), reason = "x" }), "reason");
+        await (await AcceptShrink(host.Owner, long.MaxValue - 7, new { contentHash = Hash('d'), reason = "no such source" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound);
+        Assert.Null(await new IPAHub.Infrastructure.Persistence.IngestionStateStore(db.Db).GetShrinkAcceptanceAsync(sourceId, CancellationToken.None));
     }
     [MySqlFact]
     public Task Database_values_reach_restart_only_consumers_without_start_up_migrations() => RestartOnlyConsumersAsync(migrateOnStart: false);

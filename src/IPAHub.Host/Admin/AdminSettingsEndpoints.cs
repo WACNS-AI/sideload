@@ -6,8 +6,9 @@ using IPAHub.Infrastructure.Settings;
 namespace IPAHub.Host.Admin;
 
 /// <summary>
-/// Settings and restart routes of the admin API (mapped under /api/v1/admin by <see cref="AdminEndpoints"/>): reading
-/// needs admin.read, saving, resetting and restarting need admin.owner. Cookie sessions send the CSRF header like every
+/// Settings, restart and shrink acceptance routes of the admin API (mapped under /api/v1/admin by
+/// <see cref="AdminEndpoints"/>): reading needs admin.read; saving, resetting, restarting and accepting a shrink need
+/// admin.owner. Cookie sessions send the CSRF header like every
 /// admin mutation (enforced by the security module). A 400 is a validation problem whose <c>code</c> extension is
 /// <see cref="SettingErrorCodes.InvalidSetting"/> and whose <c>errors</c> name the offending field.
 /// </summary>
@@ -23,6 +24,11 @@ public static class AdminSettingsEndpoints
 
         g.MapPost("/settings/reset", async (ResetSettingRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
                 ToHttp(await svc.ResetAsync(body, AdminHttp.Actor(ctx), ct)))
+            .RequireAuthorization(Policies.Owner);
+
+        // The only write path of the internal shrink acceptance row (not a registry setting).
+        g.MapPost("/sources/{id:long}/accept-shrink", async (long id, AcceptShrinkRequest body, HttpContext ctx, ShrinkAcceptanceService svc,
+                CancellationToken ct) => ToHttp(await svc.AcceptAsync(id, body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Owner);
 
         g.MapPost("/system/restart", async (RestartRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>

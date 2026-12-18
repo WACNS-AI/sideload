@@ -36,6 +36,10 @@ public sealed class SystemSettingsConfigurationSource(SettingsRegistry registry,
 /// number outside its bounds is clamped to the nearest bound. An empty value of a nullable text option means "not set".
 /// A list value replaces the whole list of the lower layers.
 /// </para>
+/// <para>
+/// After start-up only live settings (<see cref="SettingDefinition.Live"/>) follow the database; restart-only settings
+/// keep their <see cref="StartupValues"/> value in the layer until the process restarts.
+/// </para>
 /// </summary>
 public sealed class SystemSettingsConfigurationProvider : ConfigurationProvider, IDisposable
 {
@@ -68,7 +72,8 @@ public sealed class SystemSettingsConfigurationProvider : ConfigurationProvider,
     /// the start-up load has failed (the process then runs on configuration and defaults).</summary>
     public IReadOnlyDictionary<string, string>? StartupValues { get; private set; }
 
-    /// <summary>Normalized database values currently in the layer, by key.</summary>
+    /// <summary>Normalized valid database values as last read, by key. Restart-only values among them reach the
+    /// configuration only after a restart (see <see cref="StartupValues"/>).</summary>
     public IReadOnlyDictionary<string, string> Values => _values;
 
     /// <summary>Whether the last load or refresh failed.</summary>
@@ -124,7 +129,6 @@ public sealed class SystemSettingsConfigurationProvider : ConfigurationProvider,
     private bool Apply(SettingsFingerprint fingerprint, IReadOnlyList<SettingRowData> rows, bool notify, bool startup)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var data = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
         {
             if (_registry.Find(row.Key) is not { } d) continue;
@@ -137,7 +141,6 @@ public sealed class SystemSettingsConfigurationProvider : ConfigurationProvider,
 
             if (check.Clamped) _log.LogWarning("Setting {Key}: the database value is out of bounds and was clamped to {Value}", d.Key, check.Value);
             values[d.Key] = check.Value!;
-            Emit(d, check.Value!, data);
         }
 
         if (_failing) _log.LogInformation("System settings read from the database again ({Count} values)", values.Count);
@@ -145,6 +148,18 @@ public sealed class SystemSettingsConfigurationProvider : ConfigurationProvider,
         _fingerprint = fingerprint;
         LastLoadedAt = _clock.GetUtcNow();
         if (startup) StartupValues = values;
+
+        // Live settings take the database value as it is now. A restart-only setting keeps the value the process started
+        // with (or stays out of the layer when it had none, or when the start-up load failed) until the next restart, so a
+        // consumer that first reads its options after start-up sees the same value as one that read them at start-up,
+        // and the settings page's "restart pending" stays true until the restart.
+        var data = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in _registry.Definitions)
+        {
+            var value = startup || d.Live ? values.GetValueOrDefault(d.Key) : StartupValues?.GetValueOrDefault(d.Key);
+            if (value is not null) Emit(d, value, data);
+        }
+
         var changed = !SameData(Data, data);
         _values = values;
         if (!changed) return false;
