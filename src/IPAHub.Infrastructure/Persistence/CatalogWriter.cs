@@ -165,8 +165,6 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var moderation = await ModerationScope.LoadAsync(c, tx, sourceId, bundles, merges, ct);
 
         var displayMode = new Dictionary<long, DisplayMode>();
-        // The display provider of each application after the display step: it may correct the metadata of the versions.
-        var providers = new Dictionary<long, long?>();
         // This source's tags per application it lists in this batch (an empty set removes the tags it stated before).
         var tagsByApp = new SortedDictionary<long, SortedSet<int>>();
         var seenVersions = new HashSet<long>();
@@ -202,7 +200,6 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 }, tx, cancellationToken: ct));
                 n.NewApps++;
                 displayMode[appId] = DisplayMode.Replace;
-                providers[appId] = sourceId;
                 if (display.Screenshots.Count > 0) await ReplaceScreenshotsAsync(c, tx, appId, sourceId, display.Screenshots, ct);
                 continue;
             }
@@ -219,7 +216,6 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 var decision = DisplayPrecedence.Decide(found.Current, found.ProviderPublishable, found.ProviderAuthoritative,
                     display, sourceId, publishable, authoritative, publishableListing, id => suppliers.GetValueOrDefault(id));
                 displayMode[appId] = decision.Mode;
-                providers[appId] = decision.Display.DisplaySourceId;
                 if (decision.Display != found.Current)
                 {
                     var d = decision.Display;
@@ -328,12 +324,14 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 else
                 {
                     // Unknown fields are filled by any source; a known value is corrected only by the version's authority
-                    // (its only current source, or the application's display provider), so two sources that disagree
-                    // never flip it back and forth. The other sources are asked about only when a correction is offered.
+                    // (its only current source, or the application's display provider: Replace, so a provider that lost
+                    // the right to publish while a publishable source lists the application is not one), so two sources
+                    // that disagree never flip it back and forth. The other sources are asked about only when a
+                    // correction is offered.
                     var stored = existing.Metadata;
                     var after = VersionMetadata.Merge(stored, incoming, correct: false);
                     if (VersionMetadata.Merge(stored, incoming, correct: true) is var corrected && corrected != after
-                        && (providers.GetValueOrDefault(appId) == sourceId || !await OtherSourceListsAsync(c, tx, existing.Id, sourceId, ct)))
+                        && (displayMode[appId] == DisplayMode.Replace || !await OtherSourceListsAsync(c, tx, existing.Id, sourceId, ct)))
                         after = corrected;
                     if (after == stored)
                         await c.ExecuteAsync(new CommandDefinition(

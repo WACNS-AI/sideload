@@ -30,15 +30,15 @@ CREATE TABLE ApplicationTagSources (
   CONSTRAINT FK_ApplicationTagSources_Source FOREIGN KEY (SourceId) REFERENCES Sources (Id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 ;;
--- Existing tags were recorded without their source: attribute each to every source that lists the application now, so
--- none disappears before its sources are observed again. Each source's next observation then replaces its own set.
+-- Existing tags were recorded without their source: attribute each to every source that lists (or listed) the application,
+-- so none disappears before its sources are observed again. Each source's next observation then replaces its own set; the
+-- tags of a source that no longer lists the application leave at the application's next observation.
 INSERT IGNORE INTO ApplicationTagSources (ApplicationId, TagId, SourceId)
 SELECT DISTINCT at.ApplicationId, at.TagId, vs.SourceId
 FROM ApplicationTags at
 JOIN Variants v ON v.ApplicationId = at.ApplicationId
 JOIN Versions ver ON ver.VariantId = v.Id
 JOIN VersionSources vs ON vs.VersionId = ver.Id
-WHERE vs.AbsentSince IS NULL
 ;;
 -- Release dates more than two days in the future were accepted from upstreams (up to two years) and pinned their builds
 -- as the newest. They are upstream errors: unknown, as the source adapters now read them (JsonRead.MaxFutureSkew).

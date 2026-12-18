@@ -211,6 +211,24 @@ public sealed class CatalogWriterFixesTests(MySqlFixture db) : IClassFixture<MyS
     }
 
     [MySqlFact]
+    public async Task A_provider_that_lost_its_rights_does_not_correct_versions_a_publishable_source_lists()
+    {
+        var provider = await SourceAsync();
+        var mirror = await SourceAsync();
+        var bundle = Unique("revoked");
+        var providerUrl = $"https://dl.example.com/{bundle}/1.0.ipa";
+        await ApplyAsync(provider, Listing(bundle, Ver(providerUrl, Nov1, "14.0", "Provider notes")));
+        await ApplyAsync(mirror, Listing(bundle, Ver($"https://mirror.example.com/{bundle}/1.0.ipa", Nov1, "14.0")));
+        Assert.Equal(provider.Id, (await DisplayAsync(bundle))!.DisplaySourceId);
+
+        await ExecuteAsync("UPDATE Sources SET RightsState = 'Revoked' WHERE Id = @id", new { id = provider.Id });
+        await ApplyAsync(provider, Listing(bundle, Ver(providerUrl, new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero), "16.0", "Rewritten notes")));
+
+        var v = (await VersionAsync(bundle))!;
+        Assert.Equal((Nov1.UtcDateTime, "14.0", "Provider notes"), (v.ReleaseDate!.Value, v.MinOS, v.Changelog));
+    }
+
+    [MySqlFact]
     public async Task A_changed_link_size_is_published()
     {
         var src = await SourceAsync();
