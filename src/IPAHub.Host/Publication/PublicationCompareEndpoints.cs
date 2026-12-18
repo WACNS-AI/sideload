@@ -4,6 +4,7 @@ using System.Text.Json;
 using IPAHub.Application.Ports;
 using IPAHub.Host.Admin;
 using IPAHub.Host.Shared;
+using Microsoft.OpenApi;
 
 namespace IPAHub.Host.Publication;
 
@@ -32,9 +33,40 @@ public static class PublicationCompareEndpoints
             .WithName("ComparePublications")
             .Produces<PublicationCompareDto>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status409Conflict);
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .AddOpenApiOperationTransformer((operation, _, _) =>
+            {
+                DescribeIdParameters(operation);
+                return Task.CompletedTask;
+            });
         return app;
+    }
+
+    /// <summary>The ids bind as strings so that a missing or malformed one gets this endpoint's own 400; the document
+    /// describes what the contract requires: both present, positive 64-bit integers.</summary>
+    internal static void DescribeIdParameters(OpenApiOperation operation)
+    {
+        operation.Parameters ??= [];
+        foreach (var (name, description) in new[] { ("from", "Id of the publication to compare from."), ("to", "Id of the publication to compare to.") })
+        {
+            var described = new OpenApiParameter
+            {
+                Name = name,
+                In = ParameterLocation.Query,
+                Required = true,
+                Description = description,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.Integer, Format = "int64", Minimum = "1" },
+            };
+            var index = -1;
+            for (var i = 0; i < operation.Parameters.Count; i++)
+                if (operation.Parameters[i].In == ParameterLocation.Query && string.Equals(operation.Parameters[i].Name, name, StringComparison.Ordinal))
+                    index = i;
+            if (index >= 0) operation.Parameters[index] = described;
+            else operation.Parameters.Add(described);
+        }
     }
 
     internal static async Task<IResult> CompareAsync(string? from, string? to, IPublicationRepository publications, IPublicationStore store,

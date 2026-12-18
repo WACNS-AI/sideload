@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Dapper;
 using IPAHub.Application.Ports;
+using IPAHub.Host.Publication;
 using IPAHub.Infrastructure.Storage;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
@@ -293,6 +294,125 @@ public sealed class PublicationEndpointTests(MySqlFixture db) : IClassFixture<My
             Assert.Equal(HttpStatusCode.NotModified, byDate.StatusCode);
             Assert.Empty(await byDate.Content.ReadAsByteArrayAsync());
         }
+    }
+
+    /// <summary>Sends <paramref name="method"/> with raw conditional headers (sent as written, even when malformed).</summary>
+    private static HttpRequestMessage Raw(HttpMethod method, string url, string? acceptEncoding, params (string Name, string Value)[] headers)
+    {
+        var req = new HttpRequestMessage(method, url);
+        if (acceptEncoding is not null) req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(acceptEncoding));
+        foreach (var (name, value) in headers) Assert.True(req.Headers.TryAddWithoutValidation(name, value), name);
+        return req;
+    }
+
+    [MySqlFact]
+    public async Task Get_and_head_answer_every_precondition_with_the_same_status()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var store = factory.Services.GetRequiredService<IPublicationStore>();
+        var gen = NewGeneration("p1");
+        const string body = "{\"apps\":[\"precondition\"]}";
+        await PublishAsync(store, gen, DateTimeOffset.UtcNow, ("repo.json", body));
+
+        foreach (var url in new[] { "/repo.json", $"/g/{gen}/repo.json" })
+        foreach (var coding in new string?[] { null, "br" })
+        {
+            using var plain = await SendAsync(client, Raw(HttpMethod.Get, url, coding));
+            Assert.Equal(HttpStatusCode.OK, plain.StatusCode);
+            var tag = plain.Headers.ETag!.Tag;
+            var lastModified = plain.Content.Headers.LastModified!.Value;
+            string Date(DateTimeOffset d) => d.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+            (string Case, HttpStatusCode Expected, (string, string)[] Headers)[] cases =
+            [
+                ("If-Match matches", HttpStatusCode.OK, [("If-Match", tag)]),
+                ("If-Match *", HttpStatusCode.OK, [("If-Match", "*")]),
+                ("If-Match other", HttpStatusCode.PreconditionFailed, [("If-Match", "\"nomatch\"")]),
+                ("If-Match weak (strong comparison)", HttpStatusCode.PreconditionFailed, [("If-Match", "W/" + tag)]),
+                ("If-Match one of several", HttpStatusCode.OK, [("If-Match", "\"nomatch\", " + tag)]),
+                ("If-Unmodified-Since older", HttpStatusCode.PreconditionFailed, [("If-Unmodified-Since", Date(lastModified.AddSeconds(-1)))]),
+                ("If-Unmodified-Since equal", HttpStatusCode.OK, [("If-Unmodified-Since", Date(lastModified))]),
+                ("If-Unmodified-Since unparsable", HttpStatusCode.OK, [("If-Unmodified-Since", "not a date")]),
+                // RFC 9110 §13.2.2: a passing If-Match makes If-Unmodified-Since irrelevant.
+                ("If-Match passes, If-Unmodified-Since ignored", HttpStatusCode.OK,
+                    [("If-Match", tag), ("If-Unmodified-Since", Date(lastModified.AddSeconds(-1)))]),
+                // If-Match is evaluated before If-None-Match.
+                ("If-Match fails before If-None-Match", HttpStatusCode.PreconditionFailed, [("If-Match", "\"nomatch\""), ("If-None-Match", tag)]),
+                ("If-None-Match decides over an older date", HttpStatusCode.NotModified,
+                    [("If-None-Match", tag), ("If-Modified-Since", Date(lastModified.AddSeconds(-1)))]),
+                ("If-None-Match other with a satisfied date", HttpStatusCode.OK, [("If-None-Match", "\"other\""), ("If-Modified-Since", Date(lastModified))]),
+                // An If-None-Match that does not parse is absent: the date decides, for both methods.
+                ("If-None-Match unparsable, satisfied date", HttpStatusCode.NotModified, [("If-None-Match", "foo"), ("If-Modified-Since", Date(lastModified))]),
+                ("If-None-Match unparsable, older date", HttpStatusCode.OK,
+                    [("If-None-Match", "foo"), ("If-Modified-Since", Date(lastModified.AddSeconds(-1)))]),
+                ("If-Match unparsable", HttpStatusCode.OK, [("If-Match", "foo")]),
+            ];
+
+            foreach (var (name, expected, headers) in cases)
+            {
+                using var get = await SendAsync(client, Raw(HttpMethod.Get, url, coding, headers));
+                using var head = await SendAsync(client, Raw(HttpMethod.Head, url, coding, headers));
+                var label = $"{name} ({url}, {coding ?? "identity"})";
+                Assert.True(expected == get.StatusCode, $"GET {label}: {(int)get.StatusCode}");
+                Assert.True(expected == head.StatusCode, $"HEAD {label}: {(int)head.StatusCode}");
+                Assert.Equal(plain.Headers.ETag, get.Headers.ETag);
+                Assert.Equal(get.Headers.ETag, head.Headers.ETag);
+                Assert.Equal(get.Headers.GetValues("X-Generation"), head.Headers.GetValues("X-Generation"));
+                if (expected == HttpStatusCode.OK)
+                {
+                    Assert.Equal(await plain.Content.ReadAsByteArrayAsync(), await get.Content.ReadAsByteArrayAsync());
+                    Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+                    Assert.Equal(get.Content.Headers.ContentLength, head.Content.Headers.ContentLength);
+                    Assert.Equal(lastModified, get.Content.Headers.LastModified);
+                    Assert.Equal(lastModified, head.Content.Headers.LastModified);
+                }
+            }
+        }
+    }
+}
+
+/// <summary>The precondition evaluation on its own: RFC 9110 §13.2.2 order, against the given clock.</summary>
+public sealed class PublicationPreconditionTests
+{
+    private static readonly Microsoft.Net.Http.Headers.EntityTagHeaderValue Tag = new("\"abc\"");
+    private static readonly DateTimeOffset Modified = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
+    private static PublicationEndpoints.Precondition Evaluate(DateTimeOffset now, params (string Name, string Value)[] headers)
+    {
+        var ctx = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        ctx.Request.Method = "GET";
+        foreach (var (name, value) in headers) ctx.Request.Headers[name] = value;
+        return PublicationEndpoints.EvaluatePreconditions(ctx.Request, Tag, Modified, now);
+    }
+
+    private static string Date(DateTimeOffset d) => d.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+    [Fact]
+    public void Follows_the_rfc_order_and_treats_unparsable_headers_as_absent()
+    {
+        var now = Modified.AddDays(1);
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now));
+        Assert.Equal(PublicationEndpoints.Precondition.Failed, Evaluate(now, ("If-Match", "\"x\"")));
+        Assert.Equal(PublicationEndpoints.Precondition.Failed, Evaluate(now, ("If-Match", "W/\"abc\"")));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now, ("If-Match", "\"abc\""), ("If-Unmodified-Since", Date(Modified.AddHours(-1)))));
+        Assert.Equal(PublicationEndpoints.Precondition.Failed, Evaluate(now, ("If-Unmodified-Since", Date(Modified.AddHours(-1)))));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now, ("If-Unmodified-Since", Date(Modified))));
+        Assert.Equal(PublicationEndpoints.Precondition.NotModified, Evaluate(now, ("If-None-Match", "W/\"abc\"")));
+        Assert.Equal(PublicationEndpoints.Precondition.NotModified, Evaluate(now, ("If-None-Match", "*")));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now, ("If-None-Match", "\"x\""), ("If-Modified-Since", Date(Modified))));
+        Assert.Equal(PublicationEndpoints.Precondition.NotModified, Evaluate(now, ("If-None-Match", "foo"), ("If-Modified-Since", Date(Modified))));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now, ("If-Match", "foo")));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(now, ("If-Modified-Since", Date(Modified.AddSeconds(-1)))));
+    }
+
+    [Fact]
+    public void A_date_in_the_future_of_the_given_clock_is_ignored()
+    {
+        // The injected clock decides what "the future" is, not the machine's clock.
+        var since = Modified.AddHours(1);
+        Assert.Equal(PublicationEndpoints.Precondition.NotModified, Evaluate(since, ("If-Modified-Since", Date(since))));
+        Assert.Equal(PublicationEndpoints.Precondition.Proceed, Evaluate(since.AddSeconds(-1), ("If-Modified-Since", Date(since))));
     }
 }
 

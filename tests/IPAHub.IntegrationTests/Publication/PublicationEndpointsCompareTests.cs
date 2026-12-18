@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Dapper;
@@ -7,9 +8,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Metadata;
 using Microsoft.AspNetCore.Routing;
 using IPAHub.Application.Ports;
+using IPAHub.Application.Publication;
 using IPAHub.Domain;
 using IPAHub.Host.Publication;
+using IPAHub.IntegrationTests.Admin;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace IPAHub.IntegrationTests.Publication;
@@ -133,6 +138,100 @@ public sealed class PublicationEndpointsCompareTests(MySqlFixture db) : IClassFi
         Assert.Equal(3, selfBody.GetProperty("summary").GetProperty("unchanged").GetInt32());
     }
 
+    private sealed class TwoEditions(long firstSource) : IEditionCatalog
+    {
+        public IReadOnlyList<EditionDefinition> Editions { get; } =
+        [
+            new("repo.json", "altstore", new ExportFilter { Key = "all" }),
+            new("repo.first.json", "altstore", new ExportFilter { Key = "first", SourceIds = new HashSet<long> { firstSource } }),
+        ];
+    }
+
+    private static async Task<PublicationOutcome> PublishChangeAsync(WebApplicationFactory<Program> factory)
+    {
+        await factory.Services.GetRequiredService<ICatalogState>().MarkDirtyAsync(DateTimeOffset.UtcNow, CancellationToken.None);
+        await using var scope = factory.Services.CreateAsyncScope();
+        var outcome = await scope.ServiceProvider.GetRequiredService<PublicationService>().PublishAsync(CancellationToken.None, force: true);
+        Assert.True(outcome.Published, outcome.Error);
+        return outcome;
+    }
+
+    /// <summary>The manifests PublicationService really writes, not hand-written ones: if the writer's field names or
+    /// hash format drifted from what the compare reads, sizes, hashes and entry counts would come back null (unknown).</summary>
+    [MySqlFact]
+    public async Task Compares_the_manifests_publication_service_writes()
+    {
+        using var host = new HostFactory(db);
+        var first = AdminTestData.Unique("com.compare.first.");
+        var second = AdminTestData.Unique("com.compare.second.");
+        var (firstSource, _, _, _, _) = await AdminTestData.ListingAsync(db.Db, first);
+        using var factory = host.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IEditionCatalog>(new TwoEditions(firstSource))));
+        var store = factory.Services.GetRequiredService<IPublicationStore>();
+
+        var before = await PublishChangeAsync(factory);
+        await AdminTestData.ListingAsync(db.Db, second);
+        var after = await PublishChangeAsync(factory);
+
+        using var client = AdminTestData.Client(factory, "auditor", "Auditor");
+        using var resp = await client.GetAsync($"{Compare}?from={before.PublicationId}&to={after.PublicationId}");
+        var body = await JsonAsync(resp, HttpStatusCode.OK);
+
+        Assert.Equal(before.Generation, body.GetProperty("from").GetProperty("generation").GetString());
+        Assert.Equal(after.Generation, body.GetProperty("to").GetProperty("generation").GetString());
+        foreach (var side in new[] { "from", "to" })
+        {
+            var s = body.GetProperty(side);
+            Assert.Matches("^[0-9a-f]{64}$", s.GetProperty("manifestHash").GetString());
+            Assert.Equal(JsonValueKind.Number, s.GetProperty("listings").ValueKind);
+            Assert.Equal(JsonValueKind.Number, s.GetProperty("totalBytes").ValueKind);
+        }
+
+        Assert.Equal(1, body.GetProperty("to").GetProperty("listings").GetInt32() - body.GetProperty("from").GetProperty("listings").GetInt32());
+
+        // Every value the compare reports is the real file's: size and SHA-256 of the bytes on disk.
+        var files = body.GetProperty("files");
+        Assert.Equal(["repo.first.json", "repo.json", PublicationService.SourcesFile],
+            files.EnumerateArray().Select(f => f.GetProperty("path").GetString()!).ToArray());
+        foreach (var f in files.EnumerateArray())
+        {
+            var path = f.GetProperty("path").GetString()!;
+            foreach (var (side, generation) in new[] { ("from", before.Generation!), ("to", after.Generation!) })
+            {
+                var bytes = await System.IO.File.ReadAllBytesAsync(store.Resolve(generation, path)!);
+                Assert.Equal(bytes.LongLength, f.GetProperty(side + "Size").GetInt64());
+                Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(bytes)), f.GetProperty(side + "Sha256").GetString());
+                Assert.Equal(JsonValueKind.Number, f.GetProperty(side + "Entries").ValueKind);
+            }
+
+            Assert.Contains(f.GetProperty("shaChanged").ValueKind, new[] { JsonValueKind.True, JsonValueKind.False });
+            Assert.NotEqual("Unknown", f.GetProperty("change").GetString());
+        }
+
+        // The listing of the first source alone is byte-identical; the full repository and the source list gained one entry.
+        var unchanged = File(files, "repo.first.json");
+        Assert.Equal("Unchanged", unchanged.GetProperty("change").GetString());
+        Assert.False(unchanged.GetProperty("shaChanged").GetBoolean());
+        Assert.Equal(1, unchanged.GetProperty("toEntries").GetInt32());
+        Assert.Equal(0, unchanged.GetProperty("entriesDelta").GetInt32());
+
+        foreach (var path in new[] { "repo.json", PublicationService.SourcesFile })
+        {
+            var changed = File(files, path);
+            Assert.Equal("Changed", changed.GetProperty("change").GetString());
+            Assert.True(changed.GetProperty("shaChanged").GetBoolean());
+            Assert.Equal(1, changed.GetProperty("entriesDelta").GetInt32());
+            Assert.True(changed.GetProperty("sizeDelta").GetInt64() > 0);
+        }
+
+        var summary = body.GetProperty("summary");
+        Assert.Equal(2, summary.GetProperty("changed").GetInt32());
+        Assert.Equal(1, summary.GetProperty("unchanged").GetInt32());
+        Assert.Equal(0, summary.GetProperty("unknown").GetInt32());
+        Assert.Equal(0, summary.GetProperty("added").GetInt32() + summary.GetProperty("removed").GetInt32());
+        Assert.Equal(body.GetProperty("to").GetProperty("totalBytes").GetInt64() - body.GetProperty("from").GetProperty("totalBytes").GetInt64(),
+            summary.GetProperty("sizeDelta").GetInt64());
+    }
+
     [MySqlFact]
     public async Task Requires_an_admin_role()
     {
@@ -194,7 +293,25 @@ public sealed class PublicationEndpointsCompareTests(MySqlFixture db) : IClassFi
         Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
         var paths = JsonDocument.Parse(await openApi.Content.ReadAsStringAsync()).RootElement.GetProperty("paths");
         Assert.True(paths.TryGetProperty(Compare, out var compare));
-        Assert.Equal("ComparePublications", compare.GetProperty("get").GetProperty("operationId").GetString());
+        var get = compare.GetProperty("get");
+        Assert.Equal("ComparePublications", get.GetProperty("operationId").GetString());
+
+        // The ids bind as strings (for the endpoint's own 400) but are described as the contract requires them.
+        var parameters = get.GetProperty("parameters").EnumerateArray().ToList();
+        Assert.Equal(["from", "to"], parameters.Select(p => p.GetProperty("name").GetString()!).Order(StringComparer.Ordinal).ToArray());
+        foreach (var p in parameters)
+        {
+            Assert.Equal("query", p.GetProperty("in").GetString());
+            Assert.True(p.GetProperty("required").GetBoolean());
+            var schema = p.GetProperty("schema");
+            Assert.Equal("integer", schema.GetProperty("type").GetString());
+            Assert.Equal("int64", schema.GetProperty("format").GetString());
+            Assert.Equal(1, schema.GetProperty("minimum").GetInt32());
+        }
+
+        var responses = get.GetProperty("responses");
+        foreach (var status in new[] { "200", "400", "401", "403", "404", "409" })
+            Assert.True(responses.TryGetProperty(status, out _), status);
 
         var endpoints = factory.Services.GetRequiredService<EndpointDataSource>().Endpoints.OfType<RouteEndpoint>()
             .Where(e => e.RoutePattern.RawText?.TrimEnd('/') == Compare)
