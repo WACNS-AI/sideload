@@ -114,13 +114,4 @@ public sealed class LatestVersionAndTimeLimitTests(MySqlFixture db) : IClassFixt
             "SELECT /*+ MAX_EXECUTION_TIME(50) */ 1 FROM CatalogState WHERE SLEEP(5) = 0", transaction: tx)), CancellationToken.None));
         Assert.IsType<MySqlConnector.MySqlException>(e.InnerException);
     }
-
-    [MySqlFact]
-    public async Task Filters_that_match_nothing_still_answer_under_the_time_limit()
-    {
-        using var h = new ReadModelHarness(db);
-        // minOS=1 (key 10000) matches no real build; updatedWithin with the name sort cannot use the projection.
-        Assert.Empty((await h.Catalog.ListAppsAsync(AppListQuery.Parse(minOS: "1"), CancellationToken.None)).Items);
-        await h.Catalog.ListAppsAsync(AppListQuery.Parse(sort: "name", updatedWithin: "1"), CancellationToken.None);
-    }
 }

@@ -131,15 +131,29 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
         return new ValidSubmission(canonical, UrlCanonicalizer.Hash(canonical), evidence.ToString());
     }
 
+    /// <summary>
+    /// True when the URL (or an alias of it) is a source the public directory lists: the only case answered as already
+    /// listed. That is public information, so the API checks it before charging the shared submission ceiling, and every
+    /// other URL, new or submitted before, is charged alike (an exhausted ceiling must not tell them apart).
+    /// </summary>
+    public async Task<bool> IsListedAsync(ValidSubmission s, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await IsListedAsync(c, s, ct);
+    }
+
+    private static async Task<bool> IsListedAsync(MySqlConnector.MySqlConnection c, ValidSubmission s, CancellationToken ct) =>
+        await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
+            SELECT (SELECT COUNT(*) FROM Sources s WHERE s.UrlHash = @h AND {PublishedFilter.Source("s")})
+                 + (SELECT COUNT(*) FROM SourceAliases sa JOIN Sources s ON s.Id = sa.SourceId WHERE sa.UrlHash = @h AND {PublishedFilter.Source("s")})
+            """, new { h = s.UrlHash }, cancellationToken: ct)) > 0;
+
     public async Task<SubmitResult> SubmitAsync(ValidSubmission s, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         await using var c = await db.OpenAsync(ct);
-        var listed = await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
-            SELECT (SELECT COUNT(*) FROM Sources s WHERE s.UrlHash = @h AND {PublishedFilter.Source("s")})
-                 + (SELECT COUNT(*) FROM SourceAliases sa JOIN Sources s ON s.Id = sa.SourceId WHERE sa.UrlHash = @h AND {PublishedFilter.Source("s")})
-            """, new { h = s.UrlHash }, cancellationToken: ct));
-        if (listed > 0) return new SubmitResult(SubmitOutcome.ListedSource, null);
+        // Checked again here: a source can become listed between IsListedAsync and this call.
+        if (await IsListedAsync(c, s, ct)) return new SubmitResult(SubmitOutcome.ListedSource, null);
 
         // Race-safe against the unique UrlHash: INSERT IGNORE, then read back whichever row won.
         var inserted = await c.ExecuteAsync(new CommandDefinition("""

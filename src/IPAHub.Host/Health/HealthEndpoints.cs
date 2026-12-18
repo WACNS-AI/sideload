@@ -51,14 +51,30 @@ public static class HealthEndpoints
 /// The database check of /health/ready: open a pooled connection and run SELECT 1 within 3 s. One result is shared by
 /// every request for <see cref="CacheFor"/>, and concurrent requests wait for one check instead of each taking a pool
 /// connection, so a flood of readiness probes cannot compete with real traffic for the pool.
+/// <para>The shared result is an immutable <see cref="Probe"/> published through a volatile reference: readers outside the
+/// gate always see a state and the time it was checked from the same check, never a torn mix of two.</para>
 /// </summary>
-public sealed class DatabaseProbe(Db db, TimeProvider clock) : IDisposable
+public sealed class DatabaseProbe : IDisposable
 {
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
 
+    private readonly Func<CancellationToken, Task<bool>> _check;
+    private readonly TimeProvider _clock;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private (bool Up, DateTimeOffset At)? _last;
+    private volatile Probe? _last;
+
+    public DatabaseProbe(Db db, TimeProvider clock)
+        : this(ct => CheckAsync(db, ct), clock)
+    {
+    }
+
+    /// <summary>With the check itself given (tests).</summary>
+    internal DatabaseProbe(Func<CancellationToken, Task<bool>> check, TimeProvider clock)
+    {
+        _check = check;
+        _clock = clock;
+    }
 
     public async Task<bool> IsUpAsync(CancellationToken ct)
     {
@@ -67,8 +83,8 @@ public sealed class DatabaseProbe(Db db, TimeProvider clock) : IDisposable
         try
         {
             if (Fresh() is { } again) return again;
-            var up = await CheckAsync(ct);
-            _last = (up, clock.GetUtcNow());
+            var up = await _check(ct);
+            _last = new Probe(up, _clock.GetUtcNow());
             return up;
         }
         finally
@@ -79,9 +95,9 @@ public sealed class DatabaseProbe(Db db, TimeProvider clock) : IDisposable
 
     public void Dispose() => _gate.Dispose();
 
-    private bool? Fresh() => _last is { } last && clock.GetUtcNow() - last.At < CacheFor ? last.Up : null;
+    private bool? Fresh() => _last is { } last && _clock.GetUtcNow() - last.At < CacheFor ? last.Up : null;
 
-    private async Task<bool> CheckAsync(CancellationToken ct)
+    private static async Task<bool> CheckAsync(Db db, CancellationToken ct)
     {
         try
         {
@@ -95,4 +111,7 @@ public sealed class DatabaseProbe(Db db, TimeProvider clock) : IDisposable
             return false;
         }
     }
+
+    /// <summary>One check: its result and when it was made. Immutable, replaced as a whole after each check.</summary>
+    private sealed record Probe(bool Up, DateTimeOffset At);
 }

@@ -1,6 +1,7 @@
 using IPAHub.Contracts;
 using IPAHub.Host.Health;
 using IPAHub.Host.Shared;
+using System.Threading.RateLimiting;
 using IPAHub.Infrastructure.ReadModels;
 using Microsoft.AspNetCore.Http.Metadata;
 
@@ -91,6 +92,7 @@ public static class PublicApiEndpoints
         api.MapGet("/updates", (string? category, string? days, string? cursor, string? limit, CatalogQueries q, CancellationToken ct) =>
                 Ok(q.UpdatesAsync(UpdatesQuery.Parse(category, days, cursor, limit), ct)))
             .Read("PublicUpdates", "Catalog", "Recently released published versions, newest first.")
+            .WithMetadata(CostlyFilterMetadata.Updates)
             .Produces<Page<UpdateDto>>();
 
         // ---------------------------------------------------------------- sources
@@ -146,14 +148,19 @@ public static class PublicApiEndpoints
             .Produces<IReadOnlyList<RepositoryLinkDto>>();
 
         // ---------------------------------------------------------------- submissions
-        api.MapPost("/sources/submit", async (SubmitSourceRequest? body, PublicSubmissions submissions, CancellationToken ct) =>
+        api.MapPost("/sources/submit", async (SubmitSourceRequest? body, PublicSubmissions submissions, WriteCeilings ceilings, HttpContext http,
+                CancellationToken ct) =>
             {
-                var result = await submissions.SubmitAsync(PublicSubmissions.Validate(body), ct);
-                // New and repeated submissions get the same answer: whether a URL was submitted before, or belongs to a
-                // source that is not public, is not revealed. Only a source the public directory lists is a 409.
+                var submission = PublicSubmissions.Validate(body);
+                // A listed source is public information and creates nothing: answered before the shared ceiling is charged.
+                if (await submissions.IsListedAsync(submission, ct)) return AlreadyListed();
+                // New and repeated submissions are charged and answered alike: whether a URL was submitted before, or
+                // belongs to a source that is not public, is not revealed (not even by an exhausted ceiling).
+                using var lease = ceilings.Acquire(WriteChannel.SourceSubmission);
+                if (!lease.IsAcquired) return CeilingReached(http, lease);
+                var result = await submissions.SubmitAsync(submission, ct);
                 return result.Outcome == SubmitOutcome.ListedSource
-                    ? Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",
-                        detail: "This repository is already listed in the public sources directory.")
+                    ? AlreadyListed()
                     : Results.Json(result.Response, statusCode: StatusCodes.Status202Accepted);
             })
             .Write("PublicSubmitSource", "Submissions",
@@ -161,9 +168,12 @@ public static class PublicApiEndpoints
             .Produces<SubmitSourceResponse>(StatusCodes.Status202Accepted)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
-        api.MapPost("/reports", async (ReportRequest? body, PublicSubmissions submissions, HttpContext http, CancellationToken ct) =>
+        api.MapPost("/reports", async (ReportRequest? body, PublicSubmissions submissions, WriteCeilings ceilings, HttpContext http,
+                CancellationToken ct) =>
             {
                 var report = PublicSubmissions.Validate(body);
+                using var lease = ceilings.Acquire(WriteCeilings.ChannelOf(report.Kind));
+                if (!lease.IsAcquired) return CeilingReached(http, lease);
                 var response = await submissions.ReportAsync(report, http.Connection.RemoteIpAddress, ct);
                 return Results.Json(response, statusCode: StatusCodes.Status202Accepted);
             })
@@ -190,6 +200,22 @@ public static class PublicApiEndpoints
     }
 
     private static async Task<IResult> Ok<T>(Task<T> work) => Results.Ok(await work);
+
+    private static IResult AlreadyListed() =>
+        Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",
+            detail: "This repository is already listed in the public sources directory.");
+
+    /// <summary>
+    /// 429 for a valid write refused by a shared hourly ceiling (<see cref="WriteCeilings"/>), with the same title and
+    /// Retry-After (whole seconds to the end of the window) as the rate limiter's own 429.
+    /// </summary>
+    internal static IResult CeilingReached(HttpContext http, RateLimitLease lease)
+    {
+        if (lease.TryGetMetadata(MetadataName.RetryAfter, out var retry))
+            http.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retry.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Results.Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "Too many requests",
+            detail: "The service accepts a limited number of these requests per hour from all clients together. Try again later.");
+    }
 
     private static RouteHandlerBuilder Read(this RouteHandlerBuilder b, string name, string tag, string summary, string policy = RateLimits.PublicRead) =>
         b.WithName(name)
