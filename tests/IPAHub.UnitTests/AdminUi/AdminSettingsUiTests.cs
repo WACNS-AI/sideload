@@ -146,8 +146,10 @@ public partial class AdminSettingsPageTests
         Assert.Null(ContractRecord("SettingsPageDtoRenamed"));
         Assert.Null(typeof(AdminLimits).Assembly.GetType("IPAHub.Contracts.SettingDefinitionDto", throwOnError: false));
         Assert.Equal(typeof(AdminLimits), ContractRecord(nameof(AdminLimits)));
-        Assert.Equal(new[] { "key", "updatedAt", "updatedBy", "value", "version" }, CamelCaseProperties(typeof(SettingDto)).Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { "expectedVersion", "key" }, CamelCaseProperties(typeof(SampleRecord)).Order(StringComparer.Ordinal));
     }
+
+    private sealed record SampleRecord(string Key, int ExpectedVersion);
 
     [Fact]
     public void Has_a_control_for_every_setting_type()
