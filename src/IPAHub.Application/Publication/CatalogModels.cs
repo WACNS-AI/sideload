@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using IPAHub.Domain;
 
 namespace IPAHub.Application.Publication;
@@ -36,15 +37,30 @@ public sealed record ExportApp
     public string? VariantLabel { get; init; }
     public ModificationType Modification { get; init; }
     public ProvenanceState Provenance { get; init; }
+    /// <summary>The variant has Verified provenance and at least one version published by a publisher-verified source,
+    /// that is <see cref="VerifiedVersions"/> is not null (the reader never sets it empty).</summary>
     public bool Verified { get; init; }
     public double? QualityScore { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Screenshots { get; init; } = [];
     public IReadOnlyList<long> SourceIds { get; init; } = [];
-    /// <summary>Newest first (by release date, then version ordering, then id).</summary>
+    /// <summary>Newest first: by version, then build (both <see cref="VersionOrdering"/>), then release date (undated
+    /// last), then first seen, then id. Each version carries one link from any publishing source.</summary>
     public required IReadOnlyList<ExportVersion> Versions { get; init; }
+    /// <summary>Freshness of the listing: the latest of each published version's release date, or its first-seen time
+    /// when undated (the rule of <c>Versions.UpdateKey</c>). Never moved by unpublished activity.</summary>
     public DateTimeOffset UpdatedAt { get; init; }
     public ExportVersion Latest => Versions[0];
+
+    /// <summary>The versions as published by publisher-verified sources only, in the order of <see cref="Versions"/>,
+    /// each with a link from such a source: what a verified-only edition must carry instead of <see cref="Versions"/>
+    /// (a version or link from any other source never belongs in it). Null unless <see cref="Verified"/>, so listings that
+    /// are not verified carry nothing extra.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ExportVersion>? VerifiedVersions { get; init; }
+    /// <summary><see cref="UpdatedAt"/> over <see cref="VerifiedVersions"/>; null when there are none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? VerifiedUpdatedAt { get; init; }
 }
 
 public sealed record ExportSource(long Id, string Name, string Url, SourceFormat Format, SourceStatus Status, TrustState Trust,
