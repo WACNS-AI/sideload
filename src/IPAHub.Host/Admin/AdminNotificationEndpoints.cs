@@ -6,7 +6,7 @@ using IPAHub.Infrastructure.Notifications;
 namespace IPAHub.Host.Admin;
 
 /// <summary>
-/// Notification channel routes under /api/v1/admin/notifications. Listing needs admin.read; every write and the test
+/// Notification channel routes under /api/v1/admin/notifications. Listing and reading one channel need admin.read; every write and the test
 /// send need admin.owner, because they carry the channel secret (bot token or webhook URL) or send to it. Cookie
 /// mutations need the CSRF header (CsrfProtection). Every mutation takes a reason and is audited without the secret.
 /// </summary>
@@ -26,6 +26,10 @@ internal static class AdminNotificationEndpoints
         g.MapGet("/notifications", async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)));
 
         g.MapGet(Channels, async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)));
+
+        // One channel, the target of the Location header that POST returns. Read access like the list (the group's admin.read).
+        g.MapGet(Channels + "/{id:long}", async (long id, HttpContext ctx, CancellationToken ct) =>
+            AdminHttp.ToHttp(await Service(ctx).GetAsync(id, ct)));
 
         g.MapPost(Channels, async (CreateChannelRequest body, HttpContext ctx, CancellationToken ct) =>
                 AdminHttp.ToHttp(await Service(ctx).CreateAsync(body, AdminHttp.Actor(ctx), ct),

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using IPAHub.Infrastructure.Notifications;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.UnitTests.Operations;
@@ -60,12 +61,33 @@ public sealed class NotificationOutageCacheTests
         public IDisposable? OnChange(Action<T, string?> listener) => null;
     }
 
+    /// <summary>
+    /// A key ring that can be made unreadable: protectors created before the switch (the sender builds its protector
+    /// once) still encrypt, but every decryption then throws <see cref="CryptographicException"/>, like a key ring that
+    /// was deleted, replaced or lost its permissions.
+    /// </summary>
+    private sealed class LosableKeyRing(IDataProtectionProvider inner) : IDataProtectionProvider
+    {
+        public bool Lost { get; set; }
+
+        public IDataProtector CreateProtector(string purpose) => new Protector(this, inner.CreateProtector(purpose));
+
+        private sealed class Protector(LosableKeyRing ring, IDataProtector inner) : IDataProtector
+        {
+            public IDataProtector CreateProtector(string purpose) => new Protector(ring, inner.CreateProtector(purpose));
+            public byte[] Protect(byte[] plaintext) => inner.Protect(plaintext);
+
+            public byte[] Unprotect(byte[] protectedData) =>
+                ring.Lost ? throw new CryptographicException("The key ring is unreadable.") : inner.Unprotect(protectedData);
+        }
+    }
+
     private const string OtherToken = "555555555:ROTATED-abcdefghijklmnopqrstuvwxyz";
 
     private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 18, 9, 0, 0, TimeSpan.Zero));
     private readonly FakeProbe _probe = new();
     private readonly RecordStore _store = new();
-    private readonly EphemeralDataProtectionProvider _keys = new();
+    private readonly LosableKeyRing _keys = new(new EphemeralDataProtectionProvider());
     private readonly NotificationChannelChanges _changes = new();
     private readonly NotificationSenderTests.RecordingHandler _handler = new(_ => new HttpResponseMessage(HttpStatusCode.OK));
 
@@ -108,11 +130,19 @@ public sealed class NotificationOutageCacheTests
     [Fact]
     public async Task The_cache_survives_a_key_ring_that_becomes_unreadable_because_it_holds_the_decrypted_secret()
     {
-        _store.Records = [new AlertChannelRecord(7, "Telegram", null, "-100123", Encrypt(Token))];
+        var ciphertext = Encrypt(Token);
+        _store.Records = [new AlertChannelRecord(7, "Telegram", null, "-100123", ciphertext)];
         var alerter = Alerter(new DatabaseAlertOptions { FailuresToAlert = 1 });
         await alerter.ProbeOnceAsync(CancellationToken.None);
-        _store.Records = []; // nothing readable any more: only the cached copy is left
-        Assert.Equal(1, (await GoDownAsync(alerter)).Sent);
+
+        // The key ring becomes unreadable: the same ciphertext no longer decrypts, so an alerter that cached the
+        // ciphertext (and decrypted it at send time) would have nothing to send with.
+        _keys.Lost = true;
+        Assert.Null(new NotificationChannelSecretProtector(_keys).Unprotect(ciphertext));
+
+        var down = await GoDownAsync(alerter);
+        Assert.Equal((1, 0), (down.Sent, down.Failed));
+        Assert.Equal(["/bot" + Token + "/sendMessage"], TelegramPaths());
     }
 
     [Fact]
@@ -182,6 +212,56 @@ public sealed class NotificationOutageCacheTests
         await alerter.ProbeOnceAsync(CancellationToken.None);
         Assert.Equal(1, (await GoDownAsync(alerter)).Sent);
         Assert.Single(_handler.Requests);
+    }
+
+    [Fact]
+    public async Task A_database_channel_with_a_stored_secret_and_a_ref_dedupes_with_an_identical_configured_channel_and_uses_the_stored_secret()
+    {
+        _store.Records = [new AlertChannelRecord(9, "Telegram", "Notifications:Telegram:Ops", "-100123", Encrypt(Token))];
+        var alerter = Alerter(new DatabaseAlertOptions
+        {
+            FailuresToAlert = 1,
+            Channels = [new DatabaseAlertChannel { Kind = "telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" }],
+        });
+        await alerter.ProbeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, (await GoDownAsync(alerter)).Sent);
+        // One message to the chat, with the secret stored in the admin UI rather than the (possibly stale) configured one.
+        Assert.Equal(["/bot" + Token + "/sendMessage"], TelegramPaths());
+    }
+
+    [Fact]
+    public async Task Storing_a_secret_on_a_ref_channel_during_an_outage_keeps_its_identity_so_Down_is_not_sent_again()
+    {
+        _store.Records = [new AlertChannelRecord(9, "Telegram", "Notifications:Telegram:Ops", "-100123", null)];
+        var alerter = Alerter(new DatabaseAlertOptions
+        {
+            FailuresToAlert = 1, SuccessesToRecover = 5, ChannelRefreshMinutes = 60, MinMessageIntervalSeconds = 10,
+            Channels = [new DatabaseAlertChannel { Kind = "telegram", SecretRef = "Notifications:Telegram:Ops", Target = "-100123" }],
+        });
+        await alerter.ProbeOnceAsync(CancellationToken.None);
+        Assert.Equal(1, (await GoDownAsync(alerter)).Sent);
+
+        // A blip of good probes (not enough to recover) in which the owner stores the secret (the documented recovery
+        // path: PATCH with the secret; the SecretRef stays).
+        _store.Broken = false;
+        _probe.Next = null;
+        _store.Records = [new AlertChannelRecord(9, "Telegram", "Notifications:Telegram:Ops", "-100123", Encrypt(Token))];
+        _changes.Bump();
+        _clock.Advance(TimeSpan.FromSeconds(30));
+        var blip = await alerter.ProbeOnceAsync(CancellationToken.None);
+        Assert.Equal(2, _store.Reads);
+        Assert.Equal((DatabaseState.Down, 0), (blip.State, blip.Sent));
+        Assert.Single(_handler.Requests);
+
+        // Recovery is announced once to the chat, with the stored secret.
+        for (var i = 0; i < 5; i++)
+        {
+            _clock.Advance(TimeSpan.FromSeconds(30));
+            await alerter.ProbeOnceAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(DatabaseState.Up, alerter.State);
+        Assert.Equal(["/bot111111111:CONFIGURED-abcdefghijklmnopqrstuvwxyz/sendMessage", "/bot" + Token + "/sendMessage"], TelegramPaths());
     }
 
     [Fact]

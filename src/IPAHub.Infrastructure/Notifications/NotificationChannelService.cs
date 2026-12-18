@@ -95,7 +95,7 @@ public sealed class NotificationChannelService(
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<ChannelDto>.Invalid(reasonError);
         var kind = NotificationChannelRules.CanonicalKind(req.Kind);
         if (kind is null) return AdminResult<ChannelDto>.Invalid($"kind must be one of: {string.Join(", ", NotificationChannelKinds.All)}.");
-        if (AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<ChannelDto>.Invalid(nameError);
+        if (NotificationChannelRules.CheckName(req.Name) is { } nameError) return AdminResult<ChannelDto>.Invalid(nameError);
         var secret = req.Secret?.Trim();
         if (NotificationChannelRules.CheckSecret(kind, secret) is { } secretError) return AdminResult<ChannelDto>.Invalid(secretError);
         if (NotificationChannelRules.CheckTarget(kind, req.Target) is { } targetError) return AdminResult<ChannelDto>.Invalid(targetError);
@@ -135,7 +135,7 @@ public sealed class NotificationChannelService(
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<ChannelDto>.Invalid(reasonError);
         if (req.Name is null && req.Target is null && req.Secret is null && req.Enabled is null && req.Events is null)
             return AdminResult<ChannelDto>.Invalid("Nothing to change: give at least one of name, target, secret, enabled or events.");
-        if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<ChannelDto>.Invalid(nameError);
+        if (req.Name is not null && NotificationChannelRules.CheckName(req.Name) is { } nameError) return AdminResult<ChannelDto>.Invalid(nameError);
         IReadOnlyList<string>? events = null;
         if (req.Events is not null)
         {
@@ -295,34 +295,23 @@ public sealed class NotificationChannelService(
             """, new { channelId, eventType, filterJson, now = now.UtcDateTime }, tx, cancellationToken: ct));
 
     /// <summary>
-    /// Makes the channel's subscriptions exactly <paramref name="events"/>: a row for a kept event stays (with its
-    /// filter) and is enabled; wildcard rows written by hand (<c>*</c>, <c>incident.*</c>) and rows for other events are
-    /// removed; a new event takes the filter of the wildcard row that covered it, so narrowing a wildcard keeps its filter.
+    /// Makes the channel's subscriptions exactly <paramref name="events"/> (see <see cref="NotificationSubscriptionPlanner"/>):
+    /// a row for a kept event stays and is enabled; wildcard rows written by hand (<c>*</c>, <c>incident.*</c>) and rows
+    /// for other events are removed; each wanted event gets the filter that keeps every alert it was delivered before
+    /// (the shared filter of the enabled rows that matched it, or none when one was unfiltered or they disagreed).
     /// </summary>
     private static async Task ReplaceSubscriptionsAsync(MySqlConnection c, MySqlTransaction tx, long channelId, List<SubscriptionRow> existing,
         IReadOnlyList<string> events, DateTimeOffset now, CancellationToken ct)
     {
-        var wanted = events.ToHashSet(StringComparer.Ordinal);
-        var kept = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in existing)
-        {
-            if (wanted.Contains(row.EventType))
-            {
-                kept.Add(row.EventType);
-                if (!row.IsEnabled)
-                    await c.ExecuteAsync(new CommandDefinition("UPDATE Subscriptions SET IsEnabled = 1 WHERE Id = @Id", new { row.Id }, tx, cancellationToken: ct));
-                continue;
-            }
-
-            await c.ExecuteAsync(new CommandDefinition("DELETE FROM Subscriptions WHERE Id = @Id", new { row.Id }, tx, cancellationToken: ct));
-        }
-
-        foreach (var e in events.Where(e => !kept.Contains(e)))
-        {
-            var covering = existing.Where(r => r.IsEnabled && r.EventType != e && OpsEvents.MatchingSubscriptions(e).Contains(r.EventType))
-                .OrderBy(r => r.EventType == OpsEvents.Any ? 1 : 0).ThenBy(r => r.Id).FirstOrDefault();
-            await InsertSubscriptionAsync(c, tx, channelId, e, covering?.FilterJson, now, ct);
-        }
+        var plan = NotificationSubscriptionPlanner.Plan(
+            existing.Select(r => new SubscriptionState(r.Id, r.EventType, r.FilterJson, r.IsEnabled)).ToList(), events);
+        foreach (var id in plan.Delete)
+            await c.ExecuteAsync(new CommandDefinition("DELETE FROM Subscriptions WHERE Id = @id", new { id }, tx, cancellationToken: ct));
+        foreach (var (id, filterJson) in plan.Update)
+            await c.ExecuteAsync(new CommandDefinition("UPDATE Subscriptions SET IsEnabled = 1, FilterJson = @filterJson WHERE Id = @id",
+                new { id, filterJson }, tx, cancellationToken: ct));
+        foreach (var (eventType, filterJson) in plan.Insert)
+            await InsertSubscriptionAsync(c, tx, channelId, eventType, filterJson, now, ct);
     }
 
     /// <summary>

@@ -78,6 +78,19 @@ public sealed class NotificationChannelRulesTests
         Assert.NotNull(NotificationChannelRules.CheckTarget(NotificationChannelKinds.Discord, "-100123"));
     }
 
+    [Fact]
+    public void Names_fit_the_100_character_column_not_the_general_200_character_admin_limit()
+    {
+        Assert.Equal(100, NotificationChannelRules.NameMax);
+        Assert.Null(NotificationChannelRules.CheckName(new string('n', 100)));
+        Assert.Null(NotificationChannelRules.CheckName("  " + new string('n', 100) + "  ")); // stored trimmed
+        Assert.Equal("The name must be at most 100 characters.", NotificationChannelRules.CheckName(new string('n', 101)));
+        Assert.NotNull(NotificationChannelRules.CheckName(new string('n', 150)));
+        Assert.NotNull(NotificationChannelRules.CheckName(new string('n', IPAHub.Infrastructure.Admin.AdminValidation.NameMax)));
+        Assert.NotNull(NotificationChannelRules.CheckName("   "));
+        Assert.NotNull(NotificationChannelRules.CheckName(null));
+    }
+
     [Theory]
     [InlineData("telegram", NotificationChannelKinds.Telegram)]
     [InlineData(" DISCORD ", NotificationChannelKinds.Discord)]

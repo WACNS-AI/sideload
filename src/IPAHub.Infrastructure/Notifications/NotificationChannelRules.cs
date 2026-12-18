@@ -11,6 +11,8 @@ namespace IPAHub.Infrastructure.Notifications;
 public static partial class NotificationChannelRules
 {
     public const int SecretMax = 512;
+    /// <summary>NotificationChannels.Name is VARCHAR(100), narrower than the general admin name limit (200).</summary>
+    public const int NameMax = 100;
     public const int TargetMax = 200;
     public const int HintLength = 4;
 
@@ -43,6 +45,15 @@ public static partial class NotificationChannelRules
     /// <summary>The canonical kind, or null when it is not one of <see cref="NotificationChannelKinds.All"/>.</summary>
     public static string? CanonicalKind(string? kind) =>
         NotificationChannelKinds.All.FirstOrDefault(k => k.Equals(kind?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Null when the name is non-empty and fits the column (at most <see cref="NameMax"/> characters after
+    /// trimming), otherwise an error message.</summary>
+    public static string? CheckName(string? name)
+    {
+        var n = name?.Trim();
+        if (string.IsNullOrEmpty(n)) return "The name must not be empty.";
+        return n.Length > NameMax ? $"The name must be at most {NameMax} characters." : null;
+    }
 
     /// <summary>Null when the secret suits the kind, otherwise an error message (without the secret).</summary>
     public static string? CheckSecret(string kind, string? secret)

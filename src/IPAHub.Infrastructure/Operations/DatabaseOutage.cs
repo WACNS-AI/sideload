@@ -339,38 +339,52 @@ public sealed class DatabaseOutageAlerter(
 
     /// <summary>
     /// A database channel as it will be used during an outage. A stored secret is decrypted now (the key ring is local,
-    /// but a cached plaintext also survives a key ring that becomes unreadable later) and keys the channel by its id, so
-    /// changing the secret does not re-send "Down". A channel with only a SecretRef keeps the configuration key, so it
-    /// dedupes with an identical configured channel.
+    /// but a cached plaintext also survives a key ring that becomes unreadable later). The channel's key never depends
+    /// on the stored secret, so storing, rotating or losing it does not re-send "Down": a channel with a SecretRef (the
+    /// admin API never removes one) keeps the configuration key kind|ref|target, so it stays deduplicated with an
+    /// identical configured channel; a channel with only a stored secret is keyed by its id.
     /// </summary>
     private KeyValuePair<string, AlertTarget>? Resolve(AlertChannelRecord r)
     {
         if (string.IsNullOrWhiteSpace(r.Kind)) return null;
-        if (r.SecretCiphertext is { Length: > 0 } && r.Id is { } id)
+        var hasRef = !string.IsNullOrWhiteSpace(r.SecretRef);
+        string? key = hasRef ? ChannelKey(r.Kind, r.SecretRef!, r.Target)
+            : r.Id is { } id ? "db:" + id.ToString(CultureInfo.InvariantCulture)
+            : null;
+        if (key is null) return null;
+        if (r.SecretCiphertext is { Length: > 0 })
         {
-            var key = "db:" + id.ToString(CultureInfo.InvariantCulture);
             var stored = sender.Secrets.Resolve(r.SecretCiphertext, null);
             if (stored.Value is not null) return new(key, new AlertTarget(r.Kind, r.Target, null, stored.Value, null));
-            if (!string.IsNullOrWhiteSpace(r.SecretRef))
+            if (hasRef)
             {
-                log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted; database alerts use its configuration fallback", id);
+                log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted; database alerts use its configuration fallback", r.Id);
                 return new(key, new AlertTarget(r.Kind, r.Target, r.SecretRef, null, null));
             }
 
-            log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted and it has no fallback; enter the secret again", id);
+            log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted and it has no fallback; enter the secret again", r.Id);
             return new(key, new AlertTarget(r.Kind, r.Target, null, null, NotificationSecretErrors.Undecryptable));
         }
 
-        if (string.IsNullOrWhiteSpace(r.SecretRef)) return null;
-        return new(ChannelKey(r.Kind, r.SecretRef, r.Target), new AlertTarget(r.Kind, r.Target, r.SecretRef, null, null));
+        return hasRef ? new(key, new AlertTarget(r.Kind, r.Target, r.SecretRef, null, null)) : null;
     }
 
+    /// <summary>
+    /// The configured channels plus, when enabled, the cached database channels. A database channel with the same key
+    /// as a configured one (same kind, SecretRef and target) is the same chat and gets one message; when the database
+    /// copy carries a decrypted stored secret it is used, as everywhere else (stored first, configuration fallback), so
+    /// a configuration token made stale by a rotation in the admin UI is not what the alert is sent with.
+    /// </summary>
     private Dictionary<string, AlertTarget> Channels(DatabaseAlertOptions o)
     {
         var all = ConfiguredChannels(o);
         if (o.UseDatabaseChannels)
             foreach (var (key, target) in _cachedChannels)
-                all.TryAdd(key, target);
+            {
+                if (target.Secret is not null) all[key] = target;
+                else all.TryAdd(key, target);
+            }
+
         return all;
     }
 

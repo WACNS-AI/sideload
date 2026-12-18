@@ -138,6 +138,15 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
         var created = JsonDocument.Parse(createdText).RootElement;
         var id = created.GetProperty("id").GetInt64();
         Assert.Equal($"{Base}{Channels}/{id}", response.Headers.Location?.OriginalString);
+        // The Location header leads to the channel (a GET route, not only PATCH/DELETE), without the secret.
+        var fetched = await owner.GetAsync(response.Headers.Location);
+        var fetchedText = await fetched.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, fetched.StatusCode);
+        AssertNoSecret(fetchedText);
+        var fetchedChannel = JsonDocument.Parse(fetchedText).RootElement;
+        Assert.Equal((id, "Ops chat", "…3456"), (fetchedChannel.GetProperty("id").GetInt64(), fetchedChannel.GetProperty("name").GetString(),
+            fetchedChannel.GetProperty("secretHint").GetString()));
+        Assert.Equal([ContractEvents.IncidentOpened], fetchedChannel.GetProperty("events").EnumerateArray().Select(e => e.GetString()));
         Assert.Equal(NotificationChannelKinds.Telegram, created.GetProperty("kind").GetString());
         Assert.Equal("Ops chat", created.GetProperty("name").GetString());
         Assert.Equal("-100123", created.GetProperty("target").GetString());
@@ -250,6 +259,7 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
         Assert.Equal(1, await AuditCountAsync(db.Db, "notification.channel.delete", id.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         await (await DeleteAsync(owner, id, "again")).AssertProblemAsync(HttpStatusCode.NotFound);
         await (await owner.PatchJson($"{Channels}/{id}", new { name = "x", reason = "gone" })).AssertProblemAsync(HttpStatusCode.NotFound);
+        await (await owner.Get($"{Channels}/{id}")).AssertProblemAsync(HttpStatusCode.NotFound);
         await (await owner.PostJson($"{Channels}/{id}/test", new { reason = "gone" })).AssertProblemAsync(HttpStatusCode.NotFound);
 
         // Never logged.
@@ -273,6 +283,8 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
         var id = (await CreateAsync(owner, Create(kind: NotificationChannelKinds.Discord, target: null, secret: Hook))).GetProperty("id").GetInt64();
 
         Assert.Equal(HttpStatusCode.OK, (await auditor.Get(Channels)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await auditor.Get($"{Channels}/{id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync($"{Base}{Channels}/{id}")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await op.Get("/notifications")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(Base + Channels)).StatusCode);
         foreach (var client in new[] { op, auditor })
@@ -311,6 +323,8 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
             Create(reason: "pasting " + Token + " by mistake"),
             Create(name: "bot " + TokenCredential),
             Create(name: "   "),
+            Create(name: new string('n', NotificationChannelRules.NameMax + 1)), // the column is VARCHAR(100): a 400, not a 500
+            Create(name: new string('n', 150)),
             new { kind = "Telegram", name = "n", target = "-1", secret = Token, reason = "no events given" },
         ];
         foreach (var body in invalid)
@@ -333,6 +347,7 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
             new { target = "", reason = "no chat" },
             new { events = new[] { "*" }, reason = "everything" },
             new { name = "ok", reason = "" },
+            new { name = new string('n', NotificationChannelRules.NameMax + 1), reason = "too long a name" },
         ];
         foreach (var body in invalidUpdates)
         {
@@ -343,6 +358,13 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
         }
 
         await (await owner.PostJson($"{Channels}/{id}/test", new { reason = "" })).AssertProblemAsync(HttpStatusCode.BadRequest);
+
+        // The longest name the column holds is accepted, on create and on update.
+        var longest = new string('n', NotificationChannelRules.NameMax);
+        var longId = (await CreateAsync(owner, Create(name: longest))).GetProperty("id").GetInt64();
+        Assert.Equal(longest, (await (await owner.PatchJson($"{Channels}/{id}", new { name = longest, reason = "longest name" })).JsonAsync(HttpStatusCode.OK))
+            .GetProperty("name").GetString());
+        Assert.Equal(longest, await Scalar<string>("SELECT Name FROM NotificationChannels WHERE Id = @longId", new { longId }));
         Assert.Empty(host.Outbound.Requests);
         Assert.Equal(Token, new NotificationChannelSecretProtector(host.Factory.Services.GetRequiredService<IDataProtectionProvider>())
             .Unprotect(await Scalar<byte[]>("SELECT SecretCiphertext FROM NotificationChannels WHERE Id = @id", new { id })));
@@ -399,6 +421,36 @@ public sealed class NotificationChannelsApiTests(MySqlFixture db) : IClassFixtur
             .JsonAsync(HttpStatusCode.OK);
         Assert.Equal(["incident.opened"], narrowed.GetProperty("events").EnumerateArray().Select(e => e.GetString()));
         Assert.Equal(["incident.opened"], await EventsAsync(legacy));
+    }
+
+    [MySqlFact]
+    public async Task Narrowing_events_never_narrows_a_kept_event_that_an_unfiltered_wildcard_covered()
+    {
+        using var host = Start();
+        using var owner = host.As("olivia", "Owner");
+        var id = (await CreateAsync(owner, Create())).GetProperty("id").GetInt64();
+        // Written by hand: the exact row is filtered to disk_usage, but an unfiltered '*' row delivers every incident.
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("UPDATE Subscriptions SET FilterJson = '{\"kinds\":[\"disk_usage\"]}' WHERE ChannelId = @id AND EventType = 'incident.opened'",
+                new { id });
+            await c.ExecuteAsync("INSERT INTO Subscriptions (ChannelId, EventType, FilterJson, IsEnabled, CreatedAt) VALUES (@id, '*', NULL, 1, UTC_TIMESTAMP(6))",
+                new { id });
+        }
+
+        var before = await (await owner.Get($"{Channels}/{id}")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(ContractEvents.All, before.GetProperty("events").EnumerateArray().Select(e => e.GetString()!).ToList());
+
+        // Stop resolved messages only: every incident opening must still be delivered, so the kept row loses its filter.
+        var narrowed = await (await owner.PatchJson($"{Channels}/{id}", new { events = new[] { "incident.opened" }, reason = "no resolved messages" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(["incident.opened"], narrowed.GetProperty("events").EnumerateArray().Select(e => e.GetString()));
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            var rows = (await c.QueryAsync<(string EventType, string? FilterJson, bool IsEnabled)>(
+                "SELECT EventType, CAST(FilterJson AS CHAR), IsEnabled FROM Subscriptions WHERE ChannelId = @id", new { id })).ToList();
+            Assert.Equal(("incident.opened", (string?)null, true), Assert.Single(rows));
+        }
     }
 
     [MySqlFact]

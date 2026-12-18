@@ -10,19 +10,23 @@ ALTER TABLE NotificationChannels
   ADD COLUMN UpdatedAt DATETIME(6) NULL,
   ADD CONSTRAINT CK_NotificationChannels_Secret CHECK (SecretRef IS NOT NULL OR SecretCiphertext IS NOT NULL)
 ;;
--- Subscriptions become one row per channel and event. Rows written by hand may repeat a pair: the oldest row is kept,
--- enabled when any of them was, and its filter is dropped when the duplicates disagreed (no filter is the union, so a
--- channel never stops receiving an alert it received before).
+-- Subscriptions become one row per channel and event. Rows written by hand may repeat a pair: the oldest row is kept.
+-- Only enabled rows ever delivered anything, so only they decide the kept row: it is enabled when any of them was, and
+-- takes their filter when they all had the same one, or no filter when they disagreed (delivery sends when any enabled
+-- row matches, and no filter is the only single filter that covers every such union, so a channel never stops
+-- receiving an alert it received before; a disabled row's filter is never allowed to widen or narrow it). When none of
+-- the duplicates was enabled, the oldest row is kept as it is.
 UPDATE Subscriptions s
 JOIN (
-  SELECT ChannelId, EventType, MIN(Id) AS KeepId, MAX(IsEnabled) AS AnyEnabled,
-         COUNT(DISTINCT COALESCE(CAST(FilterJson AS CHAR), '')) AS Filters
+  SELECT ChannelId, EventType, MIN(Id) AS KeepId, MAX(IsEnabled = 1) AS AnyEnabled,
+         COUNT(DISTINCT IF(IsEnabled = 1, COALESCE(CAST(FilterJson AS CHAR), ''), NULL)) AS EnabledFilters,
+         MIN(IF(IsEnabled = 1, COALESCE(CAST(FilterJson AS CHAR), ''), NULL)) AS EnabledFilter
   FROM Subscriptions
   GROUP BY ChannelId, EventType
   HAVING COUNT(*) > 1
 ) d ON s.Id = d.KeepId
-SET s.IsEnabled = d.AnyEnabled,
-    s.FilterJson = IF(d.Filters > 1, NULL, s.FilterJson)
+SET s.FilterJson = CASE WHEN d.AnyEnabled = 0 THEN s.FilterJson WHEN d.EnabledFilters > 1 THEN NULL ELSE CAST(NULLIF(d.EnabledFilter, '') AS JSON) END,
+    s.IsEnabled = IF(d.AnyEnabled = 1, 1, s.IsEnabled)
 ;;
 DELETE s FROM Subscriptions s
 JOIN (
