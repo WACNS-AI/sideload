@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
@@ -5,6 +6,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
 using Microsoft.Extensions.Logging;
@@ -37,12 +39,18 @@ public sealed class FetcherOptions
 /// - DNS is resolved by us and every address checked with <see cref="NetworkGuard"/>; the socket connects to the
 ///   checked address, so DNS rebinding between check and connect is impossible.
 /// - Redirects are followed manually (max 5) and each hop is re-validated (scheme, userinfo, address).
-/// - Compressed bytes and decompressed bytes are both capped; reading stops at the cap.
+/// - Compressed bytes and decompressed bytes are both capped; reading stops at the cap. A compressed body is decoded
+///   twice: once to measure it (no allocation, so a decompression bomb costs nothing but CPU) and once into an array of
+///   exactly that size, so a fetch holds the compressed bytes plus one copy of the document, never a growing buffer
+///   plus its copy. A leading UTF-8 BOM is dropped while reading (uncompressed) or decoding (compressed), never by
+///   copying the document.
 /// - No cookies, no credentials, no Authorization headers are ever sent.
 /// - Query strings are redacted from logs.
 /// </summary>
-public sealed class SafeFetcher : ISafeFetcher, IDisposable
+public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisposable
 {
+    private const int ScratchSize = 81920;
+
     private readonly HttpClient _client;
     private readonly FetcherOptions _o;
     private readonly ILogger<SafeFetcher> _log;
@@ -108,7 +116,11 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         throw last ?? new HttpRequestException("Connect failed.");
     }
 
-    public async Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct)
+    public Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct) => GetAsync(request, null, ct);
+
+    /// <summary>The fetch; every redirect followed is added to <paramref name="redirects"/> (when given) once its target
+    /// passed the URL checks, in canonical form.</summary>
+    public async Task<FetchResponse> GetAsync(FetchRequest request, ICollection<FetchRedirect>? redirects, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         // The request deadline covers only the time spent talking to upstreams (while a slot is held), never the local
@@ -116,6 +128,7 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         var active = new Stopwatch();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var url = request.Url;
+        (string From, int Status)? pendingRedirect = null;
         try
         {
             for (var hop = 0; hop <= _o.MaxRedirects; hop++)
@@ -123,6 +136,11 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                 if (!UrlCanonicalizer.TryCanonicalize(url, out var canonical, _o.AllowHttp))
                     return Fail(sw, "bad_url", "URL is not an allowed https URL.", permanent: true);
                 var uri = new Uri(canonical);
+                if (pendingRedirect is { } followed)
+                {
+                    redirects?.Add(new FetchRedirect(followed.From, canonical, followed.Status));
+                    pendingRedirect = null;
+                }
 
                 using var gate = await AcquireAsync(uri.Host, ct);
                 if (gate is null)
@@ -149,6 +167,7 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                         var loc = resp.Headers.Location;
                         if (loc is null) return Fail(sw, "redirect_without_location", null, status: status);
                         url = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
+                        pendingRedirect = (canonical, status);
                         continue;
                     }
 
@@ -171,8 +190,13 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                         return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
 
                     await using var raw = await resp.Content.ReadAsStreamAsync(deadline.Token);
-                    var (compressed, overflow) = await ReadCappedAsync(raw, request.MaxBytes, deadline.Token);
-                    if (overflow) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
+                    // A leading UTF-8 byte-order mark is not part of a JSON document (RFC 8259 §8.1) and JsonDocument.Parse
+                    // over bytes rejects it. An uncompressed body drops it while being read (never a gzip body: the gzip
+                    // magic is not a BOM); a compressed one while being decoded. The hash then describes the document.
+                    var read = await ReadCappedAsync(raw, resp.Content.Headers.ContentLength, request.MaxBytes,
+                        dropUtf8Bom: IsIdentity(resp.Content.Headers.ContentEncoding), deadline.Token);
+                    if (read is not { } wire) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
+                    var compressed = wire.Bytes;
 
                     byte[] body;
                     try
@@ -185,7 +209,6 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                         return Fail(sw, "bad_encoding", ex.Message, status: status);
                     }
 
-                    body = StripUtf8Bom(body);
                     return new FetchResponse
                     {
                         Status = FetchStatus.Ok,
@@ -194,7 +217,7 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
                         ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
                         ETag = resp.Headers.ETag?.ToString(),
                         LastModified = resp.Content.Headers.LastModified?.ToString("R"),
-                        BytesRead = compressed.Length,
+                        BytesRead = wire.WireLength,
                         Duration = sw.Elapsed,
                     };
                 }
@@ -391,55 +414,213 @@ public sealed class SafeFetcher : ISafeFetcher, IDisposable
         }
     }
 
-    private static async Task<(byte[] Bytes, bool Overflow)> ReadCappedAsync(Stream s, long max, CancellationToken ct)
+    /// <summary>A body as read off the wire: <see cref="Bytes"/> (without a leading UTF-8 BOM when the read was asked to
+    /// drop it) and <see cref="WireLength"/>, the number of bytes actually received.</summary>
+    internal readonly record struct CappedBody(byte[] Bytes, long WireLength);
+
+    private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
+
+    /// <summary>
+    /// Reads the (possibly compressed) body, at most <paramref name="max"/> bytes; null when it is longer. With a declared
+    /// length (already checked against the cap) the bytes go straight into an array of that size. Without one they are
+    /// collected in pooled chunks and copied once into an exact-size array, so no doubling buffer and no second full copy
+    /// is ever alive. With <paramref name="dropUtf8Bom"/> (an uncompressed body) a leading UTF-8 byte-order mark is read
+    /// but not stored, so dropping it costs no second copy of the document. A body shorter than its declared length is an
+    /// <see cref="IOException"/> (transient, like any body that breaks off).
+    /// </summary>
+    internal static async Task<CappedBody?> ReadCappedAsync(Stream s, long? declaredLength, long max, bool dropUtf8Bom, CancellationToken ct)
     {
-        using var ms = new MemoryStream();
-        var buffer = new byte[81920];
-        int n;
-        while ((n = await s.ReadAsync(buffer, ct)) > 0)
+        // The first up-to-3 bytes, read separately only when a BOM may have to be dropped.
+        var head = new byte[Utf8Bom.Length];
+        var headLength = 0;
+        if (dropUtf8Bom)
         {
-            if (ms.Length + n > max) return ([], true);
-            ms.Write(buffer, 0, n);
+            while (headLength < head.Length)
+            {
+                var n = await s.ReadAsync(head.AsMemory(headLength), ct);
+                if (n == 0) break;
+                headLength += n;
+            }
         }
 
-        return (ms.ToArray(), false);
+        var skip = headLength == Utf8Bom.Length && head.AsSpan().SequenceEqual(Utf8Bom) ? Utf8Bom.Length : 0;
+        var keptLength = headLength - skip;
+
+        if (declaredLength is { } declared && declared <= max && declared <= Array.MaxLength)
+        {
+            if (headLength > declared) throw new IOException($"The body is longer than its declared {declared} bytes.");
+            var exact = new byte[declared - skip];
+            head.AsSpan(skip, keptLength).CopyTo(exact);
+            var filled = keptLength;
+            while (filled < exact.Length)
+            {
+                var read = await s.ReadAsync(exact.AsMemory(filled), ct);
+                if (read == 0) throw new IOException($"The body ended after {filled + skip} of {declared} declared bytes.");
+                filled += read;
+            }
+
+            var probe = new byte[1];
+            if (await s.ReadAsync(probe, ct) > 0) throw new IOException($"The body is longer than its declared {declared} bytes.");
+            return new CappedBody(exact, declared);
+        }
+
+        if (headLength > max) return null;
+        using var chunks = new ChunkBuffer();
+        if (keptLength > 0)
+        {
+            head.AsSpan(skip, keptLength).CopyTo(chunks.WritableMemory().Span);
+            chunks.Advance(keptLength);
+        }
+
+        while (true)
+        {
+            var target = chunks.WritableMemory();
+            var n = await s.ReadAsync(target, ct);
+            if (n == 0) break;
+            if (skip + chunks.Length + n > max) return null;
+            chunks.Advance(n);
+        }
+
+        return new CappedBody(chunks.ToArray(), skip + chunks.Length);
     }
 
+    /// <summary>
+    /// Decodes <paramref name="data"/> per its Content-Encoding (or the gzip magic), refusing more than
+    /// <paramref name="max"/> decoded bytes with <see cref="DecompressionLimitException"/>. An uncompressed body is
+    /// returned as it is (its BOM is dropped while reading it); a decoded one never starts with a UTF-8 byte-order mark.
+    /// A compressed body is decoded twice: the first pass only counts (and reads the first bytes
+    /// for the BOM) through a small pooled buffer, so an oversized body is refused before anything large is allocated;
+    /// the second pass decodes into an array of exactly the counted size.
+    /// </summary>
     internal static async Task<byte[]> DecompressAsync(byte[] data, ICollection<string> encodings, long max, CancellationToken ct)
     {
-        var encoding = encodings.LastOrDefault()?.Trim().ToLowerInvariant();
+        var encoding = ContentEncoding(encodings);
         // Some servers send gzip bytes without the header; sniff the gzip magic too.
         if (encoding is null && data.Length > 2 && data[0] == 0x1F && data[1] == 0x8B) encoding = "gzip";
         if (encoding is null or "identity")
         {
+            // An uncompressed body's BOM was already dropped while reading it (ReadCappedAsync): no copy here.
             if (data.Length > max) throw new DecompressionLimitException(max);
             return data;
         }
 
-        await using var input = new MemoryStream(data);
-        await using Stream decoder = encoding switch
-        {
-            "gzip" or "x-gzip" => new GZipStream(input, CompressionMode.Decompress),
-            "br" => new BrotliStream(input, CompressionMode.Decompress),
-            "deflate" => new ZLibStream(input, CompressionMode.Decompress),
-            _ => throw new InvalidDataException($"Unsupported content encoding '{encoding}'."),
-        };
-        using var output = new MemoryStream();
-        var buffer = new byte[81920];
-        int n;
-        while ((n = await decoder.ReadAsync(buffer, ct)) > 0)
-        {
-            if (output.Length + n > max) throw new DecompressionLimitException(max);
-            output.Write(buffer, 0, n);
-        }
+        if (encoding is not ("gzip" or "x-gzip" or "br" or "deflate"))
+            throw new InvalidDataException($"Unsupported content encoding '{encoding}'.");
 
-        return output.ToArray();
+        var scratch = ArrayPool<byte>.Shared.Rent(ScratchSize);
+        try
+        {
+            // Pass 1: measure.
+            long total = 0;
+            var head = new byte[3];
+            var headLength = 0;
+            await using (var decoder = Decoder(data, encoding))
+            {
+                int n;
+                while ((n = await decoder.ReadAsync(scratch.AsMemory(0, ScratchSize), ct)) > 0)
+                {
+                    if (total + n > max) throw new DecompressionLimitException(max);
+                    for (var i = 0; headLength < head.Length && i < n; i++) head[headLength++] = scratch[i];
+                    total += n;
+                }
+            }
+
+            var skip = headLength == 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF ? 3 : 0;
+            var body = new byte[total - skip];
+
+            // Pass 2: decode into the exact-size array, dropping a leading BOM.
+            await using (var decoder = Decoder(data, encoding))
+            {
+                if (skip > 0) await ReadFullyAsync(decoder, scratch.AsMemory(0, skip), ct);
+                await ReadFullyAsync(decoder, body, ct);
+                if (await decoder.ReadAsync(scratch.AsMemory(0, 1), ct) > 0)
+                    throw new InvalidDataException("The body decoded differently on the second pass.");
+            }
+
+            return body;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
     }
 
-    /// <summary>A leading UTF-8 byte-order mark is not part of a JSON document (RFC 8259 §8.1), and
-    /// <c>JsonDocument.Parse</c> over bytes rejects it. Removed before hashing so the hash describes the document.</summary>
-    internal static byte[] StripUtf8Bom(byte[] body) =>
-        body.Length >= 3 && body[0] == 0xEF && body[1] == 0xBB && body[2] == 0xBF ? body[3..] : body;
+    private static string? ContentEncoding(ICollection<string> encodings) => encodings.LastOrDefault()?.Trim().ToLowerInvariant();
+
+    /// <summary>True when the body is not content-encoded (no Content-Encoding, or identity). A headerless gzip body
+    /// counts as identity here; that is harmless, since it never starts with a BOM.</summary>
+    internal static bool IsIdentity(ICollection<string> encodings) => ContentEncoding(encodings) is null or "identity";
+
+    private static Stream Decoder(byte[] data, string encoding)
+    {
+        var input = new MemoryStream(data, writable: false);
+        return encoding switch
+        {
+            "br" => new BrotliStream(input, CompressionMode.Decompress),
+            "deflate" => new ZLibStream(input, CompressionMode.Decompress),
+            _ => new GZipStream(input, CompressionMode.Decompress),
+        };
+    }
+
+    private static async Task ReadFullyAsync(Stream s, Memory<byte> target, CancellationToken ct)
+    {
+        var filled = 0;
+        while (filled < target.Length)
+        {
+            var n = await s.ReadAsync(target[filled..], ct);
+            if (n == 0) throw new InvalidDataException("The body decoded differently on the second pass.");
+            filled += n;
+        }
+    }
+
+    /// <summary>Bytes of unknown total length in pooled chunks (64 KiB growing to 1 MiB), copied once into an
+    /// exact-size array at the end.</summary>
+    private sealed class ChunkBuffer : IDisposable
+    {
+        private const int FirstChunk = 64 * 1024;
+        private const int LargestChunk = 1024 * 1024;
+        private readonly List<(byte[] Array, int Used)> _chunks = [];
+
+        public long Length { get; private set; }
+
+        public Memory<byte> WritableMemory()
+        {
+            if (_chunks.Count == 0 || _chunks[^1].Used == _chunks[^1].Array.Length)
+            {
+                var size = _chunks.Count == 0 ? FirstChunk : Math.Min(LargestChunk, _chunks[^1].Array.Length * 2);
+                _chunks.Add((ArrayPool<byte>.Shared.Rent(size), 0));
+            }
+
+            var (array, used) = _chunks[^1];
+            return array.AsMemory(used);
+        }
+
+        public void Advance(int count)
+        {
+            var (array, used) = _chunks[^1];
+            _chunks[^1] = (array, used + count);
+            Length += count;
+        }
+
+        public byte[] ToArray()
+        {
+            var result = new byte[Length];
+            var offset = 0;
+            foreach (var (array, used) in _chunks)
+            {
+                array.AsSpan(0, used).CopyTo(result.AsSpan(offset));
+                offset += used;
+            }
+
+            return result;
+        }
+
+        public void Dispose()
+        {
+            foreach (var (array, _) in _chunks) ArrayPool<byte>.Shared.Return(array);
+            _chunks.Clear();
+        }
+    }
 
     /// <summary>True when the response says the client is being rate limited: a Retry-After header, or
     /// <c>x-ratelimit-remaining: 0</c> (GitHub's primary limit).</summary>

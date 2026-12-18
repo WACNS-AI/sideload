@@ -1,10 +1,12 @@
 using Dapper;
+using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
+using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
-public sealed class SourceRepository(Db db) : ISourceRepository
+public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore
 {
     internal const string Columns = """
         Id, Name, CanonicalUrl, Format, Status, TrustState, RightsState, RightsEvidence, Description, IconUrl, Website,
@@ -204,6 +206,49 @@ public sealed class SourceRepository(Db db) : ISourceRepository
         return await c.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM SourceFetchHistory WHERE SourceId = @sourceId AND StartedAt >= @since AND Result = 'Changed'",
             new { sourceId, since = (now - window).UtcDateTime }, cancellationToken: ct));
+    }
+
+    /// <summary>
+    /// Makes <paramref name="canonicalUrls"/> the source's alias rows (see <see cref="ISourceAliasStore"/>). Aliases of
+    /// the source that are not listed are deleted first, matched by <c>UrlHash</c> (the <c>Url</c> column's collation is
+    /// case- and accent-insensitive). A listed URL that is already some source's canonical URL or already an alias (of any
+    /// source: UX_SourceAliases_UrlHash) is left alone, so this never moves a URL between sources and is idempotent; nor
+    /// is one added once the source holds <see cref="SourceAliasRules.MaxAliasesPerSource"/> aliases. URLs that do not
+    /// fit <c>SourceAliases.Url</c> are skipped.
+    /// </summary>
+    public async Task<AliasChanges> ReconcileAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
+    {
+        var urls = canonicalUrls.Where(u => !string.IsNullOrEmpty(u) && u.Length <= SourceAliasRules.MaxUrlLength)
+            .Distinct(StringComparer.Ordinal).ToList();
+        var hashes = urls.Select(UrlCanonicalizer.Hash).ToList();
+        await using var c = await db.OpenAsync(ct);
+        var removed = hashes.Count == 0
+            ? await c.ExecuteAsync(new CommandDefinition("DELETE FROM SourceAliases WHERE SourceId = @sourceId", new { sourceId }, cancellationToken: ct))
+            : await c.ExecuteAsync(new CommandDefinition("DELETE FROM SourceAliases WHERE SourceId = @sourceId AND UrlHash NOT IN @hashes",
+                new { sourceId, hashes }, cancellationToken: ct));
+
+        var added = 0;
+        for (var i = 0; i < urls.Count; i++)
+        {
+            try
+            {
+                added += await c.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO SourceAliases (SourceId, Url, UrlHash, CreatedAt)
+                    SELECT @sourceId, @url, @hash, @now FROM DUAL
+                    WHERE EXISTS (SELECT 1 FROM Sources WHERE Id = @sourceId)
+                      AND NOT EXISTS (SELECT 1 FROM Sources WHERE UrlHash = @hash)
+                      AND NOT EXISTS (SELECT 1 FROM SourceAliases WHERE UrlHash = @hash)
+                      AND (SELECT COUNT(*) FROM SourceAliases WHERE SourceId = @sourceId) < @max
+                    """, new { sourceId, url = urls[i], hash = hashes[i], now = now.UtcDateTime, max = SourceAliasRules.MaxAliasesPerSource },
+                    cancellationToken: ct));
+            }
+            catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
+            {
+                // Recorded concurrently (UX_SourceAliases_UrlHash): already an alias, nothing to add.
+            }
+        }
+
+        return new AliasChanges(added, removed);
     }
 
     /// <summary>Idempotency key prefix of a source's fetch job ("fetch:{id}", the scheduler's and the admin module's key).</summary>

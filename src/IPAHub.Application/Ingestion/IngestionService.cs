@@ -41,6 +41,13 @@ public sealed record IngestionResult(long SourceId, FetchOutcome Outcome, string
 /// response never replaces the last good data, and a rejected document never changes the source's metadata.
 /// Every fetch attempt ends in a fetch-history row and a rescheduled source, even when the fetcher, the adapter or the
 /// normalizer throws unexpectedly (only database errors and caller cancellation escape).
+/// A permanent failure (401/403/404/410/451, blocked destination, bad URL) does not follow the transient backoff: the
+/// source waits <see cref="PollingPolicy.PermanentFailureDelay"/> and is flagged for review (at least Degraded, with a
+/// note in the fetch history). After every successful fetch the source's aliases are reconciled with the redirects
+/// that fetch followed (see <see cref="SourceAliasRules.AliasesFor"/>): new permanent-redirect targets become aliases,
+/// so submissions and discovery of them find this source, and aliases whose redirect is no longer seen are dropped.
+/// Redirects and aliases need the fetcher to be an <see cref="IRedirectReportingFetcher"/> and the repository an
+/// <see cref="ISourceAliasStore"/> (the real ones are); otherwise aliases are left untouched.
 /// </summary>
 public sealed class IngestionService(
     ISourceRepository sources,
@@ -57,6 +64,8 @@ public sealed class IngestionService(
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
+    /// <summary>Appended to the fetch-history message of a permanent failure.</summary>
+    public const string PermanentFailureNote = "Permanent failure: not retried for about 24 h; review the source URL.";
 
     private readonly IngestionOptions _o = options.Value;
 
@@ -82,7 +91,8 @@ public sealed class IngestionService(
             reparse = expected is null || !string.Equals(expected, await state.GetParseFingerprintAsync(source.Id, ct), StringComparison.Ordinal);
         }
 
-        var response = await FetchAsync(source, reparse, ct);
+        var redirects = new List<FetchRedirect>();
+        var response = await FetchAsync(source, reparse, redirects, ct);
 
         FetchOutcome outcome;
         string? errorCode = response.ErrorCode;
@@ -130,6 +140,9 @@ public sealed class IngestionService(
                 }
 
                 await snapshots.SaveAsync(source.Id, response.ContentHash!, response.Body, ct);
+                // The raw document is not needed any more: let it go before the (long) catalog apply, so only the
+                // normalized listings stay alive.
+                response = response with { Body = null };
                 observation = await catalog.ApplyObservationAsync(source, listings, started, ct);
                 // Re-parsed for a new adapter or settings while the upstream document itself did not change.
                 if (response.ContentHash == source.LastContentHash) outcome = FetchOutcome.Unchanged;
@@ -139,6 +152,16 @@ public sealed class IngestionService(
         var success = outcome is FetchOutcome.Changed or FetchOutcome.Unchanged or FetchOutcome.NotModified;
         var failures = success ? 0 : CountsAsFailure(errorCode) ? source.ConsecutiveFailures + 1 : source.ConsecutiveFailures;
         var status = SourceLifecycle.AfterFetch(source.Status, outcome, failures, _o.DegradedAfterFailures, _o.OfflineAfterFailures);
+        var permanent = outcome == FetchOutcome.PermanentFailure;
+        if (permanent)
+        {
+            // Flag at once instead of after DegradedAfterFailures attempts: with a day between attempts that would take days.
+            if (status == SourceStatus.Active) status = SourceStatus.Degraded;
+            errorMessage = string.IsNullOrEmpty(errorMessage) ? PermanentFailureNote : $"{errorMessage.TrimEnd('.')}. {PermanentFailureNote}";
+            log.LogWarning("Source {SourceId} failed permanently ({ErrorCode}, HTTP {HttpStatus}); next attempt in about 24 h",
+                source.Id, errorCode, response.HttpStatus);
+        }
+
         // Document-derived fields are written only when the document was applied; a rejected one changes nothing.
         var applied = observation is not null ? parsed : null;
         var contentChanged = outcome == FetchOutcome.Changed && applied is not null;
@@ -147,7 +170,7 @@ public sealed class IngestionService(
         var lastChange = contentChanged ? started : source.LastChangedAt;
         var tier = PollingPolicy.TierFromChanges(changes, lastChange is { } lc ? started - lc : null);
         var delay = PollingPolicy.NextDelay(tier, failures, response.RetryAfter, jitter01,
-            source.PollOverrideMinutes is { } m ? TimeSpan.FromMinutes(m) : null);
+            source.PollOverrideMinutes is { } m ? TimeSpan.FromMinutes(m) : null, permanentFailure: permanent);
         var nextRun = started + delay;
 
         var finished = clock.GetUtcNow();
@@ -168,6 +191,9 @@ public sealed class IngestionService(
             await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson),
                 $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
+        if (success)
+            await RecordAliasesAsync(source, redirects, finished, ct);
+
         log.LogInformation("Fetched source {SourceId}: {Outcome} {ErrorCode} listings={Listings} next={NextRun:o}",
             source.Id, outcome, errorCode, observation?.Listings, nextRun);
         return new IngestionResult(source.Id, outcome, errorCode, observation, nextRun, parsed?.LinkedSources ?? []);
@@ -177,13 +203,35 @@ public sealed class IngestionService(
     /// timeout never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
     private static bool CountsAsFailure(string? errorCode) => errorCode is not (SuspiciousShrink or FetchErrorCodes.LocalQueueTimeout);
 
-    private async Task<FetchResponse> FetchAsync(SourceRecord source, bool reparse, CancellationToken ct)
+    /// <summary>Reconciles the source's aliases with the redirects a successful fetch followed: new permanent targets
+    /// are added, aliases whose redirect is gone are removed. Only when the fetcher reports redirects (with a plain
+    /// fetcher an empty list means "unknown", not "no redirect"). Best effort: a failure here is logged and never fails
+    /// the fetch, which is already recorded.</summary>
+    private async Task RecordAliasesAsync(SourceRecord source, IReadOnlyList<FetchRedirect> redirects, DateTimeOffset now, CancellationToken ct)
+    {
+        if (sources is not ISourceAliasStore aliasStore || fetcher is not IRedirectReportingFetcher) return;
+        var aliases = SourceAliasRules.AliasesFor(source, redirects);
+        try
+        {
+            var changes = await aliasStore.ReconcileAliasesAsync(source.Id, aliases, now, ct);
+            if (changes.Added > 0 || changes.Removed > 0)
+                log.LogInformation("Source {SourceId} redirect aliases: {Added} added, {Removed} removed", source.Id, changes.Added, changes.Removed);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            log.LogWarning(ex, "Could not record redirect aliases for source {SourceId}", source.Id);
+        }
+    }
+
+    private async Task<FetchResponse> FetchAsync(SourceRecord source, bool reparse, ICollection<FetchRedirect> redirects, CancellationToken ct)
     {
         var request = new FetchRequest(source.CanonicalUrl, reparse ? null : source.ETag, reparse ? null : source.LastModified, _o.MaxResponseBytes,
             _o.MaxDecompressedBytes, TimeSpan.FromSeconds(_o.FetchDeadlineSeconds));
         try
         {
-            var response = await fetcher.GetAsync(request, ct);
+            var response = fetcher is IRedirectReportingFetcher reporting
+                ? await reporting.GetAsync(request, redirects, ct)
+                : await fetcher.GetAsync(request, ct);
             if (response.Status == FetchStatus.Ok && (response.Body is null || response.ContentHash is null))
                 return Failed("fetch_error", "The fetcher returned no body.");
             return response;
