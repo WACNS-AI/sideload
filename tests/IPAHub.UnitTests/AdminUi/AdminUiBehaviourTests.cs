@@ -19,7 +19,7 @@ public partial class AdminUiBehaviourTests
         var html = AdminUiFiles.Read(page);
         Assert.DoesNotContain("IPAHub", html, StringComparison.OrdinalIgnoreCase);
         Assert.Matches(SideloadTitle(), html);
-        Assert.Contains(">Sideload<span class=\"ih-brand-tag\">admin</span></a>", html, StringComparison.Ordinal);
+        Assert.Contains(">Sideload <span class=\"ih-brand-tag\">admin</span></a>", html, StringComparison.Ordinal);
     }
 
     [Theory]

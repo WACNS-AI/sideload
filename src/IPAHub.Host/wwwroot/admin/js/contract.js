@@ -181,6 +181,30 @@
     /* SettingValues.Hidden: SettingDto.Value of a secret-looking key. */
     hiddenSettingValue: '(hidden)',
 
+    /* Runtime settings (src/IPAHub.Contracts/SettingsContracts.cs). GET page -> SettingsPageDto; PUT save
+       SaveSettingRequest -> SettingDefinitionDto (400 "invalid_setting", 404 unknown key, 409 version conflict); POST reset
+       ResetSettingRequest -> SettingDefinitionDto; POST restart RestartRequest -> 202. Reading needs AdminRead; saving,
+       resetting and restarting are Owner only. ExpectedVersion 0 means "no stored row yet". */
+    settings: Object.freeze({
+      page: '/admin/settings',
+      save: '/admin/settings',
+      reset: '/admin/settings/reset',
+      restart: '/admin/system/restart'
+    }),
+    /* SettingDefinitionDto.Type, .Source and .Applies. Every value is sent and received as a string. */
+    settingTypes: Object.freeze(['int', 'long', 'double', 'bool', 'string', 'enum', 'duration-seconds']),
+    settingSources: Object.freeze(['default', 'config', 'db']),
+    settingApplies: Object.freeze(['live', 'restart']),
+    settingSourceInfo: freezeMap({
+      'default': { label: 'Default', help: 'The built-in default is in use.', kind: 'secondary' },
+      config: { label: 'Configuration', help: 'Set by the configuration file or environment; not changed here.', kind: 'info' },
+      db: { label: 'Changed here', help: 'Saved from this page; it overrides configuration and the default.', kind: 'success' }
+    }),
+    /* Poll while Sideload restarts: first check after restartPollFirstMs, then every restartPollMs, for at most restartPollMaxMs. */
+    restartPollFirstMs: 3000,
+    restartPollMs: 2000,
+    restartPollMaxMs: 180000,
+
     /* AdminLimits. */
     reasonMaxLength: 1000,
     nameMaxLength: 200,

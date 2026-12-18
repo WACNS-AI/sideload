@@ -10,13 +10,14 @@
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="/shared/css/tokens.css">
   <link rel="stylesheet" href="/admin/admin.css">
+  <link rel="stylesheet" href="/admin/css/settings.css">
 </head>
 <body data-page="settings">
   <a class="ih-skip-link" href="#main">Skip to main content</a>
   <header class="ih-topbar">
     <div class="container-fluid d-flex align-items-center gap-2 py-2">
       <button type="button" class="btn btn-outline-secondary btn-sm d-lg-none" data-bs-toggle="offcanvas" data-bs-target="#ih-sidebar" aria-controls="ih-sidebar" aria-label="Open navigation"><i data-lucide="menu"></i></button>
-      <a class="ih-brand" href="/admin/index.html" aria-label="Sideload admin, overview">Sideload<span class="ih-brand-tag">admin</span></a>
+      <a class="ih-brand" href="/admin/index.html">Sideload <span class="ih-brand-tag">admin</span></a>
       <div class="ms-auto d-flex align-items-center gap-2">
         <label class="visually-hidden" for="ih-theme">Color theme</label>
         <select id="ih-theme" class="form-select form-select-sm ih-theme-select">
@@ -45,13 +46,22 @@
       <div class="ih-page-head">
         <h1>Settings</h1>
         <div class="ih-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-new-setting" hidden><i data-lucide="plus"></i> New setting</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-expand-all"><i data-lucide="chevrons-down"></i> Expand all</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-collapse-all"><i data-lucide="chevrons-up"></i> Collapse all</button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
         </div>
       </div>
-      <p class="ih-page-lead">Versioned runtime settings. No keys are created automatically: an owner adds a key with &ldquo;New setting&rdquo;. If someone else saves a setting first, you will see their value before saving yours.</p>
+      <p class="ih-page-lead">Runtime settings, grouped by area. A value saved here overrides the configuration file and the built-in default until you reset it. Every change needs a reason and is recorded in the audit log. Settings marked &ldquo;Applies after restart&rdquo; take effect only when Sideload restarts.</p>
+      <div id="settings-restart" aria-live="polite"></div>
       <div id="settings-note"></div>
-      <div id="settings-list"></div>
+      <form class="ih-filters ih-settings-search" id="settings-search-form" role="search" novalidate>
+        <div class="ih-filter ih-filter-wide">
+          <label for="settings-search">Search settings</label>
+          <input id="settings-search" name="q" type="search" class="form-control form-control-sm" autocomplete="off" spellcheck="false" aria-describedby="settings-search-status">
+        </div>
+        <p id="settings-search-status" class="ih-settings-search-status small ih-muted" role="status" aria-live="polite"></p>
+      </form>
+      <div id="settings-groups"></div>
       </div>
     </main>
   </div>
