@@ -21,12 +21,37 @@ Base URL: `https://sideload.wacns.com/api/v1/admin`. JSON, camelCase. Errors are
 
 `format: null` lets Sideload detect the format. Status values are case-sensitive as shown. Rate limits apply: on `429`, wait for the `Retry-After` seconds, then retry once.
 
+## Step 0: preflight check (run this BEFORE adding anything, and again after any 401/403)
+
+Run one read-only request and record the status code, the `Content-Type`, `cf-mitigated` and `X-Correlation-Id` headers, and the first 300 characters of the body. Never print the key itself.
+
+```powershell
+$r = Invoke-WebRequest -Uri 'https://sideload.wacns.com/api/v1/admin/sources?limit=1' -Headers @{ Authorization = "Bearer $env:SIDELOAD_API_KEY" } -SkipHttpErrorCheck
+"status=$($r.StatusCode) type=$($r.Headers['Content-Type']) cf=$($r.Headers['cf-mitigated']) corr=$($r.Headers['X-Correlation-Id'])"
+$r.Content.Substring(0, [Math]::Min(300, $r.Content.Length))
+```
+
+(With curl: `curl -sS -o body.txt -D - -H "Authorization: Bearer $SIDELOAD_API_KEY" "https://sideload.wacns.com/api/v1/admin/sources?limit=1"`, then show the headers and `head -c 300 body.txt`.)
+
+Diagnose with this table, then STOP and report the row that matched; do not try to work around a block.
+
+| Result | Meaning | What the owner must do |
+|---|---|---|
+| `200` and JSON | Key works and can read. Continue with the procedure. A later `403` on `POST`/`PATCH` then means the key lacks the `admin.operate` scope | Create a new key with scopes `admin.read` **and** `admin.operate`, revoke the old one |
+| `401`, `application/problem+json`, `X-Correlation-Id` present | Sideload did not accept the key: missing or mistyped variable, key revoked or expired, or its creator is no longer an enabled Owner | Check the variable is set; create a fresh key while signed in as an Owner |
+| `403`, `application/problem+json`, `X-Correlation-Id` present | Sideload accepted the key but it lacks the needed scope (`admin.read` for reading) | New key with `admin.read` and `admin.operate` |
+| `403` (or `503`) with `text/html` (a "blocked", "Attention Required" or challenge page), or `cf-mitigated: challenge`, and **no** `X-Correlation-Id` | Cloudflare blocked the request before it reached Sideload (bot protection against data-center IP addresses, typical for cloud environments) | In Cloudflare for wacns.com: Security → WAF → Custom rules → add a **Skip** rule for hostname `sideload.wacns.com` and URI path starting with `/api/v1/admin/` (skip Bot Fight Mode / managed challenges), or run this agent from the owner's own computer |
+| `429` | Rate limit | Wait the `Retry-After` seconds and retry once |
+| Connection error or timeout | No route to the site from this environment | Allow outbound HTTPS to `sideload.wacns.com` in the environment's network settings |
+
+Rules for this check: it is read-only; do not create keys, change Cloudflare or sign in yourself; report findings to the owner and wait.
+
 ## Procedure, for each source in the table
 
 1. `POST /sources` with the URL and `reason`: "Approved by the owner from docs/candidate-sources.md". On `409`, find the existing id with `GET /sources?q=<host part of the URL>`.
 2. `PATCH /sources/{id}` with `status: "Active"`, `rights: "Permitted"`, `trust` from the table, `rightsEvidence` = the evidence URL plus "official publisher source; see docs/candidate-sources.md", and the same reason.
 3. After all sources are done, wait about 2 minutes, then `GET /sources/{id}/history` for each. Report any source whose latest result is not `Changed` or `NotModified`, with its `errorCode`. Do not retry failures in a loop and do not change anything else.
-4. Do not change any other source, setting, user, key or catalog entry. If a call fails with `401` or `403`, stop and report: the key is missing, expired, revoked or lacks a scope.
+4. Do not change any other source, setting, user, key or catalog entry. If any call fails with `401` or `403`, stop, run the Step 0 check, and report the matching row of its table.
 
 ## Sources
 
