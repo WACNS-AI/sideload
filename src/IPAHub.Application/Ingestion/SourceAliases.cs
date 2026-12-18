@@ -60,7 +60,8 @@ public static class SourceAliasRules
     /// <item>Unless the source is trusted (<see cref="TrustState.PublisherVerified"/> or
     /// <see cref="TrustState.CommunityReviewed"/>), the run ends at the first hop that leaves the source's host: one
     /// unreviewed upstream's 301 must not claim a URL on someone else's host, which would make submissions, discovery and
-    /// approval of that URL resolve to this source. A quarantined or blocked source records none.</item>
+    /// approval of that URL resolve to this source. Quarantined and blocked sources follow the same-host rule too, so a
+    /// same-host move of a blocked repo stays recognised as that blocked source.</item>
     /// <item>Targets with a query string or fragment are skipped (a cache-busting or signed URL would be a new row on every
     /// fetch and may carry a secret), as are the source's own URL, duplicates and URLs over <see cref="MaxUrlLength"/>.</item>
     /// </list>
@@ -69,7 +70,6 @@ public static class SourceAliasRules
     public static IReadOnlyList<string> AliasesFor(SourceRecord source, IEnumerable<FetchRedirect> redirects)
     {
         var aliases = new List<string>();
-        if (source.TrustState is TrustState.Quarantined or TrustState.Blocked) return aliases;
         var anyHost = source.TrustState is TrustState.PublisherVerified or TrustState.CommunityReviewed;
         var sourceHost = HostOf(source.CanonicalUrl);
         var seen = new HashSet<string>(StringComparer.Ordinal) { source.CanonicalUrl };

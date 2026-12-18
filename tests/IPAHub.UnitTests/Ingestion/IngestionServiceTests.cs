@@ -677,15 +677,18 @@ public class IngestionServiceTests
     [Theory]
     [InlineData(TrustState.Quarantined)]
     [InlineData(TrustState.Blocked)]
-    public async Task Quarantined_or_blocked_source_holds_no_aliases(TrustState trust)
+    public async Task Quarantined_or_blocked_source_keeps_same_host_aliases_but_claims_no_other_host(TrustState trust)
     {
-        FetchRedirect[] hops = [new(Canonical, "https://src.example.com/moved.json", 301)];
-        var h = Build(Trusted(trust), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
-        h.Repo.Aliases.Add("https://src.example.com/old.json");
-
+        // A blocked repo that moved on its own host must stay recognised as blocked, not be submittable afresh.
+        FetchRedirect[] sameHost = [new(Canonical, "https://src.example.com/moved.json", 301)];
+        var h = Build(Trusted(trust), new RedirectingFetcher(sameHost, _ => Ok(Doc(3))));
         await h.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(["https://src.example.com/moved.json"], h.Repo.Aliases);
 
-        Assert.Empty(h.Repo.Aliases);
+        FetchRedirect[] otherHost = [new(Canonical, "https://victim.example.org/repo.json", 301)];
+        var o = Build(Trusted(trust), new RedirectingFetcher(otherHost, _ => Ok(Doc(3))));
+        await o.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Empty(o.Repo.Aliases);
     }
 
     [Fact]

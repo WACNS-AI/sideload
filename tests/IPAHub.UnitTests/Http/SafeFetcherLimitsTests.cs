@@ -285,8 +285,10 @@ public class SafeFetcherLimitsTests
         Assert.Equal(data.Length - 3, body.Length);
         Assert.True(body.AsSpan().SequenceEqual(data.AsSpan(3)));
         Assert.Equal(data.Length, read.WireLength);
-        // One exact-size copy. Stripping the BOM by copying would be about 2x.
-        Assert.True(allocated < data.Length + 64 * 1024, $"allocated {allocated} bytes for a {data.Length}-byte body");
+        // One exact-size copy. Stripping the BOM by copying would be about 2x. The undeclared path also rents pooled
+        // chunks, which the shared pool may have to allocate again if another test took them, so it gets more headroom.
+        var bound = declared ? data.Length + 64 * 1024 : data.Length * 3 / 2;
+        Assert.True(allocated < bound, $"allocated {allocated} bytes for a {data.Length}-byte body");
     }
 
     [Fact]
