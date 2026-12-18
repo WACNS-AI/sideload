@@ -1,8 +1,9 @@
 /* Install instructions (/install): fills each installer section with the matching published repository URL
-   (from /api/v1/repositories) and a copy button. The steps themselves are static and generic. */
+   (from /api/v1/repositories), a copy button and how many apps it lists. A repository that lists no apps (a fresh
+   install publishes an empty one) says so, so nobody adds it expecting apps. The steps are static and generic. */
 (function (window, document, $) {
   'use strict';
-  var IH = window.IPAHub, ui = IH.ui, el = ui.el;
+  var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
 
   function pathOf(url) {
     var s = ui.safeUrl(url);
@@ -14,6 +15,18 @@
     var specific = repos.filter(function (r) { return r.key === key || pathOf(r.url) === '/repo.' + key + '.json'; })[0];
     if (specific) return specific;
     return repos.filter(function (r) { return pathOf(r.url) === '/repo.json'; })[0] || null;
+  }
+
+  /** "Lists 1,234 app entries.", or a warning for an empty repository. Nothing is shown when the count is not a number. */
+  function entriesNote(entries) {
+    if (typeof entries !== 'number' || !isFinite(entries)) return null;
+    if (entries === 0) {
+      return el('p', { cls: 'alert alert-warning small py-2 px-3 mt-2 mb-0 repo-empty-note' }, [
+        ui.icon('info', 'icon-inline'),
+        ' This repository currently lists no apps: the catalog has not been populated yet. You can add it now and your installer will show apps after its next refresh once some are published, or check the Status page first.'
+      ]);
+    }
+    return el('p', { cls: 'text-body-secondary small mt-2 mb-0' }, ['Lists ' + fmt.number(entries) + ' app entr' + (entries === 1 ? 'y' : 'ies') + '.']);
   }
 
   function fill(repos) {
@@ -28,6 +41,7 @@
         return;
       }
       $slot.append(ui.copyField('repo-' + key, (this.getAttribute('data-label') || key) + ' repository URL', url));
+      $slot.append(entriesNote(repo.entries));
     });
     ui.icons();
   }

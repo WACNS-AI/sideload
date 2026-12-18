@@ -215,8 +215,23 @@
     $(container).attr('aria-busy', on ? 'true' : 'false');
   }
 
-  function skeletonCards(container, count) {
+  /**
+   * Empties the container and returns where a state (skeleton, empty, error) goes. A <ul>/<ol> may only contain <li>
+   * (WCAG 1.3.1), so for a list the state is wrapped in one <li class="state-item">.
+   */
+  function stateHost(container) {
     var $c = $(container).empty();
+    var node = $c[0];
+    if (node && (node.tagName === 'UL' || node.tagName === 'OL')) {
+      var li = el('li', { cls: 'state-item' });
+      node.appendChild(li);
+      return $(li);
+    }
+    return $c;
+  }
+
+  function skeletonCards(container, count) {
+    var $c = stateHost(container);
     busy(container, true);
     for (var i = 0; i < (count || 6); i++) {
       $c.append(el('div', { cls: 'app-card skeleton-card', attrs: { 'aria-hidden': 'true' } }, [
@@ -228,7 +243,7 @@
   }
 
   function skeletonLines(container, count) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, true);
     for (var i = 0; i < (count || 4); i++) {
       $c.append(el('div', { cls: 'skeleton sk-line' + (i % 3 === 2 ? ' w-50' : ''), attrs: { 'aria-hidden': 'true' } }));
@@ -245,15 +260,22 @@
     return msg || 'Something went wrong.';
   }
 
+  /** Whether repeating the same request can succeed: network failures, timeouts, rate limits and server errors.
+      Other 4xx answers (validation, not found...) would only fail again, so they get no "Try again". */
+  function isRetryable(err) {
+    var status = err && typeof err.status === 'number' ? err.status : 0;
+    return status === 0 || status === 408 || status === 429 || status >= 500;
+  }
+
   function errorState(container, err, onRetry) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, false);
     var box = el('div', { cls: 'state-box state-error', attrs: { role: 'alert' } }, [
       icon('triangle-alert', 'state-icon'),
       el('p', { cls: 'state-title', text: (err && err.title) || 'Could not load this' }),
       el('p', { cls: 'state-text', text: errorMessage(err) })
     ]);
-    if (onRetry) {
+    if (onRetry && isRetryable(err)) {
       var btn = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' } }, [icon('rotate-cw', 'icon-inline'), ' Try again']);
       btn.addEventListener('click', onRetry);
       box.appendChild(btn);
@@ -263,7 +285,7 @@
   }
 
   function emptyState(container, title, text, action) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, false);
     $c.append(el('div', { cls: 'state-box' }, [
       icon('inbox', 'state-icon'),
@@ -351,6 +373,61 @@
   function idFromPath(prefix) {
     var m = new RegExp('^/' + prefix + '/(\\d{1,18})/?$').exec(window.location.pathname);
     return m ? m[1] : null;
+  }
+
+  /* ---------- search text (mirrors the API's SearchTerms rules) ---------- */
+
+  var SEARCH_MIN_LENGTH = 2, SEARCH_MAX_LENGTH = 200, SEARCH_MIN_TOKEN = 3;
+  // InnoDB's default full-text stopwords, as the API drops them (SearchTerms.Stopwords).
+  var SEARCH_STOPWORDS = ['a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i', 'in', 'is',
+    'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'where', 'who', 'will', 'with', 'und', 'www'];
+  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var SEARCH_TOKEN = /[\p{L}\p{Nd}_]+/gu;
+
+  /**
+   * Why the API would reject this search text with 400, or null when it is acceptable (empty means "no search").
+   * Same rules as the server: 2 to 200 characters, and either an exact bundle ID or at least one word of 3 or more
+   * letters/digits that is not a stopword.
+   */
+  function searchProblem(value) {
+    var text = String(value || '').trim();
+    if (!text) return null;
+    if (text.length < SEARCH_MIN_LENGTH) return 'Type at least ' + SEARCH_MIN_LENGTH + ' characters to search.';
+    if (text.length > SEARCH_MAX_LENGTH) return 'Search text can be at most ' + SEARCH_MAX_LENGTH + ' characters.';
+    if (text.length <= 255 && BUNDLE_ID.test(text)) return null;
+    var tokens = text.normalize('NFC').toLowerCase().match(SEARCH_TOKEN) || [];
+    var usable = tokens.some(function (t) { return t.length >= SEARCH_MIN_TOKEN && SEARCH_STOPWORDS.indexOf(t) < 0; });
+    return usable ? null : 'Use a word of at least ' + SEARCH_MIN_TOKEN + ' letters (common words such as "the" are ignored), or an exact bundle ID.';
+  }
+
+  /* ---------- "Load more" focus ---------- */
+
+  /**
+   * Call before a "Load more" request starts (before the button is disabled). Returns settle(hasMore, firstNew, fallback)
+   * to call once the new page is in the DOM: if the button had focus, focus stays on it while more pages exist; when the
+   * button is about to hide, focus moves to the first newly added item (its first link or button), or to fallback, so it
+   * never drops to <body> (WCAG 2.4.3).
+   */
+  function loadMoreFocus(button) {
+    var btn = $(button)[0];
+    var had = !!btn && document.activeElement === btn;
+    return function settle(hasMore, firstNew, fallback) {
+      if (!had) return;
+      if (hasMore) { btn.focus(); return; }
+      focusInto(firstNew) || focusInto(fallback);
+    };
+  }
+
+  function focusInto(node) {
+    node = node && node.jquery ? node[0] : node;
+    if (!node || !document.contains(node)) return false;
+    var target = node.matches('a[href], button, input, select, textarea') ? node : node.querySelector('a[href], button:not([disabled])');
+    if (!target) {
+      if (!node.hasAttribute('tabindex')) node.setAttribute('tabindex', '-1');
+      target = node;
+    }
+    target.focus();
+    return document.activeElement === target;
   }
 
   /* ---------- clipboard ---------- */
@@ -543,6 +620,10 @@
     skeletonLines: skeletonLines,
     errorState: errorState,
     errorMessage: errorMessage,
+    isRetryable: isRetryable,
+    searchProblem: searchProblem,
+    loadMoreFocus: loadMoreFocus,
+    focusInto: focusInto,
     emptyState: emptyState,
     badge: badge,
     verifiedBadge: verifiedBadge,

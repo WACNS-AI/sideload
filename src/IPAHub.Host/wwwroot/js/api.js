@@ -1,5 +1,7 @@
 /* IPAHub public API client (docs/api-contract.md): JSON over fetch, RFC 9457 problem details as ApiError,
-   per-request timeout, caller AbortSignal support, and one automatic retry after a short Retry-After on 429 (GET only). */
+   per-request timeout, caller AbortSignal support, and one automatic retry after a short Retry-After on 429 (GET only).
+   get(path, params, signal, { fresh: true }) bypasses the browser's HTTP cache (fetch cache mode "no-cache": the
+   response is revalidated with the server), for refreshes the user asked for. */
 (function (window) {
   'use strict';
 
@@ -113,6 +115,7 @@
         credentials: 'same-origin',
         signal: ctrl.signal
       };
+      if (options.fresh) init.cache = 'no-cache';
       if (options.body !== undefined) {
         init.headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(options.body);
@@ -151,7 +154,9 @@
 
   var IH = window.IPAHub = window.IPAHub || {};
   IH.api = {
-    get: function (path, params, signal) { return request('GET', path, { params: params, signal: signal }); },
+    get: function (path, params, signal, opts) {
+      return request('GET', path, { params: params, signal: signal, fresh: !!(opts && opts.fresh) });
+    },
     post: function (path, body, signal) { return request('POST', path, { body: body, signal: signal }); },
     url: buildUrl,
     isAbort: isAbort,

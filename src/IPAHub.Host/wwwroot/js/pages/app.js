@@ -181,6 +181,8 @@
     controller = new AbortController();
     var $list = $('#versions');
     var $more = $('#versions-more');
+    var settleFocus = reset ? null : ui.loadMoreFocus($more);
+    var before = reset ? 0 : $list.children('li:not(.state-item)').length;
     if (reset) {
       cursor = null;
       ui.skeletonLines($list, 5);
@@ -194,12 +196,14 @@
       page.items.forEach(function (v) { $list.append(versionItem(v)); });
       cursor = page.nextCursor;
       $more.toggleClass('d-none', !cursor).prop('disabled', false);
+      if (settleFocus) settleFocus(!!cursor, $list.children('li:not(.state-item)')[before], '#versions-title');
       if (reset && !page.items.length) ui.emptyState($list, 'No published versions', 'This variant has no versions in the current catalog.');
       ui.icons();
       ui.announce(reset ? 'Version history loaded.' : 'More versions loaded.');
     }, function (err) {
       if (IH.api.isAbort(err)) return;
       $more.prop('disabled', false);
+      if (settleFocus) settleFocus(true);
       if (reset) ui.errorState($list, err, function () { loadVersions(true); });
       else ui.toast(ui.errorMessage(err), 'error');
     });

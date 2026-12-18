@@ -1,5 +1,5 @@
 /* IPAHub public site. Builds on Bootstrap 5 and /shared/css/tokens.css (colours, radii, focus ring, reduced motion).
-   Mobile first; breakpoints follow Bootstrap (768 md, 992 lg, 1400 xxl). */
+   Mobile first; layouts at 360, 768, 1024 and 1440 px (spec §13); the mobile navigation switches at Bootstrap's 992 lg. */
 
 :root {
   --ih-header-h: 60px;
@@ -89,6 +89,15 @@ code { color: inherit; background: var(--ih-surface-2); border-radius: 6px; padd
 .modal-content { background: var(--ih-surface); border-radius: var(--ih-radius-lg); border-color: var(--ih-border); }
 
 /* ---------- skip link, focus ---------- */
+/* Keep focused elements and in-page anchor targets clear of the sticky header and the fixed bottom navigation
+   (WCAG 2.4.11): the browser scrolls them into the padded area instead of under the bars. */
+html {
+  scroll-padding-top: calc(var(--ih-header-h) + 8px);
+  scroll-padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px) + 8px);
+}
+@media (min-width: 992px) {
+  html { scroll-padding-bottom: 8px; }
+}
 .skip-link {
   position: absolute;
   left: 8px;
@@ -219,7 +228,7 @@ main { flex: 1 0 auto; padding-top: 1.5rem; padding-bottom: 2.5rem; }
 /* ---------- app cards and grids ---------- */
 .card-grid { display: grid; grid-template-columns: 1fr; gap: .75rem; }
 @media (min-width: 768px) { .card-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (min-width: 1400px) { .card-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (min-width: 1440px) { .card-grid { grid-template-columns: repeat(3, 1fr); } }
 .app-card {
   position: relative;
   display: flex; gap: .9rem; align-items: flex-start;
@@ -279,6 +288,10 @@ svg.icon-inline { width: 1em; height: 1em; }
 .state-text { margin-bottom: .75rem; }
 .state-error { border-color: color-mix(in srgb, var(--ih-error) 55%, var(--ih-border)); }
 .state-error svg { color: var(--ih-error); }
+/* A state rendered inside a <ul>/<ol> is wrapped in this <li> so the list stays valid (WCAG 1.3.1). */
+.state-item { list-style: none; grid-column: 1 / -1; }
+.state-item::marker { content: none; }
+.search-hint { font-size: .85rem; margin-top: .25rem; }
 
 .skeleton {
   background: linear-gradient(90deg, var(--ih-surface-2) 25%, color-mix(in srgb, var(--ih-surface-2) 55%, var(--ih-surface)) 37%, var(--ih-surface-2) 63%);
@@ -411,6 +424,9 @@ svg.icon-inline { width: 1em; height: 1em; }
 .status-success svg { color: var(--ih-success); }
 .status-warning svg { color: var(--ih-warning); }
 .status-error svg { color: var(--ih-error); }
+.status-neutral svg { color: var(--ih-text-muted); }
+.status-stale-note { margin: .75rem 0 0; }
+.status-stale dd { color: var(--ih-text-muted); }
 
 /* ---------- API docs ---------- */
 .op { padding: 1rem 0; border-top: 1px solid var(--ih-border); }

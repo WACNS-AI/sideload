@@ -1,12 +1,15 @@
 /* Explore and the category pages (/games, /apps, /emulators, /utilities are Explore with a preset category).
-   Filter state lives in the URL; results page with the API cursor ("Load more"). */
+   Filter state lives in the URL; results page with the API cursor ("Load more"). Search text and the iOS version are
+   checked with the API's own rules before a request is sent, so typing never produces a 400 error box. */
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
   var PAGE_SIZE = 24;
   var FIELDS = ['q', 'category', 'tag', 'modification', 'minOS', 'updatedWithin', 'minScore', 'verified', 'sort', 'order'];
   var SORTS = { updated: 'desc', name: 'asc', score: 'desc', created: 'desc' };
-  var MIN_OS = /^\d{1,2}(\.\d{1,2}){0,2}$/;
+  // The API's OsVersion rule: up to three dot-separated parts of 1-2 digits, major version 1-99 ("0" and "00" are rejected).
+  var MIN_OS = /^(?!0{1,2}(?:\.|$))\d{1,2}(\.\d{1,2}){0,2}$/;
+  var CATEGORY_NAMES = { games: 'games', apps: 'apps', emulators: 'emulators', utilities: 'utilities' };
 
   var preset = document.body.getAttribute('data-preset-category') || '';
   var $form, cursor = null, loaded = 0, controller = null, debounce = null;
@@ -61,19 +64,81 @@
     return s;
   }
 
-  function validate(state) {
-    var minOs = $form[0].elements.minOS;
-    var ok = !state.minOS || MIN_OS.test(state.minOS);
-    minOs.classList.toggle('is-invalid', !ok);
-    minOs.setAttribute('aria-invalid', ok ? 'false' : 'true');
-    return ok;
+  function markField(input, problem, errorId) {
+    input.classList.toggle('is-invalid', !!problem);
+    input.setAttribute('aria-invalid', problem ? 'true' : 'false');
+    var hint = errorId ? document.getElementById(errorId) : null;
+    if (hint && problem) hint.textContent = problem;
   }
 
+  /** Search text problem (API rules), or null. Marks the field. */
+  function searchProblem(state) {
+    var problem = ui.searchProblem(state.q);
+    markField($form[0].elements.q, problem, 'f-q-error');
+    return problem;
+  }
+
+  function validate(state) {
+    var osOk = !state.minOS || MIN_OS.test(state.minOS);
+    markField($form[0].elements.minOS, osOk ? null : 'Use a version number such as 15 or 16.4.', null);
+    var q = searchProblem(state);
+    return osOk && !q;
+  }
+
+  /** Results area when the URL itself carries search text the API would reject: explain instead of requesting. */
+  function showSearchHint(problem) {
+    if (controller) controller.abort();
+    cursor = null;
+    loaded = 0;
+    $('#load-more').addClass('d-none');
+    ui.emptyState('#results', 'Refine your search', problem);
+    $('#result-summary').text('Search not run. ' + problem);
+    ui.announce('Search not run. ' + problem);
+  }
+
+  /**
+   * push=true: an explicit action (submit, select change); a search problem is announced. push=false: debounced typing;
+   * nothing is requested while the text is not yet searchable and the field shows why. Returns false when not applied.
+   */
   function apply(push) {
     var state = readForm();
-    if (!validate(state)) return;
+    if (!validate(state)) {
+      var problem = ui.searchProblem(state.q);
+      if (push && problem) ui.announce(problem);
+      return false;
+    }
     ui.setParams(urlState(state), push);
     load(true);
+    return true;
+  }
+
+  /** Initial load and history navigation: show a hint for unsearchable text in the URL instead of a 400 error. */
+  function loadFromUrl() {
+    var state = readForm();
+    validate(state);
+    var problem = ui.searchProblem(state.q);
+    if (problem) { showSearchHint(problem); return; }
+    load(true);
+  }
+
+  /** Empty result: honest about an empty catalog (or category) when no filter is set, "no match" only when one is. */
+  function showEmpty(n) {
+    if (n) {
+      var clear = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' }, text: 'Clear filters' });
+      clear.addEventListener('click', clearFilters);
+      ui.emptyState('#results', 'No apps match these filters', 'Try fewer filters or a different search.', clear);
+      return 'No apps match these filters.';
+    }
+    var title = preset
+      ? 'No ' + (CATEGORY_NAMES[preset] || fmt.category(preset).toLowerCase()) + ' are published yet'
+      : 'Nothing is published yet';
+    var links = el('div', { cls: 'd-flex flex-wrap justify-content-center gap-2' }, [
+      el('a', { cls: 'btn btn-outline-primary btn-sm', attrs: { href: '/sources' }, text: 'Approved sources' }),
+      el('a', { cls: 'btn btn-outline-secondary btn-sm', attrs: { href: '/status' }, text: 'Catalog status' })
+    ]);
+    ui.emptyState('#results', title,
+      'The catalog lists apps once approved sources have been ingested and published. Check back later.', links);
+    return title + '.';
   }
 
   function activeFilterCount(state) {
@@ -88,6 +153,8 @@
     var signal = controller.signal;
     var $results = $('#results');
     var $more = $('#load-more');
+    var settleFocus = reset ? null : ui.loadMoreFocus($more);
+    var before = reset ? 0 : $results.children('.app-card').length;
     if (reset) {
       cursor = null;
       loaded = 0;
@@ -107,20 +174,18 @@
       loaded += page.items.length;
       cursor = page.nextCursor;
       ui.icons();
-      if (!loaded) {
-        var clear = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' }, text: 'Clear filters' });
-        clear.addEventListener('click', clearFilters);
-        ui.emptyState($results, 'No apps match these filters', 'Try fewer filters or a different search.', n ? clear : null);
-      }
+      var emptyMsg = loaded ? null : showEmpty(n);
       $more.toggleClass('d-none', !cursor).prop('disabled', false).removeAttr('aria-busy');
+      if (settleFocus) settleFocus(!!cursor, $results.children('.app-card')[before], '#result-summary');
       var msg = loaded
         ? 'Showing ' + fmt.number(loaded) + ' app' + (loaded === 1 ? '' : 's') + (cursor ? '. More available.' : '.')
-        : 'No apps match these filters.';
+        : emptyMsg;
       $('#result-summary').text(msg);
       ui.announce(msg);
     }, function (err) {
       if (IH.api.isAbort(err)) return;
       $more.prop('disabled', false).removeAttr('aria-busy');
+      if (settleFocus) settleFocus(true);
       if (reset) {
         ui.errorState($results, err, function () { load(true); });
         $('#result-summary').text('');
@@ -159,9 +224,15 @@
     $form = $('#filters');
     writeForm(ui.params());
     loadFacets();
-    load(true);
+    loadFromUrl();
 
-    $form.on('submit', function (e) { e.preventDefault(); apply(true); });
+    $form.on('submit', function (e) {
+      e.preventDefault();
+      if (!apply(true)) {
+        var invalid = $form.find('.is-invalid')[0];
+        if (invalid) invalid.focus();
+      }
+    });
     $form.on('change', 'select, input[type=checkbox]', function () { apply(true); });
     $form.on('input', 'input[name=q], input[name=tag], input[name=minOS]', function () {
       window.clearTimeout(debounce);
@@ -173,7 +244,7 @@
     $('#load-more').on('click', function () { load(false); });
     window.addEventListener('popstate', function () {
       writeForm(ui.params());
-      load(true);
+      loadFromUrl();
     });
   });
 })(window, document, window.jQuery);

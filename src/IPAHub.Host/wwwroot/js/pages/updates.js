@@ -40,6 +40,9 @@
     if (controller) controller.abort();
     controller = new AbortController();
     var $feed = $('#feed'), $more = $('#load-more');
+    var settleFocus = reset ? null : ui.loadMoreFocus($more);
+    var before = reset ? 0 : $feed.find('.update-row').length;
+    var filtered = !!(state().category || state().days);
     if (reset) {
       cursor = null; loaded = 0; lastDay = null; $currentList = null;
       ui.skeletonCards($feed, 6);
@@ -54,13 +57,27 @@
       loaded += page.items.length;
       cursor = page.nextCursor;
       $more.toggleClass('d-none', !cursor).prop('disabled', false);
-      if (!loaded) ui.emptyState($feed, 'No releases in this period', 'Try a longer period or another category.');
-      var msg = loaded ? 'Showing ' + fmt.number(loaded) + ' release' + (loaded === 1 ? '' : 's') + (cursor ? '. More available.' : '.') : 'No releases in this period.';
+      if (settleFocus) settleFocus(!!cursor, $feed.find('.update-row')[before], '#result-summary');
+      var emptyMsg = null;
+      if (!loaded && filtered) {
+        ui.emptyState($feed, 'No releases in this period', 'Try a longer period or another category.');
+        emptyMsg = 'No releases in this period.';
+      } else if (!loaded) {
+        // No filter is set, so the catalog itself has nothing yet: say so instead of blaming the filters.
+        ui.emptyState($feed, 'No releases are published yet', 'Releases appear here once approved sources have been ingested and published.',
+          el('div', { cls: 'd-flex flex-wrap justify-content-center gap-2' }, [
+            el('a', { cls: 'btn btn-outline-primary btn-sm', attrs: { href: '/sources' }, text: 'Approved sources' }),
+            el('a', { cls: 'btn btn-outline-secondary btn-sm', attrs: { href: '/status' }, text: 'Catalog status' })
+          ]));
+        emptyMsg = 'No releases are published yet.';
+      }
+      var msg = loaded ? 'Showing ' + fmt.number(loaded) + ' release' + (loaded === 1 ? '' : 's') + (cursor ? '. More available.' : '.') : emptyMsg;
       $('#result-summary').text(msg);
       ui.announce(msg);
     }, function (err) {
       if (IH.api.isAbort(err)) return;
       $more.prop('disabled', false);
+      if (settleFocus) settleFocus(true);
       if (reset) ui.errorState($feed, err, function () { load(true); });
       else ui.toast(ui.errorMessage(err), 'error');
     });

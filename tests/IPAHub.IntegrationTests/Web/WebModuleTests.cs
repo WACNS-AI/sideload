@@ -31,7 +31,7 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
             Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
             Assert.Equal("utf-8", res.Content.Headers.ContentType?.CharSet);
             var cc = res.Headers.CacheControl;
-            Assert.True(cc is { Public: true, MustRevalidate: true } && cc.MaxAge <= TimeSpan.FromMinutes(5), $"{url}: html cache {cc}");
+            Assert.True(cc is { Public: true, MustRevalidate: true, NoTransform: true } && cc.MaxAge <= TimeSpan.FromMinutes(5), $"{url}: html cache {cc}");
             Assert.NotNull(res.Headers.ETag);
             var html = await res.Content.ReadAsStringAsync();
             Assert.Contains("<main id=\"main\"", html, StringComparison.Ordinal);
@@ -83,6 +83,7 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
         Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
         Assert.Contains("Page not found", await res.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.True(res.Headers.CacheControl is { NoCache: true, NoTransform: true }, $"{url}: 404 cache {res.Headers.CacheControl}");
 
         using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, url));
         Assert.Equal(HttpStatusCode.NotFound, head.StatusCode);
@@ -151,6 +152,33 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     }
 
     [MySqlFact]
+    public async Task Every_html_response_forbids_transformation_and_other_responses_are_left_alone()
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+
+        // Static HTML (the admin UI) keeps its cache policy and gains no-transform, once.
+        using var admin = await client.GetAsync(WebPages.AdminIndex);
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+        Assert.Equal("text/html", admin.Content.Headers.ContentType?.MediaType);
+        Assert.True(admin.Headers.CacheControl is { Public: true, MustRevalidate: true, NoTransform: true }, $"admin html cache {admin.Headers.CacheControl}");
+        Assert.Single(admin.Headers.GetValues("Cache-Control").SelectMany(v => v.Split(',')), d => d.Trim() == "no-transform");
+
+        using var page = await client.GetAsync("/");
+        Assert.Single(page.Headers.GetValues("Cache-Control").SelectMany(v => v.Split(',')), d => d.Trim() == "no-transform");
+
+        // HEAD carries the same header.
+        using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/status"));
+        Assert.True(head.Headers.CacheControl?.NoTransform, "HEAD /status");
+
+        // Scripts, styles and JSON are not HTML: their cache headers are not touched.
+        using var js = await client.GetAsync("/js/ui.js");
+        Assert.False(js.Headers.CacheControl?.NoTransform ?? false, "/js/ui.js");
+        using var health = await client.GetAsync("/health/live");
+        Assert.False(health.Headers.CacheControl?.NoTransform ?? false, "/health/live");
+    }
+
+    [MySqlFact]
     public async Task Admin_entry_redirects_to_the_admin_ui()
     {
         using var factory = new HostFactory(db);
@@ -191,6 +219,27 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     [InlineData("/nope", false)]
     public void Reserved_paths_are_recognized(string path, bool reserved) =>
         Assert.Equal(reserved, WebPages.IsReserved(new PathString(path)));
+
+    [Theory]
+    [InlineData(null, "no-transform")]
+    [InlineData("", "no-transform")]
+    [InlineData("no-cache", "no-cache, no-transform")]
+    [InlineData("public, max-age=300, must-revalidate", "public, max-age=300, must-revalidate, no-transform")]
+    [InlineData("public, max-age=60,", "public, max-age=60, no-transform")]
+    [InlineData("no-store, no-transform", "no-store, no-transform")]
+    [InlineData("private, No-Transform", "private, No-Transform")]
+    public void No_transform_is_merged_into_existing_directives_once(string? existing, string expected) =>
+        Assert.Equal(expected, WebPages.WithNoTransform(existing));
+
+    [Fact]
+    public void Html_cache_policies_forbid_transformation()
+    {
+        Assert.Contains("no-transform", WebPages.HtmlCacheControl, StringComparison.Ordinal);
+        Assert.Contains("must-revalidate", WebPages.HtmlCacheControl, StringComparison.Ordinal);
+        Assert.Equal("no-cache, no-transform", WebPages.NotFoundCacheControl);
+        Assert.Equal(WebPages.HtmlCacheControl, WebPages.CacheControlFor(new PathString("/admin/login.html")));
+        Assert.DoesNotContain("no-transform", WebPages.CacheControlFor(new PathString("/js/ui.js")), StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData("/lib/jquery/jquery.min.js", "public, max-age=2592000")]

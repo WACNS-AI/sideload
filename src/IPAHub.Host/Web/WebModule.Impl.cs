@@ -30,6 +30,16 @@ public static partial class WebModule
         // routing, so it also covers single-segment paths that the publication endpoint answers with an empty 404.
         app.Use(async (ctx, next) =>
         {
+            // Every HTML document leaves with "no-transform" merged into whatever Cache-Control it already has (pages,
+            // static .html such as the admin UI, the 404 page). See WebPages.HtmlCacheControl for why: it stops
+            // Cloudflare injecting scripts that the CSP blocks. If Cloudflare still injects them, fix it in the zone.
+            ctx.Response.OnStarting(static state =>
+            {
+                var response = (HttpResponse)state;
+                if (IsHtml(response.ContentType))
+                    response.Headers.CacheControl = WebPages.WithNoTransform(response.Headers.CacheControl.ToString());
+                return Task.CompletedTask;
+            }, ctx.Response);
             await next();
             if (ctx.Response.StatusCode == StatusCodes.Status404NotFound && !ctx.Response.HasStarted
                 && ctx.Response.ContentLength is null && string.IsNullOrEmpty(ctx.Response.ContentType)
@@ -69,12 +79,15 @@ public static partial class WebModule
         var info = files.GetFileInfo(WebPages.NotFoundFile);
         if (!info.Exists) return;
         ctx.Response.ContentType = HtmlContentType;
-        ctx.Response.Headers.CacheControl = "no-cache";
+        ctx.Response.Headers.CacheControl = WebPages.NotFoundCacheControl;
         ctx.Response.ContentLength = info.Length;
         if (HttpMethods.IsHead(ctx.Request.Method)) return;
         await using var stream = info.CreateReadStream();
         await stream.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
     }
+
+    private static bool IsHtml(string? contentType) =>
+        contentType is not null && contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
 
     private static FileExtensionContentTypeProvider ContentTypes()
     {
