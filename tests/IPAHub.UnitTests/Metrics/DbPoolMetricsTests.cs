@@ -1,4 +1,7 @@
 using System.Diagnostics.Metrics;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
 using IPAHub.Infrastructure.Operations;
 
 namespace IPAHub.UnitTests.Metrics;
@@ -97,11 +100,68 @@ public sealed class DbPoolMetricsTests : IDisposable
     }
 
     [Fact]
-    public void The_shared_listener_is_running_for_the_real_meter_name()
+    public void The_shared_listener_is_subscribed_to_the_real_meter_name()
     {
-        Assert.NotNull(DbPoolMetrics.Shared);
         Assert.Equal("MySqlConnector", DbPoolMetrics.MySqlConnectorMeterName);
-        var s = DbPoolMetrics.Shared.Sample();
-        Assert.True(s.Idle >= 0 && s.Used >= 0 && s.Pending >= 0 && s.Timeouts >= 0);
+        var pool = "ipahub-unit-pool-" + Guid.NewGuid().ToString("N")[..8];
+        using var connector = new Meter(DbPoolMetrics.MySqlConnectorMeterName);
+        var usage = connector.CreateUpDownCounter<int>(DbPoolMetrics.UsageInstrument);
+        var timeouts = connector.CreateCounter<int>(DbPoolMetrics.TimeoutsInstrument);
+        // Reported before this test touches DbPoolMetrics.Shared: only a listener that is already running sees the delta.
+        usage.Add(1, Pool(pool), State("used"));
+        try
+        {
+            Assert.Equal((0L, 1L, 0L, 0L), SharedCounts(pool));
+            timeouts.Add(1, Pool(pool));
+            Assert.Equal((0L, 1L, 0L, 1L), SharedCounts(pool));
+        }
+        finally
+        {
+            usage.Add(-1, Pool(pool), State("used")); // leave no phantom connection in the process-wide listener
+        }
+
+        Assert.Equal((0L, 0L, 0L, 1L), SharedCounts(pool));
     }
+
+    /// <summary>
+    /// The [ModuleInitializer] guarantee, in a fresh copy of IPAHub.Infrastructure where nothing has touched
+    /// <see cref="DbPoolMetrics.Shared"/> yet (in this process other tests may already have started it): running any code
+    /// of the assembly starts the listener, so a connection opened by <c>Db</c> right after is counted.
+    /// </summary>
+    [Fact]
+    public void Loading_the_assembly_starts_the_shared_listener_before_any_connection()
+    {
+        var context = new AssemblyLoadContext("ipahub-module-init-" + Guid.NewGuid().ToString("N")[..8], isCollectible: true);
+        var pool = "ipahub-unit-pool-" + Guid.NewGuid().ToString("N")[..8];
+        object? shared = null;
+        try
+        {
+            var assembly = context.LoadFromAssemblyPath(typeof(DbPoolMetrics).Assembly.Location);
+            var poolMetrics = assembly.GetType(typeof(DbPoolMetrics).FullName!, throwOnError: true)!;
+            var sample = assembly.GetType(typeof(DbPoolSample).FullName!, throwOnError: true)!;
+            Assert.NotSame(typeof(DbPoolMetrics), poolMetrics);
+
+            // Unrelated code of the module (a record constructor) runs first, as Db opening a connection would.
+            Activator.CreateInstance(sample, 0L, 0L, null, 0L, 0L);
+            using (var connector = new Meter(DbPoolMetrics.MySqlConnectorMeterName))
+            {
+                var usage = connector.CreateUpDownCounter<int>(DbPoolMetrics.UsageInstrument);
+                usage.Add(1, Pool(pool), State("used"));
+                shared = poolMetrics.GetProperty(nameof(DbPoolMetrics.Shared), BindingFlags.Public | BindingFlags.Static)!.GetValue(null);
+                var counts = poolMetrics.GetMethod(nameof(DbPoolMetrics.ForPool), BindingFlags.NonPublic | BindingFlags.Instance)!
+                    .Invoke(shared, [pool]);
+                Assert.Equal((0L, 1L, 0L, 0L), Assert.IsType<(long, long, long, long)>(counts));
+                usage.Add(-1, Pool(pool), State("used"));
+            }
+        }
+        finally
+        {
+            (shared as IDisposable)?.Dispose();
+            context.Unload();
+        }
+    }
+
+    /// <summary>Not inlined, so the JIT cannot initialize <see cref="DbPoolMetrics"/> while compiling the caller.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (long Idle, long Used, long Pending, long Timeouts)? SharedCounts(string pool) => DbPoolMetrics.Shared.ForPool(pool);
 }
