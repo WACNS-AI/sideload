@@ -81,10 +81,13 @@ code { color: inherit; background: var(--ih-surface-2); border-radius: 6px; padd
 .form-control, .form-select { border-radius: var(--ih-radius-sm); background-color: var(--ih-surface); color: var(--ih-text); border-color: var(--ih-border); min-height: 44px; }
 .form-check-input { width: 1.25em; height: 1.25em; }
 .form-check-input:checked { background-color: var(--ih-btn-bg); border-color: var(--ih-btn-bg); }
+/* A transparent outline, never "outline: none": box-shadow is not painted in forced-colours mode, where the outline
+   takes the system colour and is the only focus indicator left (see shared/css/tokens.css). */
 .form-control:focus, .form-select:focus, .form-check-input:focus, .btn:focus-visible, .btn-close:focus-visible {
   box-shadow: var(--ih-focus);
   border-color: var(--ih-primary);
-  outline: none;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
 }
 .modal-content { background: var(--ih-surface); border-radius: var(--ih-radius-lg); border-color: var(--ih-border); }
 

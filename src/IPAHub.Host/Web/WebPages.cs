@@ -65,6 +65,10 @@ public static class WebPages
     /// site's CSP (script-src 'self', no inline scripts) blocks both, which puts CSP violations in every visitor's
     /// console. If Cloudflare still injects them with this header present, the fix is in the zone settings (turn off Web
     /// Analytics automatic setup and JavaScript Detections for the hostname), not here.
+    /// <para>Trade-off: <c>no-transform</c> also stops Cloudflare's own Brotli/gzip compression of a body the origin sent
+    /// uncompressed. So the host compresses HTML itself (<see cref="OriginCompressedMimeTypes"/>, Brotli or gzip by
+    /// Accept-Encoding) and Cloudflare passes the compressed body through. Removing origin compression without removing
+    /// <c>no-transform</c> would send every page to visitors uncompressed.</para>
     /// </summary>
     public const string HtmlCacheControl = "public, max-age=300, must-revalidate, no-transform";
 
@@ -72,6 +76,10 @@ public static class WebPages
     public const string NotFoundCacheControl = "no-cache, no-transform";
 
     public const string NoTransform = "no-transform";
+
+    /// <summary>Content types the host compresses itself: exactly those that carry <c>no-transform</c> (HTML). Everything
+    /// else is left for Cloudflare to compress at the edge.</summary>
+    public static readonly string[] OriginCompressedMimeTypes = ["text/html"];
 
     /// <summary>
     /// <paramref name="existing"/> Cache-Control with <c>no-transform</c> added once (case-insensitive). Other directives are

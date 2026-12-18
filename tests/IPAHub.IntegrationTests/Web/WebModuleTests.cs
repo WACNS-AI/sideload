@@ -1,5 +1,7 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using IPAHub.Host.Web;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Http;
@@ -177,6 +179,81 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
         using var health = await client.GetAsync("/health/live");
         Assert.False(health.Headers.CacheControl?.NoTransform ?? false, "/health/live");
     }
+
+    /// <summary>no-transform on HTML also stops Cloudflare compressing it, so the origin must send HTML compressed.</summary>
+    [MySqlTheory]
+    [InlineData("br")]
+    [InlineData("gzip")]
+    public async Task Html_is_compressed_at_the_origin_because_no_transform_stops_edge_compression(string encoding)
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+        using var plain = await client.GetAsync("/");
+        var expected = await plain.Content.ReadAsStringAsync();
+        Assert.Empty(plain.Content.Headers.ContentEncoding); // no Accept-Encoding: identity
+
+        foreach (var url in new[] { "/", "/explore", "/status", WebPages.AdminIndex, "/nope" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(encoding));
+            using var res = await client.SendAsync(req);
+            Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
+            Assert.True(res.Headers.CacheControl?.NoTransform, $"{url}: no-transform");
+            Assert.Equal([encoding], res.Content.Headers.ContentEncoding);
+            Assert.Contains("Accept-Encoding", res.Headers.Vary);
+
+            var compressed = await res.Content.ReadAsByteArrayAsync();
+            await using var input = new MemoryStream(compressed);
+            await using Stream decoder = encoding == "br"
+                ? new BrotliStream(input, CompressionMode.Decompress)
+                : new GZipStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(decoder);
+            var html = await reader.ReadToEndAsync();
+            Assert.Contains("<html", html, StringComparison.OrdinalIgnoreCase);
+            Assert.True(compressed.Length < Encoding.UTF8.GetByteCount(html), $"{url}: {compressed.Length} bytes is not smaller");
+            if (url == "/") Assert.Equal(expected, html);
+        }
+
+        // Not HTML, so no no-transform: Cloudflare still compresses these at the edge and the origin leaves them alone.
+        foreach (var url in new[] { "/js/ui.js", "/css/site.css", "/health/live" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(encoding));
+            using var res = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Assert.Empty(res.Content.Headers.ContentEncoding);
+        }
+    }
+
+    [MySqlFact]
+    public async Task Compressed_pages_still_answer_head_and_conditional_requests()
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+        using var first = new HttpRequestMessage(HttpMethod.Get, "/explore");
+        first.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("br"));
+        using var page = await client.SendAsync(first);
+        Assert.NotNull(page.Headers.ETag);
+
+        using var again = new HttpRequestMessage(HttpMethod.Get, "/explore");
+        again.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("br"));
+        again.Headers.IfNoneMatch.Add(page.Headers.ETag);
+        using var notModified = await client.SendAsync(again);
+        Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+
+        foreach (var url in new[] { "/explore", "/nope" })
+        {
+            using var head = new HttpRequestMessage(HttpMethod.Head, url);
+            head.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
+            using var res = await client.SendAsync(head);
+            Assert.True(res.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound, $"HEAD {url} -> {(int)res.StatusCode}");
+            Assert.Empty(await res.Content.ReadAsByteArrayAsync());
+        }
+    }
+
+    [Fact]
+    public void Origin_compression_covers_exactly_the_content_type_that_forbids_edge_transformation() =>
+        Assert.Equal(["text/html"], WebPages.OriginCompressedMimeTypes);
 
     [MySqlFact]
     public async Task Admin_entry_redirects_to_the_admin_ui()

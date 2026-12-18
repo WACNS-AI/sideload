@@ -1,14 +1,15 @@
 /* Explore and the category pages (/games, /apps, /emulators, /utilities are Explore with a preset category).
-   Filter state lives in the URL; results page with the API cursor ("Load more"). Search text and the iOS version are
-   checked with the API's own rules before a request is sent, so typing never produces a 400 error box. */
+   Filter state lives in the URL; results page with the API cursor ("Load more"). Every filter is checked with the API's
+   own rules (ui.appFilterProblem) before a request is sent, whether it was typed or came from a shared link or history,
+   so the page never produces a 400 error box. */
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
   var PAGE_SIZE = 24;
   var FIELDS = ['q', 'category', 'tag', 'modification', 'minOS', 'updatedWithin', 'minScore', 'verified', 'sort', 'order'];
   var SORTS = { updated: 'desc', name: 'asc', score: 'desc', created: 'desc' };
-  // The API's OsVersion rule: up to three dot-separated parts of 1-2 digits, major version 1-99 ("0" and "00" are rejected).
-  var MIN_OS = /^(?!0{1,2}(?:\.|$))\d{1,2}(\.\d{1,2}){0,2}$/;
+  var CHECKED = ['q', 'minOS', 'tag', 'updatedWithin', 'minScore'];
+  var ERROR_IDS = { q: 'f-q-error', minOS: 'f-minos-error' };
   var CATEGORY_NAMES = { games: 'games', apps: 'apps', emulators: 'emulators', utilities: 'utilities' };
 
   var preset = document.body.getAttribute('data-preset-category') || '';
@@ -71,40 +72,42 @@
     if (hint && problem) hint.textContent = problem;
   }
 
-  /** Search text problem (API rules), or null. Marks the field. */
-  function searchProblem(state) {
-    var problem = ui.searchProblem(state.q);
-    markField($form[0].elements.q, problem, 'f-q-error');
-    return problem;
-  }
-
+  /** Checks every filter with the API's rules and marks each field. Returns the first problem ({ field, message }) or null. */
   function validate(state) {
-    var osOk = !state.minOS || MIN_OS.test(state.minOS);
-    markField($form[0].elements.minOS, osOk ? null : 'Use a version number such as 15 or 16.4.', null);
-    var q = searchProblem(state);
-    return osOk && !q;
+    var f = $form[0], first = null;
+    CHECKED.forEach(function (name) {
+      var only = {};
+      only[name] = state[name];
+      var problem = ui.appFilterProblem(only);
+      markField(f.elements[name], problem ? problem.message : null, ERROR_IDS[name]);
+      if (problem && !first) first = problem;
+    });
+    return first;
   }
 
-  /** Results area when the URL itself carries search text the API would reject: explain instead of requesting. */
-  function showSearchHint(problem) {
+  /** Results area when the URL itself carries a filter the API would reject: explain instead of requesting. */
+  function showFilterHint(problem) {
     if (controller) controller.abort();
+    controller = null;
     cursor = null;
     loaded = 0;
     $('#load-more').addClass('d-none');
-    ui.emptyState('#results', 'Refine your search', problem);
-    $('#result-summary').text('Search not run. ' + problem);
-    ui.announce('Search not run. ' + problem);
+    var clear = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' }, text: 'Clear filters' });
+    clear.addEventListener('click', clearFilters);
+    ui.emptyState('#results', problem.field === 'q' ? 'Refine your search' : 'Check the filters', problem.message, clear);
+    $('#result-summary').text('Search not run. ' + problem.message);
+    ui.announce('Search not run. ' + problem.message);
   }
 
   /**
-   * push=true: an explicit action (submit, select change); a search problem is announced. push=false: debounced typing;
-   * nothing is requested while the text is not yet searchable and the field shows why. Returns false when not applied.
+   * push=true: an explicit action (submit, select change); a filter problem is announced. push=false: debounced typing;
+   * nothing is requested while a filter is not acceptable and the field shows why. Returns false when not applied.
    */
   function apply(push) {
     var state = readForm();
-    if (!validate(state)) {
-      var problem = ui.searchProblem(state.q);
-      if (push && problem) ui.announce(problem);
+    var problem = validate(state);
+    if (problem) {
+      if (push) ui.announce(problem.message);
       return false;
     }
     ui.setParams(urlState(state), push);
@@ -112,12 +115,10 @@
     return true;
   }
 
-  /** Initial load and history navigation: show a hint for unsearchable text in the URL instead of a 400 error. */
+  /** Initial load and history navigation: a filter in the URL that the API would reject gets a hint, not a 400 error. */
   function loadFromUrl() {
-    var state = readForm();
-    validate(state);
-    var problem = ui.searchProblem(state.q);
-    if (problem) { showSearchHint(problem); return; }
+    var problem = validate(readForm());
+    if (problem) { showFilterHint(problem); return; }
     load(true);
   }
 

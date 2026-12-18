@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using IPAHub.Host.Web;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Net.Http.Headers;
@@ -22,10 +24,26 @@ public static partial class WebModule
             o.ServeUnknownFileTypes = false;
             o.OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = WebPages.CacheControlFor(ctx.Context.Request.Path);
         });
+
+        // HTML leaves with "no-transform" (see WebPages.HtmlCacheControl), which also stops Cloudflare compressing it,
+        // so the origin compresses HTML itself. Only text/html: scripts, styles and JSON carry no "no-transform" and
+        // are still compressed at the edge. Compressing over HTTPS is safe here because every HTML document is a
+        // static file: no response mixes request-controlled text with a secret (BREACH needs both).
+        services.AddResponseCompression(o =>
+        {
+            o.EnableForHttps = true;
+            o.MimeTypes = WebPages.OriginCompressedMimeTypes;
+            o.Providers.Add<BrotliCompressionProvider>();
+            o.Providers.Add<GzipCompressionProvider>();
+        });
+        services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Optimal);
+        services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Optimal);
     }
 
     static partial void UseCore(WebApplication app)
     {
+        // Outside the 404 middleware below so the 404 page is compressed too.
+        app.UseResponseCompression();
         // Outermost of the site's middleware: turns a bodiless 404 for a site path into the 404 page. Runs after
         // routing, so it also covers single-segment paths that the publication endpoint answers with an empty 404.
         app.Use(async (ctx, next) =>

@@ -58,3 +58,14 @@
 /* The transparent outline is invisible normally and becomes the system focus colour in forced-colours mode, where
    box-shadow is not drawn. */
 :focus-visible { outline: 2px solid transparent; outline-offset: 2px; box-shadow: var(--ih-focus); border-radius: 6px; }
+
+/* Forced-colours mode (Windows High Contrast) drops box-shadow, so the outline is the focus indicator there. !important
+   so that no component rule ("outline: none" in Bootstrap or a page stylesheet) can remove it. Elements focused only
+   by script (tabindex="-1", such as <main> after the skip link) keep their own styling. */
+@media (forced-colors: active) {
+  :focus-visible:not([tabindex="-1"]),
+  .form-control:focus, .form-select:focus, .form-check-input:focus {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+}

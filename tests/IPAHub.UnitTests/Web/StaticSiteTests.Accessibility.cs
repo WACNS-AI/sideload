@@ -5,10 +5,10 @@ using IPAHub.Infrastructure.ReadModels;
 namespace IPAHub.UnitTests.Web;
 
 /// <summary>
-/// Regression checks for the public-site review (round 2): focus ring contrast, sticky bars not hiding focus, valid list
-/// markup for loading/empty/error states, honest empty states, client-side search rules that match the API, fresh status
-/// refreshes, full source URLs in Copy, focus kept when "Load more" hides, empty repositories explained, and the
-/// spec's 1440 px breakpoint.
+/// Regression checks for the public-site review (round 2) that are about markup and styles: focus ring contrast and
+/// forced-colours visibility, sticky bars not hiding focus, list containers, input limits, full source URLs in Copy,
+/// empty repositories explained, and the spec's 1440 px breakpoint. What the scripts do is tested by running them:
+/// <see cref="SiteScriptBehaviourTests"/>.
 /// </summary>
 public sealed partial class StaticSiteTests
 {
@@ -68,9 +68,70 @@ public sealed partial class StaticSiteTests
                 Assert.True(ratio >= 3.0, $"{theme}: focus ring {ring} is {ratio:0.00}:1 against --{against}");
             }
         }
+    }
 
-        // Visible in forced-colours mode too, where box-shadow is not painted.
-        Assert.Matches(@":focus-visible\s*\{[^}]*outline:\s*2px solid transparent", css);
+    /// <summary>CSS rules as (enclosing @-rule or "", selector, declarations). Enough for the site's flat stylesheets.</summary>
+    private static IEnumerable<(string Media, string Selector, string Body)> CssRules(string css)
+    {
+        css = Regex.Replace(css, @"/\*.*?\*/", "", RegexOptions.Singleline);
+        var media = new Stack<string>();
+        var start = 0;
+        for (var i = 0; i < css.Length; i++)
+        {
+            if (css[i] == '{')
+            {
+                var head = css[start..i].Trim();
+                if (head.StartsWith('@'))
+                {
+                    media.Push(head);
+                    start = i + 1;
+                    continue;
+                }
+
+                var end = css.IndexOf('}', i);
+                yield return (media.Count > 0 ? media.Peek() : "", head, css[(i + 1)..end]);
+                i = end;
+                start = i + 1;
+            }
+            else if (css[i] == '}')
+            {
+                if (media.Count > 0) media.Pop();
+                start = i + 1;
+            }
+        }
+    }
+
+    /// <summary>
+    /// In forced-colours mode (Windows High Contrast) box-shadow is not painted, so the outline is the only focus
+    /// indicator: no focus rule may remove it, and tokens.css (loaded by every page, public and admin) forces it back
+    /// with !important for anything a component stylesheet still sets to "outline: none".
+    /// </summary>
+    [Fact]
+    public void Focus_stays_visible_in_forced_colours_mode()
+    {
+        foreach (var file in new[] { "shared/css/tokens.css", "css/site.css" })
+        {
+            foreach (var (_, selector, body) in CssRules(Asset(file)))
+            {
+                if (!selector.Contains(":focus", StringComparison.Ordinal)) continue;
+                // Elements focused only by script (main after the skip link) may drop the outline.
+                if (selector.Split(',').All(s => Regex.IsMatch(s.Trim(), @"^main:focus$"))) continue;
+                Assert.False(Regex.IsMatch(body, @"outline\s*:\s*(none|0)\b"), $"{file}: \"{selector}\" removes the outline");
+            }
+        }
+
+        var forced = CssRules(Asset("shared/css/tokens.css")).Where(r => r.Media.Contains("forced-colors: active", StringComparison.Ordinal)).ToList();
+        var rule = Assert.Single(forced);
+        foreach (var target in new[] { ":focus-visible", ".form-control:focus", ".form-select:focus", ".form-check-input:focus" })
+            Assert.Contains(target, rule.Selector, StringComparison.Ordinal);
+        Assert.Matches(@"outline\s*:\s*2px solid (Highlight|CanvasText) !important", rule.Body);
+
+        // Every page, including the admin UI whose stylesheet is owned elsewhere, loads the tokens.
+        var pages = Directory.EnumerateFiles(WebRoot, "*.html", SearchOption.AllDirectories)
+            .Where(f => !Path.GetRelativePath(WebRoot, f).Replace('\\', '/').StartsWith("lib/", StringComparison.Ordinal));
+        foreach (var page in pages)
+            Assert.True(File.ReadAllText(page).Contains("/shared/css/tokens.css", StringComparison.Ordinal),
+                $"{Path.GetRelativePath(WebRoot, page)} does not load tokens.css");
     }
 
     [Fact]
@@ -93,19 +154,8 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void Loading_empty_and_error_states_inside_a_list_are_wrapped_in_a_list_item()
+    public void Lists_that_receive_loading_and_empty_states_are_real_lists_and_the_state_item_is_styled()
     {
-        var ui = Asset("js/ui.js");
-        var host = JsFunction(ui, "stateHost");
-        Assert.Contains("node.tagName === 'UL' || node.tagName === 'OL'", host, StringComparison.Ordinal);
-        Assert.Contains("el('li', { cls: 'state-item' })", host, StringComparison.Ordinal);
-        foreach (var fn in new[] { "skeletonCards", "skeletonLines", "errorState", "emptyState" })
-        {
-            var body = JsFunction(ui, fn);
-            Assert.Contains("stateHost(container)", body, StringComparison.Ordinal);
-            Assert.DoesNotContain("$(container).empty()", body, StringComparison.Ordinal);
-        }
-
         Assert.Contains(".state-item {", Asset("css/site.css"), StringComparison.Ordinal);
         // The lists these states are rendered into (E2E defect: #category-list had <div> children).
         Assert.Contains(@"<ul id=""category-list""", Page("index"), StringComparison.Ordinal);
@@ -113,19 +163,12 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void Validation_errors_get_no_try_again_button()
-    {
-        var ui = Asset("js/ui.js");
-        var retryable = JsFunction(ui, "isRetryable");
-        Assert.Contains("status === 0 || status === 408 || status === 429 || status >= 500", retryable, StringComparison.Ordinal);
-        Assert.Contains("if (onRetry && isRetryable(err))", JsFunction(ui, "errorState"), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Client_search_rules_match_the_api()
     {
         var ui = Asset("js/ui.js");
         int Const(string name) => int.Parse(Regex.Match(ui, name + @" = (\d+)").Groups[1].Value, CultureInfo.InvariantCulture);
+        // The rules themselves are exercised against SearchTerms.Parse and AppListQuery.Parse in SiteScriptBehaviourTests;
+        // these constants and the stopword list are compared directly so a change on either side shows up here first.
         Assert.Equal(SearchTerms.MinQueryLength, Const("SEARCH_MIN_LENGTH"));
         Assert.Equal(SearchTerms.MaxQueryLength, Const("SEARCH_MAX_LENGTH"));
         Assert.Equal(SearchTerms.MinTokenLength, Const("SEARCH_MIN_TOKEN"));
@@ -133,31 +176,13 @@ public sealed partial class StaticSiteTests
         var list = Regex.Match(ui, @"var SEARCH_STOPWORDS = \[(?<w>[^\]]*)\]", RegexOptions.Singleline).Groups["w"].Value;
         var words = Regex.Matches(list, @"'([^']*)'").Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
         Assert.True(SearchTerms.Stopwords.SetEquals(words), "ui.js stopwords differ from SearchTerms.Stopwords");
-
-        // The bundle-ID shortcut uses the same pattern as IPAHub.Domain.BundleIdentifier.
-        Assert.Contains(@"var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;", ui, StringComparison.Ordinal);
-        Assert.Contains(@"var SEARCH_TOKEN = /[\p{L}\p{Nd}_]+/gu;", ui, StringComparison.Ordinal);
+        Assert.Equal(AppListQuery.MaxUpdatedWithinDays, Const("UPDATED_WITHIN_MAX_DAYS"));
+        Assert.Equal(64, Const("TAG_MAX_LENGTH")); // AppListQuery.Parse: "'tag' must be at most 64 characters."
     }
 
     [Fact]
-    public void Explore_never_requests_search_text_the_api_rejects()
+    public void Home_search_field_has_an_error_hint()
     {
-        var js = Asset("js/pages/explore.js");
-        Assert.Contains("ui.searchProblem(state.q)", JsFunction(js, "searchProblem"), StringComparison.Ordinal);
-        var apply = JsFunction(js, "apply");
-        Assert.True(apply.IndexOf("validate(state)", StringComparison.Ordinal) < apply.IndexOf("load(true)", StringComparison.Ordinal),
-            "apply must validate before loading");
-        var fromUrl = JsFunction(js, "loadFromUrl");
-        Assert.True(fromUrl.IndexOf("showSearchHint(problem)", StringComparison.Ordinal) < fromUrl.IndexOf("load(true)", StringComparison.Ordinal));
-        Assert.Matches(@"popstate', function \(\) \{\s*writeForm\(ui\.params\(\)\);\s*loadFromUrl\(\);", js);
-
-        // The API's OsVersion rule rejects a major version of 0.
-        var minOs = new Regex(Regex.Match(js, @"var MIN_OS = /(?<r>.+)/;").Groups["r"].Value);
-        foreach (var ok in new[] { "1", "15", "15.4", "16.1.2", "01" }) Assert.Matches(minOs, ok);
-        foreach (var bad in new[] { "0", "00", "0.5", "100", "1.2.3.4", "15." }) Assert.DoesNotMatch(minOs, bad);
-
-        var home = Asset("js/pages/home.js");
-        Assert.Contains("ui.searchProblem(input.value)", home, StringComparison.Ordinal);
         Assert.Contains(@"aria-describedby=""home-q-error""", Page("index"), StringComparison.Ordinal);
     }
 
@@ -176,46 +201,6 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void Empty_results_without_filters_say_nothing_is_published_instead_of_blaming_filters()
-    {
-        var explore = Asset("js/pages/explore.js");
-        var empty = JsFunction(explore, "showEmpty");
-        Assert.True(empty.IndexOf("if (n)", StringComparison.Ordinal) < empty.IndexOf("No apps match these filters", StringComparison.Ordinal));
-        Assert.Contains("Nothing is published yet", empty, StringComparison.Ordinal);
-        Assert.Contains("are published yet", empty, StringComparison.Ordinal);
-        Assert.Contains("href: '/status'", empty, StringComparison.Ordinal);
-        Assert.Contains("showEmpty(n)", explore, StringComparison.Ordinal);
-
-        var updates = Asset("js/pages/updates.js");
-        Assert.Contains("var filtered = !!(state().category || state().days);", updates, StringComparison.Ordinal);
-        Assert.Contains("!loaded && filtered", updates, StringComparison.Ordinal);
-        Assert.Contains("No releases are published yet", updates, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Status_page_shows_a_failed_refresh_and_bypasses_the_browser_cache()
-    {
-        var api = Asset("js/api.js");
-        Assert.Contains("if (options.fresh) init.cache = 'no-cache';", api, StringComparison.Ordinal);
-
-        var js = Asset("js/pages/status.js");
-        var refresh = JsFunction(js, "refresh");
-        Assert.Contains("IH.api.get('/status', null, null, { fresh: true })", refresh, StringComparison.Ordinal);
-        Assert.Contains("renderFailure(err)", refresh, StringComparison.Ordinal);
-        Assert.DoesNotContain("ui.toast(", refresh, StringComparison.Ordinal);
-        Assert.Contains("ok ? 'Status refreshed.' : 'Status could not be refreshed.'", refresh, StringComparison.Ordinal);
-
-        var failure = JsFunction(js, "renderFailure");
-        Assert.Contains("err.status === 503", failure, StringComparison.Ordinal);
-        Assert.Contains("'Outage'", failure, StringComparison.Ordinal);
-        Assert.Contains("'Status unknown'", failure, StringComparison.Ordinal);
-        Assert.Contains("addClass('status-stale')", failure, StringComparison.Ordinal);
-        Assert.Contains("fmt.dateTime(lastGoodAt)", failure, StringComparison.Ordinal);
-        Assert.Contains("ui.announce('Status changed: '", JsFunction(js, "showOverall"), StringComparison.Ordinal);
-        Assert.Contains("loadPublications(true)", js, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void Source_copy_button_copies_the_full_url_including_its_query()
     {
         var js = Asset("js/pages/source.js");
@@ -223,24 +208,15 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotContain("copyField('source-url', 'Source URL', ui.displayUrl", js, StringComparison.Ordinal);
     }
 
+    /// <summary>The focus behaviour itself is run in SiteScriptBehaviourTests; this only checks every paged list uses it.</summary>
     [Theory]
-    [InlineData("js/pages/explore.js", "$more")]
-    [InlineData("js/pages/updates.js", "$more")]
-    [InlineData("js/pages/sources.js", "$more")]
-    [InlineData("js/pages/source.js", "$more")]
-    [InlineData("js/pages/app.js", "$more")]
-    public void Load_more_keeps_focus_when_the_button_hides(string file, string button)
-    {
-        var js = Asset(file);
-        Assert.Contains($"var settleFocus = reset ? null : ui.loadMoreFocus({button});", js, StringComparison.Ordinal);
-        Assert.Matches(@"if \(settleFocus\) settleFocus\(!!\w+, ", js);
-        Assert.Contains("if (settleFocus) settleFocus(true);", js, StringComparison.Ordinal);
-
-        var ui = Asset("js/ui.js");
-        var settle = JsFunction(ui, "loadMoreFocus");
-        Assert.Contains("document.activeElement === btn", settle, StringComparison.Ordinal);
-        Assert.Contains("focusInto(firstNew) || focusInto(fallback)", settle, StringComparison.Ordinal);
-    }
+    [InlineData("js/pages/explore.js")]
+    [InlineData("js/pages/updates.js")]
+    [InlineData("js/pages/sources.js")]
+    [InlineData("js/pages/source.js")]
+    [InlineData("js/pages/app.js")]
+    public void Every_load_more_button_uses_the_shared_focus_handling(string file) =>
+        Assert.Contains("ui.loadMoreFocus(", Asset(file), StringComparison.Ordinal);
 
     [Fact]
     public void Install_page_says_when_a_repository_lists_no_apps()

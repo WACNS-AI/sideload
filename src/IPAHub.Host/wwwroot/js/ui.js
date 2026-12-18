@@ -382,7 +382,23 @@
   var SEARCH_STOPWORDS = ['a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i', 'in', 'is',
     'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'where', 'who', 'will', 'with', 'und', 'www'];
   var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
-  var SEARCH_TOKEN = /[\p{L}\p{Nd}_]+/gu;
+  var SEARCH_WORD_CHAR = /[\p{L}\p{Nd}_]/u;
+
+  /** Lower-cased words, split the way SearchTerms.Tokenize splits them on the server: one UTF-16 unit at a time, like a
+      .NET char, so half of a surrogate pair (an emoji, a mathematical letter) is never part of a word. No Unicode
+      normalization: the host runs with invariant globalization, where the server's Normalize(FormC) leaves text as it
+      is, so a decomposed accent (e + U+0301) splits a word there too. */
+  function searchTokens(text) {
+    var tokens = [], current = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (SEARCH_WORD_CHAR.test(ch)) { current += ch.toLowerCase(); continue; }
+      if (current) tokens.push(current);
+      current = '';
+    }
+    if (current) tokens.push(current);
+    return tokens;
+  }
 
   /**
    * Why the API would reject this search text with 400, or null when it is acceptable (empty means "no search").
@@ -395,9 +411,42 @@
     if (text.length < SEARCH_MIN_LENGTH) return 'Type at least ' + SEARCH_MIN_LENGTH + ' characters to search.';
     if (text.length > SEARCH_MAX_LENGTH) return 'Search text can be at most ' + SEARCH_MAX_LENGTH + ' characters.';
     if (text.length <= 255 && BUNDLE_ID.test(text)) return null;
-    var tokens = text.normalize('NFC').toLowerCase().match(SEARCH_TOKEN) || [];
-    var usable = tokens.some(function (t) { return t.length >= SEARCH_MIN_TOKEN && SEARCH_STOPWORDS.indexOf(t) < 0; });
+    var usable = searchTokens(text).some(function (t) { return t.length >= SEARCH_MIN_TOKEN && SEARCH_STOPWORDS.indexOf(t) < 0; });
     return usable ? null : 'Use a word of at least ' + SEARCH_MIN_TOKEN + ' letters (common words such as "the" are ignored), or an exact bundle ID.';
+  }
+
+  /* ---------- app list filters (mirror the API's AppListQuery / QueryParams rules) ---------- */
+
+  // OsVersion: up to three dot-separated parts of 1-2 digits, major version 1-99 ("0" and "00" are rejected).
+  var MIN_OS = /^(?!0{1,2}(?:\.|$))\d{1,2}(\.\d{1,2}){0,2}$/;
+  var TAG_MAX_LENGTH = 64, UPDATED_WITHIN_MAX_DAYS = 3650, MIN_SCORE_MAX = 100;
+  var WHOLE_NUMBER = /^[+-]?\d+$/;
+  var DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+
+  function inRange(value, min, max) { return isFinite(value) && value >= min && value <= max; }
+
+  /**
+   * The first filter in state ({ q, tag, minOS, updatedWithin, minScore } as strings) that the API would reject with
+   * 400, as { field, message }, or null when all are acceptable. Empty values mean "not set". Filters can come from a
+   * shared link or history, not only from the form controls, so every one is checked.
+   */
+  function appFilterProblem(state) {
+    state = state || {};
+    var text = function (name) { return String(state[name] === undefined || state[name] === null ? '' : state[name]).trim(); };
+    var q = searchProblem(text('q'));
+    if (q) return { field: 'q', message: q };
+    var minOS = text('minOS');
+    if (minOS && !MIN_OS.test(minOS)) return { field: 'minOS', message: 'Use a version number such as 15 or 16.4.' };
+    if (text('tag').length > TAG_MAX_LENGTH) return { field: 'tag', message: 'A tag can be at most ' + TAG_MAX_LENGTH + ' characters.' };
+    var days = text('updatedWithin');
+    if (days && !(WHOLE_NUMBER.test(days) && inRange(parseInt(days, 10), 1, UPDATED_WITHIN_MAX_DAYS))) {
+      return { field: 'updatedWithin', message: 'Choose an "Updated within" period from the list.' };
+    }
+    var score = text('minScore');
+    if (score && !(DECIMAL.test(score) && inRange(parseFloat(score), 0, MIN_SCORE_MAX))) {
+      return { field: 'minScore', message: 'Choose a source quality from the list.' };
+    }
+    return null;
   }
 
   /* ---------- "Load more" focus ---------- */
@@ -418,9 +467,11 @@
     };
   }
 
+  /** Focuses node (an element, a jQuery object or a selector), or its first link/button. Returns whether focus moved there. */
   function focusInto(node) {
-    node = node && node.jquery ? node[0] : node;
-    if (!node || !document.contains(node)) return false;
+    // A selector or jQuery object becomes its element: document.contains() throws a TypeError for anything else.
+    node = typeof node === 'string' || (node && node.jquery) ? $(node)[0] : node;
+    if (!node || node.nodeType !== 1 || !document.contains(node)) return false;
     var target = node.matches('a[href], button, input, select, textarea') ? node : node.querySelector('a[href], button:not([disabled])');
     if (!target) {
       if (!node.hasAttribute('tabindex')) node.setAttribute('tabindex', '-1');
@@ -622,6 +673,7 @@
     errorMessage: errorMessage,
     isRetryable: isRetryable,
     searchProblem: searchProblem,
+    appFilterProblem: appFilterProblem,
     loadMoreFocus: loadMoreFocus,
     focusInto: focusInto,
     emptyState: emptyState,
