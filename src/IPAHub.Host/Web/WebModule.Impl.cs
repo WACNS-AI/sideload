@@ -1,4 +1,6 @@
+using System.IO.Compression;
 using IPAHub.Host.Web;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Net.Http.Headers;
@@ -22,14 +24,40 @@ public static partial class WebModule
             o.ServeUnknownFileTypes = false;
             o.OnPrepareResponse = ctx => ctx.Context.Response.Headers.CacheControl = WebPages.CacheControlFor(ctx.Context.Request.Path);
         });
+
+        // HTML leaves with "no-transform" (see WebPages.HtmlCacheControl), which also stops Cloudflare compressing it,
+        // so the origin compresses HTML itself. Only text/html: scripts, styles and JSON carry no "no-transform" and
+        // are still compressed at the edge. Compressing over HTTPS is safe here because every HTML document is a
+        // static file: no response mixes request-controlled text with a secret (BREACH needs both).
+        services.AddResponseCompression(o =>
+        {
+            o.EnableForHttps = true;
+            o.MimeTypes = WebPages.OriginCompressedMimeTypes;
+            o.Providers.Add<BrotliCompressionProvider>();
+            o.Providers.Add<GzipCompressionProvider>();
+        });
+        services.Configure<BrotliCompressionProviderOptions>(o => o.Level = CompressionLevel.Optimal);
+        services.Configure<GzipCompressionProviderOptions>(o => o.Level = CompressionLevel.Optimal);
     }
 
     static partial void UseCore(WebApplication app)
     {
+        // Outside the 404 middleware below so the 404 page is compressed too.
+        app.UseResponseCompression();
         // Outermost of the site's middleware: turns a bodiless 404 for a site path into the 404 page. Runs after
         // routing, so it also covers single-segment paths that the publication endpoint answers with an empty 404.
         app.Use(async (ctx, next) =>
         {
+            // Every HTML document leaves with "no-transform" merged into whatever Cache-Control it already has (pages,
+            // static .html such as the admin UI, the 404 page). See WebPages.HtmlCacheControl for why: it stops
+            // Cloudflare injecting scripts that the CSP blocks. If Cloudflare still injects them, fix it in the zone.
+            ctx.Response.OnStarting(static state =>
+            {
+                var response = (HttpResponse)state;
+                if (IsHtml(response.ContentType))
+                    response.Headers.CacheControl = WebPages.WithNoTransform(response.Headers.CacheControl.ToString());
+                return Task.CompletedTask;
+            }, ctx.Response);
             await next();
             if (ctx.Response.StatusCode == StatusCodes.Status404NotFound && !ctx.Response.HasStarted
                 && ctx.Response.ContentLength is null && string.IsNullOrEmpty(ctx.Response.ContentType)
@@ -69,12 +97,15 @@ public static partial class WebModule
         var info = files.GetFileInfo(WebPages.NotFoundFile);
         if (!info.Exists) return;
         ctx.Response.ContentType = HtmlContentType;
-        ctx.Response.Headers.CacheControl = "no-cache";
+        ctx.Response.Headers.CacheControl = WebPages.NotFoundCacheControl;
         ctx.Response.ContentLength = info.Length;
         if (HttpMethods.IsHead(ctx.Request.Method)) return;
         await using var stream = info.CreateReadStream();
         await stream.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
     }
+
+    private static bool IsHtml(string? contentType) =>
+        contentType is not null && contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
 
     private static FileExtensionContentTypeProvider ContentTypes()
     {

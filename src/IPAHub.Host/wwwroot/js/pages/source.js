@@ -42,7 +42,7 @@
         el('h1', { cls: 'app-title', text: s.name }),
         s.description ? el('p', { cls: 'lead mb-2', text: s.description }) : null,
         el('div', { cls: 'd-flex flex-wrap gap-2 mb-2' }, [ui.statusBadge(s.status), ui.trustBadge(s.trust), ui.badge(fmt.format(s.format) + ' format', 'neutral', 'file-json')]),
-        el('div', { cls: 'mb-2' }, [ui.copyField('source-url', 'Source URL', ui.displayUrl(s.url))]),
+        el('div', { cls: 'mb-2' }, [ui.copyField('source-url', 'Source URL', ui.safeUrl(s.url) || '')]),
         el('div', { cls: 'd-flex flex-wrap gap-2' }, [
           d.website ? ui.externalLink(d.website, 'Website', 'btn btn-outline-primary btn-sm') : null,
           report
@@ -128,6 +128,8 @@
 
   function loadApps(reset) {
     var $list = $('#source-apps'), $more = $('#apps-more');
+    var settleFocus = reset ? null : ui.loadMoreFocus($more);
+    var before = reset ? 0 : $list.children('.app-card').length;
     if (reset) { appsCursor = null; ui.skeletonCards($list, 4); $more.addClass('d-none'); } else { $more.prop('disabled', true); }
     IH.api.get('/sources/' + id + '/apps', { limit: 24, cursor: appsCursor || '' }).then(function (page) {
       if (reset) $list.empty();
@@ -135,10 +137,12 @@
       page.items.forEach(function (a) { $list.append(ui.appCard(a)); });
       appsCursor = page.nextCursor;
       $more.toggleClass('d-none', !appsCursor).prop('disabled', false);
+      if (settleFocus) settleFocus(!!appsCursor, $list.children('.app-card')[before], '#source-apps-title');
       if (reset && !page.items.length) ui.emptyState($list, 'No published apps', 'None of this source’s entries are in the published catalog.');
       ui.icons();
     }, function (err) {
       $more.prop('disabled', false);
+      if (settleFocus) settleFocus(true);
       if (reset) ui.errorState($list, err, function () { loadApps(true); });
       else ui.toast(ui.errorMessage(err), 'error');
     });

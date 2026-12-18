@@ -1,4 +1,5 @@
-/* Home: real catalog counts (/statistics), categories, recent releases (/updates). Nothing here is hardcoded. */
+/* Home: real catalog counts (/statistics), categories, recent releases (/updates). Nothing here is hardcoded.
+   The search box goes to /explore only with text the API accepts; otherwise it explains why in place. */
 (function (window, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
@@ -90,7 +91,33 @@
     });
   }
 
+  function initSearch() {
+    var input = document.getElementById('home-q');
+    var hint = document.getElementById('home-q-error');
+    if (!input || !input.form || !hint) return;
+    function clearHint() {
+      input.classList.remove('is-invalid');
+      input.setAttribute('aria-invalid', 'false');
+      hint.textContent = '';
+      hint.classList.add('d-none');
+    }
+    input.form.addEventListener('submit', function (e) {
+      var problem = ui.searchProblem(input.value);
+      if (!problem) { clearHint(); return; }
+      e.preventDefault();
+      input.classList.add('is-invalid');
+      input.setAttribute('aria-invalid', 'true');
+      hint.textContent = problem;
+      hint.classList.remove('d-none');
+      input.focus();
+    });
+    input.addEventListener('input', function () {
+      if (input.classList.contains('is-invalid') && !ui.searchProblem(input.value)) clearHint();
+    });
+  }
+
   $(function () {
+    initSearch();
     loadStats();
     loadUpdates();
   });

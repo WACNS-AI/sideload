@@ -54,7 +54,8 @@
               <div class="row g-3">
                 <div class="col-12">
                   <label class="form-label" for="f-q">Search</label>
-                  <input class="form-control" id="f-q" name="q" type="search" placeholder="Name or bundle ID" maxlength="200" autocomplete="off">
+                  <input class="form-control" id="f-q" name="q" type="search" placeholder="Name or bundle ID" maxlength="200" autocomplete="off" aria-describedby="f-q-error">
+                  <div id="f-q-error" class="invalid-feedback">Use a word of at least 3 letters, or an exact bundle ID.</div>
                 </div>
             <div class="col-12 col-md-6 col-lg-12">
               <label class="form-label" for="f-category">Category</label>
@@ -64,7 +65,7 @@
             </div>
                 <div class="col-12 col-md-6 col-lg-12">
                   <label class="form-label" for="f-tag">Tag</label>
-                  <input class="form-control" id="f-tag" name="tag" type="text" list="tag-options" maxlength="100" autocomplete="off">
+                  <input class="form-control" id="f-tag" name="tag" type="text" list="tag-options" maxlength="64" autocomplete="off">
                   <datalist id="tag-options"></datalist>
                 </div>
                 <div class="col-12 col-md-6 col-lg-12">

@@ -1,5 +1,7 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using IPAHub.Host.Web;
 using IPAHub.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Http;
@@ -31,7 +33,7 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
             Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
             Assert.Equal("utf-8", res.Content.Headers.ContentType?.CharSet);
             var cc = res.Headers.CacheControl;
-            Assert.True(cc is { Public: true, MustRevalidate: true } && cc.MaxAge <= TimeSpan.FromMinutes(5), $"{url}: html cache {cc}");
+            Assert.True(cc is { Public: true, MustRevalidate: true, NoTransform: true } && cc.MaxAge <= TimeSpan.FromMinutes(5), $"{url}: html cache {cc}");
             Assert.NotNull(res.Headers.ETag);
             var html = await res.Content.ReadAsStringAsync();
             Assert.Contains("<main id=\"main\"", html, StringComparison.Ordinal);
@@ -83,6 +85,7 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
         Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
         Assert.Contains("Page not found", await res.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.True(res.Headers.CacheControl is { NoCache: true, NoTransform: true }, $"{url}: 404 cache {res.Headers.CacheControl}");
 
         using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, url));
         Assert.Equal(HttpStatusCode.NotFound, head.StatusCode);
@@ -151,6 +154,108 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     }
 
     [MySqlFact]
+    public async Task Every_html_response_forbids_transformation_and_other_responses_are_left_alone()
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+
+        // Static HTML (the admin UI) keeps its cache policy and gains no-transform, once.
+        using var admin = await client.GetAsync(WebPages.AdminIndex);
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+        Assert.Equal("text/html", admin.Content.Headers.ContentType?.MediaType);
+        Assert.True(admin.Headers.CacheControl is { Public: true, MustRevalidate: true, NoTransform: true }, $"admin html cache {admin.Headers.CacheControl}");
+        Assert.Single(admin.Headers.GetValues("Cache-Control").SelectMany(v => v.Split(',')), d => d.Trim() == "no-transform");
+
+        using var page = await client.GetAsync("/");
+        Assert.Single(page.Headers.GetValues("Cache-Control").SelectMany(v => v.Split(',')), d => d.Trim() == "no-transform");
+
+        // HEAD carries the same header.
+        using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/status"));
+        Assert.True(head.Headers.CacheControl?.NoTransform, "HEAD /status");
+
+        // Scripts, styles and JSON are not HTML: their cache headers are not touched.
+        using var js = await client.GetAsync("/js/ui.js");
+        Assert.False(js.Headers.CacheControl?.NoTransform ?? false, "/js/ui.js");
+        using var health = await client.GetAsync("/health/live");
+        Assert.False(health.Headers.CacheControl?.NoTransform ?? false, "/health/live");
+    }
+
+    /// <summary>no-transform on HTML also stops Cloudflare compressing it, so the origin must send HTML compressed.</summary>
+    [MySqlTheory]
+    [InlineData("br")]
+    [InlineData("gzip")]
+    public async Task Html_is_compressed_at_the_origin_because_no_transform_stops_edge_compression(string encoding)
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+        using var plain = await client.GetAsync("/");
+        var expected = await plain.Content.ReadAsStringAsync();
+        Assert.Empty(plain.Content.Headers.ContentEncoding); // no Accept-Encoding: identity
+
+        foreach (var url in new[] { "/", "/explore", "/status", WebPages.AdminIndex, "/nope" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(encoding));
+            using var res = await client.SendAsync(req);
+            Assert.Equal("text/html", res.Content.Headers.ContentType?.MediaType);
+            Assert.True(res.Headers.CacheControl?.NoTransform, $"{url}: no-transform");
+            Assert.Equal([encoding], res.Content.Headers.ContentEncoding);
+            Assert.Contains("Accept-Encoding", res.Headers.Vary);
+
+            var compressed = await res.Content.ReadAsByteArrayAsync();
+            await using var input = new MemoryStream(compressed);
+            await using Stream decoder = encoding == "br"
+                ? new BrotliStream(input, CompressionMode.Decompress)
+                : new GZipStream(input, CompressionMode.Decompress);
+            using var reader = new StreamReader(decoder);
+            var html = await reader.ReadToEndAsync();
+            Assert.Contains("<html", html, StringComparison.OrdinalIgnoreCase);
+            Assert.True(compressed.Length < Encoding.UTF8.GetByteCount(html), $"{url}: {compressed.Length} bytes is not smaller");
+            if (url == "/") Assert.Equal(expected, html);
+        }
+
+        // Not HTML, so no no-transform: Cloudflare still compresses these at the edge and the origin leaves them alone.
+        foreach (var url in new[] { "/js/ui.js", "/css/site.css", "/health/live" })
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(encoding));
+            using var res = await client.SendAsync(req);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            Assert.Empty(res.Content.Headers.ContentEncoding);
+        }
+    }
+
+    [MySqlFact]
+    public async Task Compressed_pages_still_answer_head_and_conditional_requests()
+    {
+        using var factory = new HostFactory(db);
+        using var client = Client(factory);
+        using var first = new HttpRequestMessage(HttpMethod.Get, "/explore");
+        first.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("br"));
+        using var page = await client.SendAsync(first);
+        Assert.NotNull(page.Headers.ETag);
+
+        using var again = new HttpRequestMessage(HttpMethod.Get, "/explore");
+        again.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("br"));
+        again.Headers.IfNoneMatch.Add(page.Headers.ETag);
+        using var notModified = await client.SendAsync(again);
+        Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+
+        foreach (var url in new[] { "/explore", "/nope" })
+        {
+            using var head = new HttpRequestMessage(HttpMethod.Head, url);
+            head.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("gzip"));
+            using var res = await client.SendAsync(head);
+            Assert.True(res.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound, $"HEAD {url} -> {(int)res.StatusCode}");
+            Assert.Empty(await res.Content.ReadAsByteArrayAsync());
+        }
+    }
+
+    [Fact]
+    public void Origin_compression_covers_exactly_the_content_type_that_forbids_edge_transformation() =>
+        Assert.Equal(["text/html"], WebPages.OriginCompressedMimeTypes);
+
+    [MySqlFact]
     public async Task Admin_entry_redirects_to_the_admin_ui()
     {
         using var factory = new HostFactory(db);
@@ -191,6 +296,27 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     [InlineData("/nope", false)]
     public void Reserved_paths_are_recognized(string path, bool reserved) =>
         Assert.Equal(reserved, WebPages.IsReserved(new PathString(path)));
+
+    [Theory]
+    [InlineData(null, "no-transform")]
+    [InlineData("", "no-transform")]
+    [InlineData("no-cache", "no-cache, no-transform")]
+    [InlineData("public, max-age=300, must-revalidate", "public, max-age=300, must-revalidate, no-transform")]
+    [InlineData("public, max-age=60,", "public, max-age=60, no-transform")]
+    [InlineData("no-store, no-transform", "no-store, no-transform")]
+    [InlineData("private, No-Transform", "private, No-Transform")]
+    public void No_transform_is_merged_into_existing_directives_once(string? existing, string expected) =>
+        Assert.Equal(expected, WebPages.WithNoTransform(existing));
+
+    [Fact]
+    public void Html_cache_policies_forbid_transformation()
+    {
+        Assert.Contains("no-transform", WebPages.HtmlCacheControl, StringComparison.Ordinal);
+        Assert.Contains("must-revalidate", WebPages.HtmlCacheControl, StringComparison.Ordinal);
+        Assert.Equal("no-cache, no-transform", WebPages.NotFoundCacheControl);
+        Assert.Equal(WebPages.HtmlCacheControl, WebPages.CacheControlFor(new PathString("/admin/login.html")));
+        Assert.DoesNotContain("no-transform", WebPages.CacheControlFor(new PathString("/js/ui.js")), StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData("/lib/jquery/jquery.min.js", "public, max-age=2592000")]

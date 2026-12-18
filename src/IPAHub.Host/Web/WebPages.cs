@@ -52,9 +52,44 @@ public static class WebPages
     {
         if (path.StartsWithSegments("/lib", StringComparison.OrdinalIgnoreCase)) return "public, max-age=2592000";
         if (path.StartsWithSegments("/shared", StringComparison.OrdinalIgnoreCase)) return "public, max-age=604800";
-        if ((path.Value ?? "").EndsWith(".html", StringComparison.OrdinalIgnoreCase)) return HtmlCacheControl;
+        if (IsHtmlPath(path)) return HtmlCacheControl;
         return "public, max-age=3600";
     }
 
-    public const string HtmlCacheControl = "public, max-age=300, must-revalidate";
+    public static bool IsHtmlPath(PathString path) =>
+        (path.Value ?? "").EndsWith(".html", StringComparison.OrdinalIgnoreCase) || (path.Value ?? "").EndsWith(".htm", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Cache-Control for every HTML document the site sends. <c>no-transform</c> asks intermediaries not to rewrite the
+    /// body: Cloudflare otherwise injects its Web Analytics beacon and JavaScript Detections scripts into HTML, and the
+    /// site's CSP (script-src 'self', no inline scripts) blocks both, which puts CSP violations in every visitor's
+    /// console. If Cloudflare still injects them with this header present, the fix is in the zone settings (turn off Web
+    /// Analytics automatic setup and JavaScript Detections for the hostname), not here.
+    /// <para>Trade-off: <c>no-transform</c> also stops Cloudflare's own Brotli/gzip compression of a body the origin sent
+    /// uncompressed. So the host compresses HTML itself (<see cref="OriginCompressedMimeTypes"/>, Brotli or gzip by
+    /// Accept-Encoding) and Cloudflare passes the compressed body through. Removing origin compression without removing
+    /// <c>no-transform</c> would send every page to visitors uncompressed.</para>
+    /// </summary>
+    public const string HtmlCacheControl = "public, max-age=300, must-revalidate, no-transform";
+
+    /// <summary>Cache-Control for the 404 page: never cached, never transformed.</summary>
+    public const string NotFoundCacheControl = "no-cache, no-transform";
+
+    public const string NoTransform = "no-transform";
+
+    /// <summary>Content types the host compresses itself: exactly those that carry <c>no-transform</c> (HTML). Everything
+    /// else is left for Cloudflare to compress at the edge.</summary>
+    public static readonly string[] OriginCompressedMimeTypes = ["text/html"];
+
+    /// <summary>
+    /// <paramref name="existing"/> Cache-Control with <c>no-transform</c> added once (case-insensitive). Other directives are
+    /// kept in order, so a value set by another component is merged rather than replaced.
+    /// </summary>
+    public static string WithNoTransform(string? existing)
+    {
+        if (string.IsNullOrWhiteSpace(existing)) return NoTransform;
+        foreach (var part in existing.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            if (string.Equals(part, NoTransform, StringComparison.OrdinalIgnoreCase)) return existing;
+        return existing.TrimEnd().TrimEnd(',') + ", " + NoTransform;
+    }
 }

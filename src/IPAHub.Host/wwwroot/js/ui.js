@@ -215,8 +215,23 @@
     $(container).attr('aria-busy', on ? 'true' : 'false');
   }
 
-  function skeletonCards(container, count) {
+  /**
+   * Empties the container and returns where a state (skeleton, empty, error) goes. A <ul>/<ol> may only contain <li>
+   * (WCAG 1.3.1), so for a list the state is wrapped in one <li class="state-item">.
+   */
+  function stateHost(container) {
     var $c = $(container).empty();
+    var node = $c[0];
+    if (node && (node.tagName === 'UL' || node.tagName === 'OL')) {
+      var li = el('li', { cls: 'state-item' });
+      node.appendChild(li);
+      return $(li);
+    }
+    return $c;
+  }
+
+  function skeletonCards(container, count) {
+    var $c = stateHost(container);
     busy(container, true);
     for (var i = 0; i < (count || 6); i++) {
       $c.append(el('div', { cls: 'app-card skeleton-card', attrs: { 'aria-hidden': 'true' } }, [
@@ -228,7 +243,7 @@
   }
 
   function skeletonLines(container, count) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, true);
     for (var i = 0; i < (count || 4); i++) {
       $c.append(el('div', { cls: 'skeleton sk-line' + (i % 3 === 2 ? ' w-50' : ''), attrs: { 'aria-hidden': 'true' } }));
@@ -245,15 +260,22 @@
     return msg || 'Something went wrong.';
   }
 
+  /** Whether repeating the same request can succeed: network failures, timeouts, rate limits and server errors.
+      Other 4xx answers (validation, not found...) would only fail again, so they get no "Try again". */
+  function isRetryable(err) {
+    var status = err && typeof err.status === 'number' ? err.status : 0;
+    return status === 0 || status === 408 || status === 429 || status >= 500;
+  }
+
   function errorState(container, err, onRetry) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, false);
     var box = el('div', { cls: 'state-box state-error', attrs: { role: 'alert' } }, [
       icon('triangle-alert', 'state-icon'),
       el('p', { cls: 'state-title', text: (err && err.title) || 'Could not load this' }),
       el('p', { cls: 'state-text', text: errorMessage(err) })
     ]);
-    if (onRetry) {
+    if (onRetry && isRetryable(err)) {
       var btn = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' } }, [icon('rotate-cw', 'icon-inline'), ' Try again']);
       btn.addEventListener('click', onRetry);
       box.appendChild(btn);
@@ -263,7 +285,7 @@
   }
 
   function emptyState(container, title, text, action) {
-    var $c = $(container).empty();
+    var $c = stateHost(container);
     busy(container, false);
     $c.append(el('div', { cls: 'state-box' }, [
       icon('inbox', 'state-icon'),
@@ -351,6 +373,116 @@
   function idFromPath(prefix) {
     var m = new RegExp('^/' + prefix + '/(\\d{1,18})/?$').exec(window.location.pathname);
     return m ? m[1] : null;
+  }
+
+  /* ---------- search text (mirrors the API's SearchTerms rules) ---------- */
+
+  var SEARCH_MIN_LENGTH = 2, SEARCH_MAX_LENGTH = 200, SEARCH_MIN_TOKEN = 3;
+  // InnoDB's default full-text stopwords, as the API drops them (SearchTerms.Stopwords).
+  var SEARCH_STOPWORDS = ['a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i', 'in', 'is',
+    'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'where', 'who', 'will', 'with', 'und', 'www'];
+  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var SEARCH_WORD_CHAR = /[\p{L}\p{Nd}_]/u;
+
+  /** Lower-cased words, split the way SearchTerms.Tokenize splits them on the server: one UTF-16 unit at a time, like a
+      .NET char, so half of a surrogate pair (an emoji, a mathematical letter) is never part of a word. No Unicode
+      normalization: the host runs with invariant globalization, where the server's Normalize(FormC) leaves text as it
+      is, so a decomposed accent (e + U+0301) splits a word there too. */
+  function searchTokens(text) {
+    var tokens = [], current = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (SEARCH_WORD_CHAR.test(ch)) { current += ch.toLowerCase(); continue; }
+      if (current) tokens.push(current);
+      current = '';
+    }
+    if (current) tokens.push(current);
+    return tokens;
+  }
+
+  /**
+   * Why the API would reject this search text with 400, or null when it is acceptable (empty means "no search").
+   * Same rules as the server: 2 to 200 characters, and either an exact bundle ID or at least one word of 3 or more
+   * letters/digits that is not a stopword.
+   */
+  function searchProblem(value) {
+    var text = String(value || '').trim();
+    if (!text) return null;
+    if (text.length < SEARCH_MIN_LENGTH) return 'Type at least ' + SEARCH_MIN_LENGTH + ' characters to search.';
+    if (text.length > SEARCH_MAX_LENGTH) return 'Search text can be at most ' + SEARCH_MAX_LENGTH + ' characters.';
+    if (text.length <= 255 && BUNDLE_ID.test(text)) return null;
+    var usable = searchTokens(text).some(function (t) { return t.length >= SEARCH_MIN_TOKEN && SEARCH_STOPWORDS.indexOf(t) < 0; });
+    return usable ? null : 'Use a word of at least ' + SEARCH_MIN_TOKEN + ' letters (common words such as "the" are ignored), or an exact bundle ID.';
+  }
+
+  /* ---------- app list filters (mirror the API's AppListQuery / QueryParams rules) ---------- */
+
+  // OsVersion: up to three dot-separated parts of 1-2 digits, major version 1-99 ("0" and "00" are rejected).
+  var MIN_OS = /^(?!0{1,2}(?:\.|$))\d{1,2}(\.\d{1,2}){0,2}$/;
+  var TAG_MAX_LENGTH = 64, UPDATED_WITHIN_MAX_DAYS = 3650, MIN_SCORE_MAX = 100;
+  // Classifier.Slug of every AppCategory; the API rejects any other category.
+  var CATEGORY_SLUGS = ['unknown', 'games', 'apps', 'emulators', 'utilities', 'developer-tools'];
+  var WHOLE_NUMBER = /^[+-]?\d+$/;
+  var DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+
+  function inRange(value, min, max) { return isFinite(value) && value >= min && value <= max; }
+
+  /**
+   * The first filter in state ({ q, category, tag, minOS, updatedWithin, minScore } as strings) that the API would reject with
+   * 400, as { field, message }, or null when all are acceptable. Empty values mean "not set". Filters can come from a
+   * shared link or history, not only from the form controls, so every one is checked.
+   */
+  function appFilterProblem(state) {
+    state = state || {};
+    var text = function (name) { return String(state[name] === undefined || state[name] === null ? '' : state[name]).trim(); };
+    var q = searchProblem(text('q'));
+    if (q) return { field: 'q', message: q };
+    var category = text('category').toLowerCase();
+    if (category && CATEGORY_SLUGS.indexOf(category) < 0) return { field: 'category', message: 'Choose a category from the list.' };
+    var minOS = text('minOS');
+    if (minOS && !MIN_OS.test(minOS)) return { field: 'minOS', message: 'Use a version number such as 15 or 16.4.' };
+    if (text('tag').length > TAG_MAX_LENGTH) return { field: 'tag', message: 'A tag can be at most ' + TAG_MAX_LENGTH + ' characters.' };
+    var days = text('updatedWithin');
+    if (days && !(WHOLE_NUMBER.test(days) && inRange(parseInt(days, 10), 1, UPDATED_WITHIN_MAX_DAYS))) {
+      return { field: 'updatedWithin', message: 'Choose an "Updated within" period from the list.' };
+    }
+    var score = text('minScore');
+    if (score && !(DECIMAL.test(score) && inRange(parseFloat(score), 0, MIN_SCORE_MAX))) {
+      return { field: 'minScore', message: 'Choose a source quality from the list.' };
+    }
+    return null;
+  }
+
+  /* ---------- "Load more" focus ---------- */
+
+  /**
+   * Call before a "Load more" request starts (before the button is disabled). Returns settle(hasMore, firstNew, fallback)
+   * to call once the new page is in the DOM: if the button had focus, focus stays on it while more pages exist; when the
+   * button is about to hide, focus moves to the first newly added item (its first link or button), or to fallback, so it
+   * never drops to <body> (WCAG 2.4.3).
+   */
+  function loadMoreFocus(button) {
+    var btn = $(button)[0];
+    var had = !!btn && document.activeElement === btn;
+    return function settle(hasMore, firstNew, fallback) {
+      if (!had) return;
+      if (hasMore) { btn.focus(); return; }
+      focusInto(firstNew) || focusInto(fallback);
+    };
+  }
+
+  /** Focuses node (an element, a jQuery object or a selector), or its first link/button. Returns whether focus moved there. */
+  function focusInto(node) {
+    // A selector or jQuery object becomes its element: document.contains() throws a TypeError for anything else.
+    node = typeof node === 'string' || (node && node.jquery) ? $(node)[0] : node;
+    if (!node || node.nodeType !== 1 || !document.contains(node)) return false;
+    var target = node.matches('a[href], button, input, select, textarea') ? node : node.querySelector('a[href], button:not([disabled])');
+    if (!target) {
+      if (!node.hasAttribute('tabindex')) node.setAttribute('tabindex', '-1');
+      target = node;
+    }
+    target.focus();
+    return document.activeElement === target;
   }
 
   /* ---------- clipboard ---------- */
@@ -543,6 +675,11 @@
     skeletonLines: skeletonLines,
     errorState: errorState,
     errorMessage: errorMessage,
+    isRetryable: isRetryable,
+    searchProblem: searchProblem,
+    appFilterProblem: appFilterProblem,
+    loadMoreFocus: loadMoreFocus,
+    focusInto: focusInto,
     emptyState: emptyState,
     badge: badge,
     verifiedBadge: verifiedBadge,

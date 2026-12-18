@@ -34,6 +34,8 @@
     if (controller) controller.abort();
     controller = new AbortController();
     var $list = $('#source-list'), $more = $('#load-more');
+    var settleFocus = reset ? null : ui.loadMoreFocus($more);
+    var before = reset ? 0 : $list.find('.source-card').length;
     if (reset) {
       cursor = null;
       loaded = 0;
@@ -50,6 +52,7 @@
       loaded += page.items.length;
       cursor = page.nextCursor;
       $more.toggleClass('d-none', !cursor).prop('disabled', false);
+      if (settleFocus) settleFocus(!!cursor, $list.find('.source-card')[before], '#result-summary');
       if (!loaded) ui.emptyState($list, 'No sources found', 'No approved source matches. You can suggest one on the Submit page.');
       var msg = loaded ? 'Showing ' + fmt.number(loaded) + ' source' + (loaded === 1 ? '' : 's') + (cursor ? '. More available.' : '.') : 'No sources found.';
       $('#result-summary').text(msg);
@@ -58,6 +61,7 @@
     }, function (err) {
       if (IH.api.isAbort(err)) return;
       $more.prop('disabled', false);
+      if (settleFocus) settleFocus(true);
       if (reset) ui.errorState($list, err, function () { load(true); });
       else ui.toast(ui.errorMessage(err), 'error');
     });
