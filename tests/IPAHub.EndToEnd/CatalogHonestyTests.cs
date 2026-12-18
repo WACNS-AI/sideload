@@ -48,10 +48,12 @@ public sealed class CatalogHonestyTests(BrowserFixture browser)
     }
 
     [LiveTheory]
-    [InlineData("/explore", "/apps", "#results", ".app-card:not(.skeleton-card)", "No apps match these filters")]
-    [InlineData("/games", "/apps", "#results", ".app-card:not(.skeleton-card)", "No apps match these filters")]
+    // Pages are loaded with no filter set, so an empty list must say the catalog itself is empty (explore.js showEmpty,
+    // updates.js): "No apps match these filters" / "No releases in this period" are only for filtered views.
+    [InlineData("/explore", "/apps", "#results", ".app-card:not(.skeleton-card)", "Nothing is published yet")]
+    [InlineData("/games", "/apps", "#results", ".app-card:not(.skeleton-card)", "No games are published yet")]
     [InlineData("/sources", "/sources", "#source-list", ".source-card", "No sources found")]
-    [InlineData("/updates", "/updates", "#feed", ".update-row", "No releases in this period")]
+    [InlineData("/updates", "/updates", "#feed", ".update-row", "No releases are published yet")]
     public async Task Lists_show_what_the_api_returned_or_an_honest_empty_state(string path, string api, string list, string item, string emptyTitle)
     {
         await using var s = await browser.OpenAsync();
@@ -63,7 +65,7 @@ public sealed class CatalogHonestyTests(BrowserFixture browser)
         if (count == 0)
         {
             Assert.Contains(emptyTitle, await s.Page.Locator(list + " .state-box").InnerTextAsync(), StringComparison.Ordinal);
-            Assert.StartsWith("No ", summary, StringComparison.Ordinal);
+            Assert.StartsWith(emptyTitle, summary, StringComparison.Ordinal);
             Assert.Equal("", Digits(summary));
         }
         else
