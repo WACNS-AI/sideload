@@ -11,8 +11,8 @@ using MySqlConnector;
 namespace IPAHub.Infrastructure.Admin;
 
 /// <summary>
-/// Operations views and actions (spec §13 admin): overview, publications, jobs, audit, incidents, settings,
-/// notification channels and backups.
+/// Operations views and actions (spec §13 admin): overview, publications, jobs, audit, incidents, notification channels
+/// and backups. Settings live in <see cref="Settings.SettingsService"/>.
 /// </summary>
 public sealed class AdminOperationsService(
     Db db,
@@ -22,6 +22,7 @@ public sealed class AdminOperationsService(
     IAuditLog audit,
     TimeProvider clock)
 {
+    /// <summary>Shown instead of a sensitive value (kept for the admin UI contract).</summary>
     public const string HiddenValue = SettingValues.Hidden;
 
     // ------------------------------------------------------------------ overview
@@ -377,80 +378,6 @@ public sealed class AdminOperationsService(
         }
 
         return AdminResult<IncidentDto>.Ok(after.ToDto());
-    }
-
-    // ------------------------------------------------------------------ settings
-
-    private sealed class SettingRow
-    {
-        public string Key { get; set; } = "";
-        public string Value { get; set; } = "";
-        public int Version { get; set; }
-        public DateTime UpdatedAt { get; set; }
-        public string? UpdatedBy { get; set; }
-
-        public SettingDto ToDto() => new(Key, AdminValidation.IsSensitiveSettingKey(Key) ? HiddenValue : Value, Version, AdminSupport.Utc(UpdatedAt), UpdatedBy);
-    }
-
-    public async Task<IReadOnlyList<SettingDto>> ListSettingsAsync(CancellationToken ct)
-    {
-        await using var c = await db.OpenAsync(ct);
-        var rows = await c.QueryAsync<SettingRow>(new CommandDefinition(
-            "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings ORDER BY `Key`", cancellationToken: ct));
-        return rows.Select(r => r.ToDto()).ToList();
-    }
-
-    /// <summary>Optimistic concurrency: the write succeeds only if the stored version still equals ExpectedVersion
-    /// (0 creates a new key).</summary>
-    public async Task<AdminResult<SettingDto>> UpdateSettingAsync(UpdateSettingRequest req, AdminActor actor, CancellationToken ct)
-    {
-        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<SettingDto>.Invalid(reasonError);
-        var key = req.Key?.Trim();
-        if (!AdminValidation.IsValidSettingKey(key)) return AdminResult<SettingDto>.Invalid("key must be 1-100 characters of letters, digits and . _ : -");
-        if (req.Value is null || req.Value.Length > AdminValidation.SettingValueMax)
-            return AdminResult<SettingDto>.Invalid($"value is required (at most {AdminValidation.SettingValueMax} characters).");
-        if (req.ExpectedVersion < 0) return AdminResult<SettingDto>.Invalid("expectedVersion must be 0 (new key) or the current version.");
-
-        var now = clock.GetUtcNow();
-        var sensitive = AdminValidation.IsSensitiveSettingKey(key!);
-        SettingRow after;
-        try
-        {
-            after = await db.InTransactionAsync(async (c, tx) =>
-            {
-                var current = await c.QuerySingleOrDefaultAsync<SettingRow>(new CommandDefinition(
-                    "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings WHERE `Key` = @key FOR UPDATE", new { key }, tx,
-                    cancellationToken: ct));
-                var currentVersion = current?.Version ?? 0;
-                if (currentVersion != req.ExpectedVersion)
-                    throw AdminRejection.Conflict($"Setting '{key}' is at version {currentVersion}, not {req.ExpectedVersion}; reload and retry.");
-                if (current is null)
-                    await c.ExecuteAsync(new CommandDefinition(
-                        "INSERT INTO SystemSettings (`Key`, Value, Version, UpdatedAt, UpdatedBy) VALUES (@key, @value, 1, @now, @by)",
-                        new { key, value = req.Value, now = now.UtcDateTime, by = actor.Name }, tx, cancellationToken: ct));
-                else
-                    await c.ExecuteAsync(new CommandDefinition(
-                        "UPDATE SystemSettings SET Value = @value, Version = Version + 1, UpdatedAt = @now, UpdatedBy = @by WHERE `Key` = @key AND Version = @expected",
-                        new { key, value = req.Value, now = now.UtcDateTime, by = actor.Name, expected = req.ExpectedVersion }, tx, cancellationToken: ct));
-                var written = await c.QuerySingleAsync<SettingRow>(new CommandDefinition(
-                    "SELECT `Key`, Value, Version, UpdatedAt, UpdatedBy FROM SystemSettings WHERE `Key` = @key", new { key }, tx, cancellationToken: ct));
-                var beforeValue = current?.Value;
-                await audit.AuditAsync(c, tx, actor, "settings.update", "Setting", key, req.Reason!,
-                    new { Value = sensitive && beforeValue is not null ? HiddenValue : beforeValue, Version = req.ExpectedVersion },
-                    new { Value = sensitive ? HiddenValue : req.Value, written.Version }, now);
-                return written;
-            }, ct);
-        }
-        catch (AdminRejection r)
-        {
-            return r.ToResult<SettingDto>();
-        }
-        catch (MySqlException ex) when (AdminSupport.IsDuplicateKey(ex))
-        {
-            return AdminResult<SettingDto>.Conflict($"Setting '{key}' was created concurrently; reload and retry.");
-        }
-
-        return AdminResult<SettingDto>.Ok(after.ToDto());
     }
 
     // ------------------------------------------------------------------ notifications and backups (read only)

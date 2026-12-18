@@ -1,0 +1,289 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Dapper;
+using IPAHub.Contracts.Admin;
+using IPAHub.Infrastructure.Admin;
+using IPAHub.Infrastructure.Operations;
+using IPAHub.Infrastructure.Settings;
+using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using static IPAHub.IntegrationTests.Admin.AdminTestData;
+
+namespace IPAHub.IntegrationTests.Settings;
+
+/// <summary>GET/PUT /admin/settings, POST /admin/settings/reset and POST /admin/system/restart against MySQL.</summary>
+public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixture>
+{
+    private const string Depth = "Ingestion:MaxJsonDepth";
+    private const string PerHour = "DownloadChecks:MaxPerHour";
+    private const string Name = "Publication:RepositoryName";
+
+    private sealed class RecordingRestarter : IApplicationRestarter
+    {
+        public int Requests;
+        public void RequestRestart() => Interlocked.Increment(ref Requests);
+    }
+
+    private sealed class Host : IDisposable
+    {
+        public Host(MySqlFixture db)
+        {
+            Inner = new HostFactory(db);
+            Factory = Inner.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+            {
+                s.RemoveAll<IApplicationRestarter>();
+                s.AddSingleton<IApplicationRestarter>(Restarter);
+            }));
+            Owner = Client(Factory, "owner-user", "Owner");
+            Operator = Client(Factory, "op-user", "Operator");
+            Auditor = Client(Factory, "audit-user", "Auditor");
+        }
+
+        public HostFactory Inner { get; }
+        public Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Factory { get; }
+        public RecordingRestarter Restarter { get; } = new();
+        public HttpClient Owner { get; }
+        public HttpClient Operator { get; }
+        public HttpClient Auditor { get; }
+
+        public void Dispose()
+        {
+            Owner.Dispose();
+            Operator.Dispose();
+            Auditor.Dispose();
+            Factory.Dispose();
+            Inner.Dispose();
+        }
+    }
+
+    private async Task ClearAsync(params string[] keys)
+    {
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        await c.ExecuteAsync("DELETE FROM SystemSettings WHERE `Key` IN @keys", new { keys });
+    }
+
+    /// <summary>"before value|before source|after value|after source" of the newest audit entry.</summary>
+    private Task<string> LastAuditAsync(string action, string key) => ScalarAsync<string>(db.Db, """
+        SELECT CONCAT_WS('|', JSON_UNQUOTE(JSON_EXTRACT(BeforeJson, '$.value')), JSON_UNQUOTE(JSON_EXTRACT(BeforeJson, '$.source')),
+                              JSON_UNQUOTE(JSON_EXTRACT(AfterJson, '$.value')), JSON_UNQUOTE(JSON_EXTRACT(AfterJson, '$.source')))
+        FROM AuditLogs WHERE Action = @action AND TargetId = @key ORDER BY Id DESC LIMIT 1
+        """, new { action, key });
+
+    private static Task<HttpResponseMessage> Put(HttpClient c, object body) => c.PutAsJsonAsync(Base + "/settings", body);
+
+    private static JsonElement Setting(JsonElement page, string key) =>
+        page.GetProperty("settings").EnumerateArray().Single(s => s.GetProperty("key").GetString() == key);
+
+    private static async Task AssertInvalidAsync(HttpResponseMessage response, string field)
+    {
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(SettingErrorCodes.InvalidSetting, problem.GetProperty("code").GetString());
+        Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _), $"no error for {field}: {problem}");
+    }
+
+    [MySqlFact]
+    public async Task The_page_lists_registry_settings_with_their_source_and_never_internal_rows()
+    {
+        await ClearAsync(Depth, PerHour, Name);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("""
+                INSERT INTO SystemSettings (`Key`, Value, Version, UpdatedAt, UpdatedBy) VALUES
+                ('Ingestion:AcceptShrink:991', 'abc', 1, UTC_TIMESTAMP(6), 'test')
+                ON DUPLICATE KEY UPDATE Value = VALUES(Value)
+                """);
+        }
+
+        using var host = new Host(db);
+        var page = await (await host.Auditor.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        var keys = page.GetProperty("settings").EnumerateArray().Select(s => s.GetProperty("key").GetString()!).ToList();
+        Assert.Contains(Depth, keys);
+        Assert.Contains("Worker:Concurrency", keys); // host settings are part of the registry
+        Assert.DoesNotContain(keys, k => k.StartsWith("Ingestion:AcceptShrink", StringComparison.Ordinal));
+        Assert.DoesNotContain(MySqlPublicationControl.PinKey, keys);
+        Assert.DoesNotContain("Database:ConnectionString", keys);
+
+        var depth = Setting(page, Depth);
+        Assert.Equal("int", depth.GetProperty("type").GetString());
+        Assert.Equal("64", depth.GetProperty("defaultValue").GetString());
+        Assert.Equal("16", depth.GetProperty("min").GetString());
+        Assert.Equal("128", depth.GetProperty("max").GetString());
+        Assert.Equal("restart", depth.GetProperty("applies").GetString());
+        Assert.Equal("config", depth.GetProperty("source").GetString()); // appsettings.json sets it
+        Assert.Equal("64", depth.GetProperty("currentValue").GetString());
+        Assert.Equal(0, depth.GetProperty("version").GetInt32());
+        Assert.Equal(JsonValueKind.Null, depth.GetProperty("updatedAt").ValueKind);
+        Assert.False(depth.GetProperty("sensitive").GetBoolean());
+        Assert.Equal("live", Setting(page, PerHour).GetProperty("applies").GetString());
+        Assert.Equal("default", Setting(page, "Publication:IconUrl").GetProperty("source").GetString());
+        Assert.False(page.GetProperty("restartPending").GetBoolean());
+    }
+
+    [MySqlFact]
+    public async Task Save_validates_audits_and_flags_a_restart_for_restart_only_settings()
+    {
+        await ClearAsync(Depth, PerHour);
+        using var host = new Host(db);
+
+        var saved = await (await Put(host.Owner, new { key = Depth, value = " 100 ", expectedVersion = 0, reason = "deeper repositories" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("100", saved.GetProperty("currentValue").GetString());
+        Assert.Equal("db", saved.GetProperty("source").GetString());
+        Assert.Equal(1, saved.GetProperty("version").GetInt32());
+        Assert.Equal("owner-user", saved.GetProperty("updatedBy").GetString());
+        Assert.Equal("100", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @k", new { k = Depth }));
+
+        // Audit carries the value before (configuration) and after (database).
+        Assert.Equal("64|config|100|db", await LastAuditAsync(SettingsService.UpdateAction, Depth));
+
+        // A live setting does not need a restart; a restart-only one does.
+        await (await Put(host.Owner, new { key = PerHour, value = "50", expectedVersion = 0, reason = "gentler probing" })).JsonAsync(HttpStatusCode.OK);
+        var page = await (await host.Owner.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(page.GetProperty("restartPending").GetBoolean());
+        var pending = page.GetProperty("restartPendingKeys").EnumerateArray().Select(k => k.GetString()).ToList();
+        Assert.Equal([Depth], pending);
+        Assert.Equal("db", Setting(page, PerHour).GetProperty("source").GetString());
+
+        // Reset to the start-up state clears the pending restart.
+        await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = Depth, expectedVersion = 1, reason = "back to default" }))
+            .JsonAsync(HttpStatusCode.OK);
+        page = await (await host.Owner.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.False(page.GetProperty("restartPending").GetBoolean());
+        await ClearAsync(PerHour);
+    }
+
+    [MySqlFact]
+    public async Task Invalid_values_are_400_with_the_invalid_setting_code()
+    {
+        await ClearAsync(Depth, Name, "Ingestion:MaxResponseBytes", "Ingestion:MaxDecompressedBytes", "Publication:IconUrl", "DownloadChecks:Enabled");
+        using var host = new Host(db);
+
+        await AssertInvalidAsync(await Put(host.Owner, new { key = Depth, value = "129", expectedVersion = 0, reason = "too deep" }), "value");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = Depth, value = "deep", expectedVersion = 0, reason = "not a number" }), "value");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = "DownloadChecks:Enabled", value = "maybe", expectedVersion = 0, reason = "not a bool" }), "value");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = Name, value = "", expectedVersion = 0, reason = "empty name" }), "value");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = "Publication:IconUrl", value = "http://x.example.com/i.png", expectedVersion = 0, reason = "plain http" }),
+            "value");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = Depth, value = "32", expectedVersion = 0, reason = "x" }), "reason");
+        await AssertInvalidAsync(await Put(host.Owner, new { key = Depth, value = "32", expectedVersion = -1, reason = "negative version" }), "expectedVersion");
+        // Relation: the compressed limit may not exceed the decompressed limit (100 MiB from configuration).
+        await AssertInvalidAsync(await Put(host.Owner, new { key = "Ingestion:MaxResponseBytes", value = "104857601", expectedVersion = 0, reason = "too big" }),
+            "value");
+
+        Assert.Equal(0, await ScalarAsync<long>(db.Db, "SELECT COUNT(*) FROM SystemSettings WHERE `Key` IN @keys",
+            new { keys = new[] { Depth, Name, "Ingestion:MaxResponseBytes", "Publication:IconUrl", "DownloadChecks:Enabled" } }));
+    }
+
+    [MySqlFact]
+    public async Task Unknown_and_internal_keys_are_404_and_the_old_patch_route_is_gone()
+    {
+        using var host = new Host(db);
+        await (await Put(host.Owner, new { key = "Nope:Missing", value = "1", expectedVersion = 0, reason = "unknown key" })).AssertProblemAsync(HttpStatusCode.NotFound);
+        await (await Put(host.Owner, new { key = MySqlPublicationControl.PinKey, value = "1", expectedVersion = 0, reason = "internal key" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound);
+        await (await Put(host.Owner, new { key = "Ingestion:AcceptShrink:5", value = "abc", expectedVersion = 0, reason = "internal key" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound);
+        await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = "Database:ConnectionString", expectedVersion = 0, reason = "nope" }))
+            .AssertProblemAsync(HttpStatusCode.NotFound);
+        var patch = await host.Owner.PatchJson("/settings", new { key = Depth, value = "32", expectedVersion = 0, reason = "old route" });
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, patch.StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task Concurrent_writers_get_409()
+    {
+        await ClearAsync(Name);
+        using var host = new Host(db);
+        await (await Put(host.Owner, new { key = Name, value = "First", expectedVersion = 0, reason = "first name" })).JsonAsync(HttpStatusCode.OK);
+        await (await Put(host.Owner, new { key = Name, value = "Again", expectedVersion = 0, reason = "stale create" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        var second = await (await Put(host.Owner, new { key = Name, value = "Second", expectedVersion = 1, reason = "second name" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(2, second.GetProperty("version").GetInt32());
+        await (await Put(host.Owner, new { key = Name, value = "Stale", expectedVersion = 1, reason = "stale write" })).AssertProblemAsync(HttpStatusCode.Conflict);
+        await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = Name, expectedVersion = 1, reason = "stale reset" }))
+            .AssertProblemAsync(HttpStatusCode.Conflict);
+        Assert.Equal("Second", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @k", new { k = Name }));
+        Assert.Equal(2, await ScalarAsync<long>(db.Db,
+            "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'settings.update' AND TargetId = @k AND Reason IN ('first name', 'second name')", new { k = Name }));
+        await ClearAsync(Name);
+    }
+
+    [MySqlFact]
+    public async Task Reset_deletes_the_row_and_the_value_returns_to_configuration()
+    {
+        await ClearAsync(Depth);
+        using var host = new Host(db);
+        await (await Put(host.Owner, new { key = Depth, value = "100", expectedVersion = 0, reason = "deeper" })).JsonAsync(HttpStatusCode.OK);
+
+        var reset = await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = Depth, expectedVersion = 1, reason = "back to config" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("64", reset.GetProperty("currentValue").GetString());
+        Assert.Equal("config", reset.GetProperty("source").GetString());
+        Assert.Equal(0, reset.GetProperty("version").GetInt32());
+        Assert.Equal(0, await ScalarAsync<long>(db.Db, "SELECT COUNT(*) FROM SystemSettings WHERE `Key` = @k", new { k = Depth }));
+        Assert.Equal("100|db|64|config", await LastAuditAsync(SettingsService.ResetAction, Depth));
+
+        // Nothing stored: resetting with version 0 changes nothing and is not audited.
+        var resets = await AuditCountAsync(db.Db, SettingsService.ResetAction, Depth);
+        await (await host.Owner.PostAsJsonAsync(Base + "/settings/reset", new { key = Depth, expectedVersion = 0, reason = "already default" }))
+            .JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(resets, await AuditCountAsync(db.Db, SettingsService.ResetAction, Depth));
+    }
+
+    [MySqlFact]
+    public async Task Only_owners_change_settings_or_restart_and_every_admin_role_reads()
+    {
+        await ClearAsync(Depth);
+        using var host = new Host(db);
+        await (await host.Operator.Get("/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Put(host.Operator, new { key = Depth, value = "32", expectedVersion = 0, reason = "operator" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await host.Operator.PostAsJsonAsync(Base + "/settings/reset", new { key = Depth, expectedVersion = 0, reason = "operator" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.Operator.PostJson("/system/restart", new { reason = "operator restart" })).StatusCode);
+        Assert.Equal(0, host.Restarter.Requests);
+    }
+
+    [MySqlFact]
+    public async Task Restart_is_audited_answers_202_and_asks_the_host_to_stop()
+    {
+        using var host = new Host(db);
+        await AssertInvalidAsync(await host.Owner.PostJson("/system/restart", new { reason = "" }), "reason");
+        Assert.Equal(0, host.Restarter.Requests);
+
+        var response = await host.Owner.PostJson("/system/restart", new { reason = "apply new limits" });
+        var body = await response.JsonAsync(HttpStatusCode.Accepted);
+        Assert.True(body.GetProperty("restarting").GetBoolean());
+        Assert.Equal(1, host.Restarter.Requests);
+        Assert.Equal(1, await ScalarAsync<long>(db.Db,
+            "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'system.restart' AND ActorName = 'owner-user' AND Reason = 'apply new limits'"));
+    }
+
+    [MySqlFact]
+    public async Task The_database_layer_is_attached_at_start_up_and_refreshes_live_consumers()
+    {
+        await ClearAsync(PerHour, "DownloadChecks:Enabled");
+        using var host = new Host(db);
+        var owner = host.Owner;
+        var config = host.Factory.Services.GetRequiredService<IConfiguration>();
+        var layer = SystemSettingsConfiguration.Find(config);
+        Assert.NotNull(layer);
+        Assert.NotNull(layer.StartupValues);
+        var monitor = host.Factory.Services.GetRequiredService<IOptionsMonitor<DownloadCheckOptions>>();
+        Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
+
+        await (await Put(owner, new { key = PerHour, value = "42", expectedVersion = 0, reason = "slower" })).JsonAsync(HttpStatusCode.OK);
+        Assert.True(await layer.RefreshAsync(CancellationToken.None));
+        Assert.Equal("42", config[PerHour]);
+        Assert.Equal(42, monitor.CurrentValue.MaxPerHour);
+        Assert.False(await layer.RefreshAsync(CancellationToken.None)); // unchanged fingerprint: no reload
+
+        await (await owner.PostAsJsonAsync(Base + "/settings/reset", new { key = PerHour, expectedVersion = 1, reason = "back" })).JsonAsync(HttpStatusCode.OK);
+        Assert.True(await layer.RefreshAsync(CancellationToken.None));
+        Assert.Equal(600, monitor.CurrentValue.MaxPerHour);
+    }
+}
