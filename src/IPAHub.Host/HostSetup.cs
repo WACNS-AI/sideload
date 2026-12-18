@@ -1,11 +1,17 @@
 using System.Net;
 using IPAHub.Host.Health;
 using IPAHub.Host.Modules;
+using IPAHub.Host.Operations;
 using IPAHub.Host.Publication;
+using IPAHub.Host.Security;
 using IPAHub.Host.Shared;
 using IPAHub.Host.Workers;
+using IPAHub.Infrastructure.Operations;
+using IPAHub.Infrastructure.Settings;
+using IPAHub.Infrastructure.Storage;
 using Microsoft.AspNetCore.HttpOverrides;
 using Serilog;
+using static IPAHub.Infrastructure.Settings.SettingDefinitions;
 
 namespace IPAHub.Host;
 
@@ -50,6 +56,11 @@ public static class HostSetup
         services.AddScoped<IJobHandler>(sp => sp.GetRequiredService<PublishJobHandler>());
 
         services.AddHealthEndpoints();
+
+        // Settings the owner edits in the admin UI: a database layer on top of appsettings/environment (attached at
+        // start-up by StartUpAsync), refreshed every 15 s, plus the admin settings service and the restart request.
+        services.AddSystemSettings(HostSettingDefinitions.All);
+
         HostModules.AddAll(services, config, env);
         return services;
     }
@@ -77,6 +88,63 @@ public static class HostSetup
         return app;
     }
 
+    /// <summary>
+    /// Everything between building the host and listening: migrations (when <c>Database:MigrateOnStart</c>), the database
+    /// settings layer, then the start-up tasks. See <see cref="StartUpAsync(IServiceProvider, bool, string, CancellationToken)"/>.
+    /// </summary>
+    public static Task StartUpAsync(this WebApplication app, CancellationToken ct) =>
+        app.Services.StartUpAsync(app.Configuration.GetValue("Database:MigrateOnStart", true), StartupAlertStampPath(app.Configuration), ct);
+
+    /// <summary>
+    /// Start-up with the database outage alert around all of it, whether or not migrations run here (production sets
+    /// Database:MigrateOnStart=false and migrates out of band, so the start-up tasks are the first database access):
+    /// when the database is unreachable the configured channels get the Down alert (at most once per reminder window,
+    /// tracked by the stamp at <paramref name="stampPath"/>) and the error is rethrown so the process exits; the first
+    /// start that gets through sends the recovery. The settings layer never fails start-up: without a database it logs
+    /// and configuration and defaults apply.
+    /// </summary>
+    public static async Task StartUpAsync(this IServiceProvider services, bool migrate, string stampPath, CancellationToken ct)
+    {
+        try
+        {
+            if (migrate) await services.GetRequiredService<Infrastructure.Persistence.MigrationRunner>().MigrateAsync(ct);
+            // After the migrations (the SystemSettings table exists) and before anything resolves an IOptions<T> of a
+            // registry setting: IOptions values are computed once per process, so the database values must already be
+            // in the configuration when the first one is read (the alert below reads IOptions<WorkerOptions>).
+            SystemSettingsConfiguration.Attach(services);
+            await services.RunStartupTasksAsync(ct);
+        }
+        catch (Exception ex) when (DatabaseOutageAlerter.UnreachableCategory(ex) is { } category && !ct.IsCancellationRequested)
+        {
+            await StartupDatabaseAlert.TryAlertAsync(services, OutageMessageKind.Down, category, stampPath, ct);
+            throw;
+        }
+
+        await StartupDatabaseAlert.TryAlertAsync(services, OutageMessageKind.Recovered, null, stampPath, ct);
+    }
+
+    /// <summary>
+    /// The start-up alert stamp under Storage:Root (the /data volume in production), so the once-per-window limit holds
+    /// across a restart loop; the temp directory is a tmpfs in the container and is emptied by every restart.
+    /// </summary>
+    public static string StartupAlertStampPath(IConfiguration config)
+    {
+        var root = config[$"{StorageOptions.Section}:Root"];
+        if (string.IsNullOrWhiteSpace(root)) root = new StorageOptions().Root;
+        try
+        {
+            Directory.CreateDirectory(root);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: StartupAlertStamp tolerates a missing directory (the next start then alerts again).
+        }
+
+        return Path.Combine(Path.GetFullPath(root), StartupAlertFileName);
+    }
+
+    public const string StartupAlertFileName = "startup-db-alert.stamp";
+
     /// <summary>One-time start-up work after migrations (e.g. creating the owner account). Runs before listening.</summary>
     public static async Task RunStartupTasksAsync(this IServiceProvider services, CancellationToken ct)
     {
@@ -84,6 +152,30 @@ public static class HostSetup
         foreach (var task in scope.ServiceProvider.GetServices<IStartupTask>())
             await task.RunAsync(ct);
     }
+}
+
+/// <summary>Settings of the web host's own options classes in the settings registry (see <see cref="SettingsCatalog"/>).
+/// Every consumer reads them through IOptions, so they apply after a restart.</summary>
+public static class HostSettingDefinitions
+{
+    public const string WorkerGroup = "Worker";
+
+    public static IReadOnlyList<SettingDefinition> All { get; } =
+    [
+        Int<WorkerOptions>(WorkerOptions.Section, o => o.Concurrency, WorkerGroup, "Jobs at once",
+            "Background jobs this process runs at the same time.", 1, 32),
+        Seconds<WorkerOptions>(WorkerOptions.Section, o => o.LeaseSeconds, WorkerGroup, "Job lease",
+            "Seconds a claimed job is reserved for this worker; a job whose worker stopped is picked up again after this time.", 30, 3600),
+        Int<WorkerOptions>(WorkerOptions.Section, o => o.PollMilliseconds, WorkerGroup, "Queue check interval (ms)",
+            "Milliseconds between checks of the job queue.", 100, 60_000),
+        Int<WorkerOptions>(WorkerOptions.Section, o => o.OutcomeRetryMilliseconds, WorkerGroup, "Result retry delay (ms)",
+            "Milliseconds before a job result is written again after a database error; doubles with each retry.", 1, 60_000),
+        Seconds<SecurityOptions>(SecurityOptions.Section, o => o.ApiKeyTouchSeconds, "Security", "API key last-used update interval",
+            "Fewest seconds between two updates of an API key's last-used time.", 1, 86_400),
+        Text<SecurityOptions>(SecurityOptions.Section, o => o.TotpIssuer, "Security", "Authenticator app issuer",
+            "Name shown in authenticator apps for new two-factor sign-in enrollments. Existing enrollments keep the old name.", 100,
+            required: true, v => v.Contains(':', StringComparison.Ordinal) ? "The issuer must not contain a colon." : null),
+    ];
 }
 
 public interface IStartupTask

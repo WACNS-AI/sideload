@@ -19,6 +19,7 @@ public static class AdminEndpoints
         MapSources(admin);
         MapCatalog(admin);
         MapOperations(admin);
+        AdminSettingsEndpoints.MapSettings(admin); // GET/PUT /settings, POST /settings/reset, POST /system/restart, POST /sources/{id}/accept-shrink
         return app;
     }
 
@@ -146,12 +147,6 @@ public static class AdminEndpoints
         g.MapPost("/incidents/{id:long}/resolve", async (long id, ReasonRequest body, HttpContext ctx, AdminOperationsService svc, CancellationToken ct) =>
                 AdminHttp.ToHttp(await svc.ResolveIncidentAsync(id, body.Reason, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Operate);
-
-        g.MapGet("/settings", async (AdminOperationsService svc, CancellationToken ct) => Results.Ok(await svc.ListSettingsAsync(ct)));
-
-        g.MapPatch("/settings", async (UpdateSettingRequest body, HttpContext ctx, AdminOperationsService svc, CancellationToken ct) =>
-                AdminHttp.ToHttp(await svc.UpdateSettingAsync(body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
 
         AdminNotificationEndpoints.MapNotifications(g);
 
