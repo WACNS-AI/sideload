@@ -65,10 +65,18 @@
     };
   }
 
+  /** Subscriptions from an earlier setup may use wildcards: "*" (every event) or "incident.*" (every incident event). */
+  function wildcardHelp(e) {
+    if (e === '*') return 'Wildcard: every event, including event types added in later versions.';
+    if (/^[a-z]+\.\*$/.test(e)) return 'Wildcard: every ' + e.slice(0, -2) + ' event.';
+    return null;
+  }
+
   function eventOptions(current) {
     var opts = C.notificationEvents.map(function (e) { return { value: e, label: e, help: C.notificationEventHelp[e] }; });
     (current || []).forEach(function (e) {
-      if (C.notificationEvents.indexOf(e) < 0) opts.push({ value: e, label: e, help: 'Not an event type this version sends. Untick it to remove it.' });
+      if (C.notificationEvents.indexOf(e) >= 0) return;
+      opts.push({ value: e, label: e, help: wildcardHelp(e) || 'Not an event type this version sends. Untick it to remove it.' });
     });
     return opts;
   }

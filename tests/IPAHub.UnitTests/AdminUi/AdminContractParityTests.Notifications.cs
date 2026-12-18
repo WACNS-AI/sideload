@@ -22,8 +22,12 @@ public partial class AdminContractParityTests
     [Fact]
     public void Notification_events_are_exactly_the_event_types_the_server_emits()
     {
-        // The concrete event types queued by IncidentStore and the outage alerter (the wildcards are subscription-only).
-        string[] emitted = [IPAHub.Infrastructure.Operations.NotificationEvents.IncidentOpened, IPAHub.Infrastructure.Operations.NotificationEvents.IncidentResolved];
+        // The concrete event types queued by IncidentStore and the outage alerter (the wildcards "incident.*" and "*" are
+        // subscription-only). Literals, so this test does not depend on where the server keeps its constant class.
+        string[] emitted = ["incident.opened", "incident.resolved"];
+        var src = Path.Combine(AdminUiFiles.RepoRoot, "src");
+        var sources = string.Join("\n", Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories).Select(File.ReadAllText));
+        Assert.All(emitted, e => Assert.Contains("\"" + e + "\"", sources, StringComparison.Ordinal));
         Assert.Equal(emitted, JsList("notificationEvents"));
         Assert.Equal(emitted.Order(), JsMapKeys("notificationEventHelp").Order());
 

@@ -72,6 +72,9 @@ public partial class AdminUiBehaviourTests
         Assert.Contains("onConfirm: function (v) { return patch(c, { enabled: enabled }, v.reason); }", js, StringComparison.Ordinal);
         // Events that this version does not know are kept as options so an edit never drops them silently.
         Assert.Contains("options: eventOptions(c.events), value: c.events || []", js, StringComparison.Ordinal);
+        // Wildcard subscriptions ("*", "incident.*") still work on the server and are labelled as such, not as unknown.
+        Assert.Contains("if (e === '*') return 'Wildcard: every event", js, StringComparison.Ordinal);
+        Assert.Contains("help: wildcardHelp(e) || 'Not an event type this version sends.", js, StringComparison.Ordinal);
     }
 
     [Fact]
