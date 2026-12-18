@@ -35,7 +35,18 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// a semi-join, materialize every published listing first and sort them all (seen with EXPLAIN on 40k versions); with
     /// semi-joins off the EXISTS is checked per row of the index walk, which stops after one page.
     /// </summary>
-    internal const string IndexWalkHint = "/*+ SET_VAR(optimizer_switch = 'semijoin=off') */";
+    internal const string IndexWalkHint = "/*+ MAX_EXECUTION_TIME(3000) SET_VAR(optimizer_switch = 'semijoin=off') */";
+
+    /// <summary>
+    /// Server-side time limit of the anonymous keyset reads (the application lists and /updates), in milliseconds. A
+    /// filter that matches nothing (minOS=1, updatedWithin with the name sort) cannot stop an index walk after one page;
+    /// the walk is cut here instead of holding a pooled connection for the 60 s command timeout, and the API answers 503
+    /// (<see cref="ReadModelTimeoutException"/>). Part of <see cref="IndexWalkHint"/> and <see cref="TimeLimitHint"/>.
+    /// </summary>
+    public const int MaxExecutionMilliseconds = 3000;
+
+    /// <summary>Statement hint for keyset reads that do not walk an index: the time limit only.</summary>
+    internal const string TimeLimitHint = "/*+ MAX_EXECUTION_TIME(3000) */";
 
     /// <summary>The first /updates page is cached up to this page size (bounded number of cache entries).</summary>
     public const int CachedUpdatesMaxLimit = 50;
@@ -68,6 +79,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public string Provenance { get; set; } = "";
         public long VersionId { get; set; }
         public string VersionRaw { get; set; } = "";
+        public string BuildRaw { get; set; } = "";
         public DateTime? ReleaseDate { get; set; }
         public DateTime FirstSeenAt { get; set; }
         public long SourceId { get; set; }
@@ -93,9 +105,11 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public long OwnerId { get; set; }
         public long VersionId { get; set; }
         public string VersionRaw { get; set; } = "";
+        public string BuildRaw { get; set; } = "";
         public DateTime? ReleaseDate { get; set; }
         public DateTime FirstSeenAt { get; set; }
-        public DateTime UpdateKey { get; set; }
+
+        public VersionRank Rank => new(VersionRaw, BuildRaw, ReleaseDate, FirstSeenAt, VersionId);
     }
 
     private sealed class ScreenshotRow
@@ -219,9 +233,16 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     {
         await using var c = await db.OpenAsync(ct);
         await using var tx = await c.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var result = await work(c, tx);
-        await tx.CommitAsync(ct);
-        return result;
+        try
+        {
+            var result = await work(c, tx);
+            await tx.CommitAsync(ct);
+            return result;
+        }
+        catch (MySqlException e) when (e.ErrorCode == MySqlErrorCode.QueryTimeout)
+        {
+            throw new ReadModelTimeoutException(e);
+        }
     }
 
     // ------------------------------------------------------------------ applications
@@ -392,8 +413,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
         var cursorOnX = q.Cursor is null ? "" : $" WHERE (x.SortKey {cmp} @ck OR (x.SortKey = @ck AND x.Id {cmp} @cid))";
         var walk = WalksSortIndex(q);
-        var sql = new StringBuilder("SELECT ");
-        if (walk) sql.Append(IndexWalkHint).Append(' ');
+        var sql = new StringBuilder("SELECT ").Append(walk ? IndexWalkHint : TimeLimitHint).Append(' ');
         if (q.Sort is AppSort.Score or AppSort.Updated)
         {
             p.Add("statsMaxId", statsMaxId);
@@ -501,14 +521,24 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
          GROUP BY v.ApplicationId, v.Id, s.Id
          """;
 
-    /// <summary>The published versions released at one of the given times: the candidates for each application's latest
-    /// version (ties at the newest time are broken in code by version ordering, as in the exports).</summary>
+    /// <summary>
+    /// The candidates for each owner's latest version (<see cref="LatestVersionOrder"/>, the rule of the exports): its
+    /// published versions, less those that start with a number lower than the owner's highest leading number
+    /// (<see cref="LatestVersionOrder.LeadingNumberSql"/>), which can never be the latest. The final choice, by version
+    /// ordering, build, release date, first-seen time and id, is made in code.
+    /// </summary>
     internal static string LatestCandidatesSql =>
         $"""
-         SELECT v.ApplicationId AS OwnerId, ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt, ver.UpdateKey
-         FROM Variants v
-         JOIN Versions ver ON ver.VariantId = v.Id
-         WHERE v.ApplicationId IN @owners AND ver.UpdateKey IN @keys AND {PublishedFilter.VersionPublished("ver")}
+         SELECT c.OwnerId, c.VersionId, c.VersionRaw, c.BuildRaw, c.ReleaseDate, c.FirstSeenAt
+         FROM (
+           SELECT v.ApplicationId AS OwnerId, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
+                  {LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")} AS VersionLead,
+                  MAX({LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")}) OVER (PARTITION BY v.ApplicationId) AS TopVersionLead
+           FROM Variants v
+           JOIN Versions ver ON ver.VariantId = v.Id
+           WHERE v.ApplicationId IN @owners AND {PublishedFilter.VersionPublished("ver")}
+         ) c
+         WHERE c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead
          """;
 
     /// <summary>
@@ -545,15 +575,11 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             .GroupBy(r => owners[r.OwnerId])
             .ToDictionary(g => g.Key, g => new Summary(g.Select(r => r.VariantId).Distinct().Count(), g.Select(r => r.SourceId).Distinct().Count(),
                 g.Max(r => r.Score), g.Any(r => r.Verified == 1), g.Max(r => r.UpdatedAt)));
-        var newest = aggregates.ToDictionary(kv => kv.Key, kv => kv.Value.UpdatedAt.Ticks);
-        var keys = aggregates.Values.Select(r => DateTime.SpecifyKind(r.UpdatedAt, DateTimeKind.Utc)).Distinct().ToArray();
-        var latest = keys.Length == 0
+        var latest = aggregates.Count == 0
             ? []
-            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { owners = ownerIds, keys, grace }, tx, cancellationToken: ct)))
-            .Select(r => (Target: owners[r.OwnerId], Row: r))
-            .Where(x => newest.TryGetValue(x.Target, out var t) && t == x.Row.UpdateKey.Ticks)
-            .GroupBy(x => x.Target, x => x.Row)
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.VersionRaw, VersionOrdering.Instance).ThenByDescending(r => r.VersionId).First());
+            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { owners = ownerIds, grace }, tx, cancellationToken: ct)))
+            .GroupBy(r => owners[r.OwnerId])
+            .ToDictionary(g => g.Key, g => LatestVersionOrder.Latest(g, r => r.Rank));
 
         var result = new List<AppSummary>(ids.Count);
         foreach (var id in ids)
@@ -574,7 +600,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         var owners = await ListedOwnersAsync(c, tx, appIds, ct);
         var rows = (await c.QueryAsync<ListingRow>(new CommandDefinition($"""
             SELECT DISTINCT v.ApplicationId AS AppId, v.Id AS VariantId, v.VariantKey, v.Label, v.ModificationType AS Modification,
-                   v.ProvenanceState AS Provenance, ver.Id AS VersionId, ver.VersionRaw, ver.ReleaseDate, ver.FirstSeenAt,
+                   v.ProvenanceState AS Provenance, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
                    s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore
             FROM Variants v
             JOIN Versions ver ON ver.VariantId = v.Id
@@ -585,12 +611,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         return rows;
     }
 
-    /// <summary>Newest first, the same order as the exports: release date (or first seen), version ordering, id.</summary>
+    /// <summary>The latest version among published listing rows, by the rule of the exports (<see cref="LatestVersionOrder"/>).</summary>
     private static ListingRow Latest(IEnumerable<ListingRow> rows) =>
-        rows.OrderByDescending(r => r.ReleaseDate ?? r.FirstSeenAt)
-            .ThenByDescending(r => r.VersionRaw, VersionOrdering.Instance)
-            .ThenByDescending(r => r.VersionId)
-            .First();
+        LatestVersionOrder.Latest(rows, r => new VersionRank(r.VersionRaw, r.BuildRaw, r.ReleaseDate, r.FirstSeenAt, r.VersionId));
 
     private static bool IsVerified(ListingRow r) =>
         PublicationPolicy.IsVerified(EnumText.Parse<TrustState>(r.SourceTrust), EnumText.Parse<ProvenanceState>(r.Provenance));

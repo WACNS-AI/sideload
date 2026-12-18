@@ -219,10 +219,10 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
             var p = Params(query.Limit);
             var sql = CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, QueryPlanFixture.Apps + 100L);
             var read = await RowsReadAsync(sql, p);
-            var forced = sql.StartsWith("SELECT /*+", StringComparison.Ordinal)
+            var forced = sql.Contains("semijoin=off", StringComparison.Ordinal)
                 ? read
-                : await RowsReadAsync("SELECT " + CatalogQueries.IndexWalkHint + sql[6..].Replace("PublicAppStats st JOIN", "PublicAppStats st STRAIGHT_JOIN",
-                    StringComparison.Ordinal), p);
+                : await RowsReadAsync(sql.Replace(CatalogQueries.TimeLimitHint, CatalogQueries.IndexWalkHint, StringComparison.Ordinal)
+                    .Replace("PublicAppStats st JOIN", "PublicAppStats st STRAIGHT_JOIN", StringComparison.Ordinal), p);
             output.WriteLine($"sort={sort} {label}: {read} rows read (forced index walk: {forced})");
             Assert.True(read < 3000, $"sort={sort} {label}: {read} rows read");
         }

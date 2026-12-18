@@ -1,7 +1,9 @@
 using IPAHub.Contracts;
 using IPAHub.Host.Health;
 using IPAHub.Host.Shared;
+using System.Threading.RateLimiting;
 using IPAHub.Infrastructure.ReadModels;
+using Microsoft.AspNetCore.Http.Metadata;
 
 namespace IPAHub.Host.Api;
 
@@ -33,6 +35,14 @@ public static class PublicApiEndpoints
 {
     public const string Prefix = "/api/v1";
 
+    /// <summary>Largest request body the anonymous POST endpoints accept (16 KiB). Their largest valid body is a 4000
+    /// character report message, or a URL with a 1000 character note and a 200 character contact; anything bigger is
+    /// refused with 413 while it is read, before it is buffered and bound.</summary>
+    public const long MaxWriteBodyBytes = 16 * 1024;
+
+    /// <summary>Seconds a client is asked to wait (Retry-After) when a read hits the database time limit.</summary>
+    public const int BusyRetryAfterSeconds = 5;
+
     public static IEndpointRouteBuilder MapPublicApi(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup(Prefix);
@@ -40,7 +50,7 @@ public static class PublicApiEndpoints
         // ---------------------------------------------------------------- catalog
         api.MapGet("/apps", (CatalogQueries q, [AsParameters] AppListParameters p, CancellationToken ct) => Ok(q.ListAppsAsync(p.ToQuery(), ct)))
             .Read("PublicListApps", "Catalog", "List published applications with filters, sort and cursor pagination.")
-            .WithMetadata(FullTextSearchMetadata.WhenQueried)
+            .WithMetadata(FullTextSearchMetadata.WhenQueried, CostlyFilterMetadata.AppList)
             .Produces<Page<AppSummary>>();
 
         api.MapGet("/apps/{id:long}", async (long id, CatalogQueries q, CancellationToken ct) =>
@@ -82,6 +92,7 @@ public static class PublicApiEndpoints
         api.MapGet("/updates", (string? category, string? days, string? cursor, string? limit, CatalogQueries q, CancellationToken ct) =>
                 Ok(q.UpdatesAsync(UpdatesQuery.Parse(category, days, cursor, limit), ct)))
             .Read("PublicUpdates", "Catalog", "Recently released published versions, newest first.")
+            .WithMetadata(CostlyFilterMetadata.Updates)
             .Produces<Page<UpdateDto>>();
 
         // ---------------------------------------------------------------- sources
@@ -110,7 +121,7 @@ public static class PublicApiEndpoints
                 return Results.Ok(await catalog.ListAppsAsync(query with { SourceId = id }, ct));
             })
             .Read("PublicGetSourceApps", "Sources", "Published applications listed by an approved source.")
-            .WithMetadata(FullTextSearchMetadata.WhenQueried)
+            .WithMetadata(FullTextSearchMetadata.WhenQueried, CostlyFilterMetadata.AppList)
             .Produces<Page<AppSummary>>();
 
         // ---------------------------------------------------------------- status and publications
@@ -137,14 +148,19 @@ public static class PublicApiEndpoints
             .Produces<IReadOnlyList<RepositoryLinkDto>>();
 
         // ---------------------------------------------------------------- submissions
-        api.MapPost("/sources/submit", async (SubmitSourceRequest? body, PublicSubmissions submissions, CancellationToken ct) =>
+        api.MapPost("/sources/submit", async (SubmitSourceRequest? body, PublicSubmissions submissions, WriteCeilings ceilings, HttpContext http,
+                CancellationToken ct) =>
             {
-                var result = await submissions.SubmitAsync(PublicSubmissions.Validate(body), ct);
-                // New and repeated submissions get the same answer: whether a URL was submitted before, or belongs to a
-                // source that is not public, is not revealed. Only a source the public directory lists is a 409.
+                var submission = PublicSubmissions.Validate(body);
+                // A listed source is public information and creates nothing: answered before the shared ceiling is charged.
+                if (await submissions.IsListedAsync(submission, ct)) return AlreadyListed();
+                // New and repeated submissions are charged and answered alike: whether a URL was submitted before, or
+                // belongs to a source that is not public, is not revealed (not even by an exhausted ceiling).
+                using var lease = ceilings.Acquire(WriteChannel.SourceSubmission);
+                if (!lease.IsAcquired) return CeilingReached(http, lease);
+                var result = await submissions.SubmitAsync(submission, ct);
                 return result.Outcome == SubmitOutcome.ListedSource
-                    ? Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",
-                        detail: "This repository is already listed in the public sources directory.")
+                    ? AlreadyListed()
                     : Results.Json(result.Response, statusCode: StatusCodes.Status202Accepted);
             })
             .Write("PublicSubmitSource", "Submissions",
@@ -152,9 +168,12 @@ public static class PublicApiEndpoints
             .Produces<SubmitSourceResponse>(StatusCodes.Status202Accepted)
             .ProducesProblem(StatusCodes.Status409Conflict);
 
-        api.MapPost("/reports", async (ReportRequest? body, PublicSubmissions submissions, HttpContext http, CancellationToken ct) =>
+        api.MapPost("/reports", async (ReportRequest? body, PublicSubmissions submissions, WriteCeilings ceilings, HttpContext http,
+                CancellationToken ct) =>
             {
                 var report = PublicSubmissions.Validate(body);
+                using var lease = ceilings.Acquire(WriteCeilings.ChannelOf(report.Kind));
+                if (!lease.IsAcquired) return CeilingReached(http, lease);
                 var response = await submissions.ReportAsync(report, http.Connection.RemoteIpAddress, ct);
                 return Results.Json(response, statusCode: StatusCodes.Status202Accepted);
             })
@@ -182,6 +201,22 @@ public static class PublicApiEndpoints
 
     private static async Task<IResult> Ok<T>(Task<T> work) => Results.Ok(await work);
 
+    private static IResult AlreadyListed() =>
+        Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",
+            detail: "This repository is already listed in the public sources directory.");
+
+    /// <summary>
+    /// 429 for a valid write refused by a shared hourly ceiling (<see cref="WriteCeilings"/>), with the same title and
+    /// Retry-After (whole seconds to the end of the window) as the rate limiter's own 429.
+    /// </summary>
+    internal static IResult CeilingReached(HttpContext http, RateLimitLease lease)
+    {
+        if (lease.TryGetMetadata(MetadataName.RetryAfter, out var retry))
+            http.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retry.TotalSeconds)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Results.Problem(statusCode: StatusCodes.Status429TooManyRequests, title: "Too many requests",
+            detail: "The service accepts a limited number of these requests per hour from all clients together. Try again later.");
+    }
+
     private static RouteHandlerBuilder Read(this RouteHandlerBuilder b, string name, string tag, string summary, string policy = RateLimits.PublicRead) =>
         b.WithName(name)
             .WithTags(tag)
@@ -189,17 +224,117 @@ public static class PublicApiEndpoints
             .RequireRateLimiting(policy)
             .AddEndpointFilter(PublicApiFilters.CacheGet)
             .AddEndpointFilter(PublicApiFilters.Validation)
+            .AddEndpointFilter(TimeLimit)
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound)
-            .ProducesProblem(StatusCodes.Status429TooManyRequests);
+            .ProducesProblem(StatusCodes.Status429TooManyRequests)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-    private static RouteHandlerBuilder Write(this RouteHandlerBuilder b, string name, string tag, string summary) =>
-        b.WithName(name)
+    private static RouteHandlerBuilder Write(this RouteHandlerBuilder b, string name, string tag, string summary)
+    {
+        b.Add(CapRequestBody);
+        return b.WithName(name)
             .WithTags(tag)
             .WithSummary(summary)
             .RequireRateLimiting(RateLimits.Submit)
+            .WithMetadata(new WriteBodySizeLimit())
             .AddEndpointFilter(PublicApiFilters.NoStore)
             .AddEndpointFilter(PublicApiFilters.Validation)
             .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
+    }
+
+    /// <summary>
+    /// A read that hit the database time limit of the public read models (<see cref="ReadModelTimeoutException"/>, a
+    /// filter that walks the whole catalog) answers 503 with Retry-After instead of holding a pooled connection longer.
+    /// </summary>
+    internal static async ValueTask<object?> TimeLimit(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
+    {
+        try
+        {
+            return await next(ctx);
+        }
+        catch (ReadModelTimeoutException)
+        {
+            ctx.HttpContext.Response.Headers.RetryAfter = BusyRetryAfterSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: "Query too expensive",
+                detail: "The request took longer than the time limit of the public API. Narrow the filters or try again later.");
+        }
+    }
+
+    /// <summary>Endpoint metadata capping the request body of the anonymous POST endpoints at <see cref="MaxWriteBodyBytes"/>.
+    /// Endpoint routing applies it to the server's request body limit (Kestrel refuses a longer body with 413 while reading
+    /// it); <see cref="CapRequestBody"/> enforces the same cap whatever the server.</summary>
+    internal sealed class WriteBodySizeLimit : IRequestSizeLimitMetadata
+    {
+        public long? MaxRequestBodySize => MaxWriteBodyBytes;
+    }
+
+    /// <summary>
+    /// Wraps the endpoint's request delegate, so it runs before the JSON body is bound: a declared Content-Length over
+    /// <see cref="MaxWriteBodyBytes"/> is answered 413 without reading anything, and a body without one (chunked) is read
+    /// through <see cref="CappedReadStream"/>, which fails with a 413 <see cref="BadHttpRequestException"/> as soon as it
+    /// passes the cap. Nothing larger than the cap is ever buffered for binding.
+    /// </summary>
+    private static void CapRequestBody(EndpointBuilder endpoint)
+    {
+        var inner = endpoint.RequestDelegate ?? throw new InvalidOperationException("The endpoint has no request delegate.");
+        endpoint.RequestDelegate = async http =>
+        {
+            if (http.Request.ContentLength > MaxWriteBodyBytes)
+            {
+                http.Response.Headers.CacheControl = "no-store";
+                await Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: "Request body too large",
+                    detail: $"The request body must not exceed {MaxWriteBodyBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)} bytes.")
+                    .ExecuteAsync(http);
+                return;
+            }
+
+            http.Request.Body = new CappedReadStream(http.Request.Body, MaxWriteBodyBytes);
+            await inner(http);
+        };
+    }
+}
+
+/// <summary>A read-only view of a request body that fails with a 413 <see cref="BadHttpRequestException"/> once more than
+/// <c>max</c> bytes have been read.</summary>
+internal sealed class CappedReadStream(Stream inner, long max) : Stream
+{
+    private long _read;
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => _read;
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Count(inner.Read(buffer, offset, count));
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        Count(await inner.ReadAsync(buffer, cancellationToken));
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+    private int Count(int n)
+    {
+        _read += n;
+        if (_read > max)
+            throw new BadHttpRequestException("The request body is too large.", StatusCodes.Status413PayloadTooLarge);
+        return n;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

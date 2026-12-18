@@ -198,6 +198,32 @@ public class ReadModelSqlTests
         Assert.Contains("GROUP BY v.ApplicationId, v.Id, s.Id", CatalogQueries.SummarySql);
         Assert.Contains("WHERE v.ApplicationId IN @owners", CatalogQueries.SummarySql);
         Assert.Contains("WHERE v.ApplicationId IN @owners", CatalogQueries.LatestCandidatesSql);
+        // The latest version is chosen by the rule of the exports, never by the newest release time.
+        Assert.DoesNotContain("UpdateKey", CatalogQueries.LatestCandidatesSql);
+        Assert.Contains("OVER (PARTITION BY v.ApplicationId) AS TopVersionLead", CatalogQueries.LatestCandidatesSql);
+        Assert.Contains("WHERE c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead", CatalogQueries.LatestCandidatesSql);
         Assert.Contains("(s.TrustState, v.ProvenanceState) IN (('PublisherVerified','Verified'))", CatalogQueries.SummarySql);
+    }
+
+    [Fact]
+    public void Every_anonymous_keyset_read_carries_the_database_time_limit()
+    {
+        var limit = $"MAX_EXECUTION_TIME({CatalogQueries.MaxExecutionMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture)})";
+        Assert.Contains(limit, CatalogQueries.IndexWalkHint);
+        Assert.Contains(limit, CatalogQueries.TimeLimitHint);
+        foreach (var q in new[]
+                 {
+                     AppListQuery.Parse(), AppListQuery.Parse(minOS: "1"), AppListQuery.Parse(sort: "name", updatedWithin: "1"),
+                     AppListQuery.Parse(source: "7"), AppListQuery.Parse(q: "spotify"), AppListQuery.Parse(tag: "arcade", sort: "created"),
+                 })
+        {
+            var (sql, _) = AppList(q);
+            Assert.StartsWith("SELECT /*+ " + limit, sql);
+            // One hint comment per statement: MySQL ignores a second one.
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(sql, @"/\*\+"));
+        }
+
+        var p = new DynamicParameters();
+        Assert.StartsWith("\nSELECT " + CatalogQueries.IndexWalkHint, "\n" + CatalogQueries.BuildUpdatesSql(UpdatesQuery.Parse(null, "3", null, "51"), p, Now).TrimStart());
     }
 }
