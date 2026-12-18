@@ -99,7 +99,7 @@ public class SafeFetcherLimitsTests
         Assert.Equal(FetchStatus.Ok, r.Status);
         Assert.Equal([new FetchRedirect(server.Url("/a"), server.Url("/b"), 308), new FetchRedirect(server.Url("/b"), server.Url("/c?sig=1"), 307)],
             redirects);
-        Assert.Equal([server.Url("/b")], SourceAliasRules.AliasesFor(server.Url("/a"), redirects));
+        Assert.Equal([server.Url("/b")], SourceAliasRules.AliasesFor(new SourceRecord { Name = "a", CanonicalUrl = server.Url("/a") }, redirects));
     }
 
     [Theory]
@@ -248,13 +248,65 @@ public class SafeFetcherLimitsTests
         await using var stream = new MemoryStream(data);
 
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var task = SafeFetcher.ReadCappedAsync(stream, data.Length, 8 * Mib, CancellationToken.None);
+        var task = SafeFetcher.ReadCappedAsync(stream, data.Length, 8 * Mib, dropUtf8Bom: true, CancellationToken.None);
         Assert.True(task.IsCompleted);
         var read = await task;
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
-        Assert.Equal(data.Length, read!.Length);
+        Assert.Equal(data.Length, read!.Value.Bytes.Length);
         Assert.True(allocated < data.Length + 64 * 1024, $"allocated {allocated} bytes for a {data.Length}-byte body");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Uncompressed_bom_is_dropped_while_reading_without_another_copy(bool declared)
+    {
+        var data = new byte[4 * Mib];
+        Array.Fill(data, (byte)' ');
+        data[0] = 0xEF;
+        data[1] = 0xBB;
+        data[2] = 0xBF;
+        data[3] = (byte)'{';
+        data[^1] = (byte)'}';
+        // Warm up: the undeclared path reads through pooled chunks, which the pool allocates only on first use.
+        await using (var warmUp = new MemoryStream(data))
+            await SafeFetcher.ReadCappedAsync(warmUp, declared ? data.Length : null, 8 * Mib, dropUtf8Bom: true, CancellationToken.None);
+        await using var stream = new MemoryStream(data);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var task = SafeFetcher.ReadCappedAsync(stream, declared ? data.Length : null, 8 * Mib, dropUtf8Bom: true, CancellationToken.None);
+        Assert.True(task.IsCompleted);
+        var read = (await task)!.Value;
+        var body = await SafeFetcher.DecompressAsync(read.Bytes, [], 8 * Mib, CancellationToken.None);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Same(read.Bytes, body); // the identity "decode" is the array as read, not a copy without the BOM
+        Assert.Equal(data.Length - 3, body.Length);
+        Assert.True(body.AsSpan().SequenceEqual(data.AsSpan(3)));
+        Assert.Equal(data.Length, read.WireLength);
+        // One exact-size copy. Stripping the BOM by copying would be about 2x.
+        Assert.True(allocated < data.Length + 64 * 1024, $"allocated {allocated} bytes for a {data.Length}-byte body");
+    }
+
+    [Fact]
+    public async Task Undeclared_uncompressed_body_with_a_bom_is_read_end_to_end()
+    {
+        var json = "{\"name\":\"x\",\"apps\":[]}"u8.ToArray();
+        await using var server = new LoopbackHttpServer(async (_, _, s) =>
+        {
+            await s.WriteAsync(LoopbackHttpServer.Head(200, "OK", "Content-Type: application/json"));
+            await s.WriteAsync(new byte[] { 0xEF, 0xBB, 0xBF });
+            await s.WriteAsync(json);
+        });
+        using var fetcher = Fetcher();
+
+        var r = await fetcher.GetAsync(Request(server.Url("/repo.json")), CancellationToken.None);
+
+        Assert.Equal(FetchStatus.Ok, r.Status);
+        Assert.Equal(json, r.Body);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(json)), r.ContentHash);
+        Assert.Equal(json.Length + 3, r.BytesRead);
     }
 
     [Fact]
@@ -263,20 +315,25 @@ public class SafeFetcherLimitsTests
         var data = RandomNumberGenerator.GetBytes(3 * Mib + 17);
 
         await using (var stream = new MemoryStream(data))
-            Assert.Equal(data, await SafeFetcher.ReadCappedAsync(stream, null, 4 * Mib, CancellationToken.None));
+            Assert.Equal(data, (await SafeFetcher.ReadCappedAsync(stream, null, 4 * Mib, false, CancellationToken.None))!.Value.Bytes);
         await using (var stream = new MemoryStream(data))
-            Assert.Null(await SafeFetcher.ReadCappedAsync(stream, null, 3 * Mib, CancellationToken.None));
+            Assert.Null(await SafeFetcher.ReadCappedAsync(stream, null, 3 * Mib, false, CancellationToken.None));
         await using (var empty = new MemoryStream())
-            Assert.Empty((await SafeFetcher.ReadCappedAsync(empty, null, 3 * Mib, CancellationToken.None))!);
+            Assert.Empty((await SafeFetcher.ReadCappedAsync(empty, null, 3 * Mib, false, CancellationToken.None))!.Value.Bytes);
     }
 
     [Fact]
     public async Task Body_shorter_or_longer_than_declared_is_a_read_error()
     {
-        await using (var shorter = new MemoryStream(new byte[10]))
-            await Assert.ThrowsAsync<IOException>(() => SafeFetcher.ReadCappedAsync(shorter, 20, 100, CancellationToken.None));
-        await using (var longer = new MemoryStream(new byte[30]))
-            await Assert.ThrowsAsync<IOException>(() => SafeFetcher.ReadCappedAsync(longer, 20, 100, CancellationToken.None));
+        foreach (var dropBom in new[] { false, true })
+        {
+            await using (var shorter = new MemoryStream(new byte[10]))
+                await Assert.ThrowsAsync<IOException>(() => SafeFetcher.ReadCappedAsync(shorter, 20, 100, dropBom, CancellationToken.None));
+            await using (var longer = new MemoryStream(new byte[30]))
+                await Assert.ThrowsAsync<IOException>(() => SafeFetcher.ReadCappedAsync(longer, 20, 100, dropBom, CancellationToken.None));
+            await using (var tiny = new MemoryStream(new byte[3]))
+                await Assert.ThrowsAsync<IOException>(() => SafeFetcher.ReadCappedAsync(tiny, 1, 100, dropBom, CancellationToken.None));
+        }
     }
 
     [Fact]

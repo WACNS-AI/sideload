@@ -131,6 +131,7 @@ public class SafeFetcherTests
         Assert.Equal(FetchStatus.Ok, r.Status);
         Assert.Equal(json, r.Body);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(json)), r.ContentHash);
+        Assert.Equal(json.Length + 3, r.BytesRead); // the BOM was received, just not kept
         using var doc = System.Text.Json.JsonDocument.Parse(r.Body);
         Assert.Equal("x", doc.RootElement.GetProperty("name").GetString());
     }
@@ -276,12 +277,39 @@ public class SafeFetcherTests
         Assert.False(SafeFetcher.IsRateLimited(quotaLeft));
     }
 
-    [Fact]
-    public void Bom_strip_leaves_other_bodies_alone()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Bom_is_dropped_only_when_asked_and_only_a_whole_leading_one(bool declared)
     {
+        async Task<SafeFetcher.CappedBody> Read(byte[] data, bool drop)
+        {
+            await using var stream = new MemoryStream(data);
+            return (await SafeFetcher.ReadCappedAsync(stream, declared ? data.Length : null, 100, drop, CancellationToken.None))!.Value;
+        }
+
         byte[] plain = [(byte)'{', (byte)'}'];
-        Assert.Same(plain, SafeFetcher.StripUtf8Bom(plain));
-        Assert.Equal(plain, SafeFetcher.StripUtf8Bom([0xEF, 0xBB, 0xBF, (byte)'{', (byte)'}']));
-        Assert.Empty(SafeFetcher.StripUtf8Bom([0xEF, 0xBB, 0xBF]));
+        Assert.Equal(plain, (await Read(plain, true)).Bytes);
+        Assert.Equal(plain, (await Read([0xEF, 0xBB, 0xBF, (byte)'{', (byte)'}'], true)).Bytes);
+        Assert.Equal(5, (await Read([0xEF, 0xBB, 0xBF, (byte)'{', (byte)'}'], true)).WireLength);
+        Assert.Empty((await Read([0xEF, 0xBB, 0xBF], true)).Bytes);
+        Assert.Empty((await Read([], true)).Bytes);
+        Assert.Equal(new byte[] { (byte)'{' }, (await Read([(byte)'{'], true)).Bytes);
+        Assert.Equal(new byte[] { 0xEF, 0xBB }, (await Read([0xEF, 0xBB], true)).Bytes); // a partial BOM is data
+        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBE, 0x20 }, (await Read([0xEF, 0xBB, 0xBE, 0x20], true)).Bytes);
+        // Only one BOM is dropped, and none when not asked (a compressed body is decoded, not read as text).
+        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{' }, (await Read([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF, (byte)'{'], true)).Bytes);
+        Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'{' }, (await Read([0xEF, 0xBB, 0xBF, (byte)'{'], false)).Bytes);
+    }
+
+    [Fact]
+    public void Only_an_unencoded_body_is_read_as_identity()
+    {
+        Assert.True(SafeFetcher.IsIdentity([]));
+        Assert.True(SafeFetcher.IsIdentity(["identity"]));
+        Assert.True(SafeFetcher.IsIdentity([" Identity "]));
+        Assert.False(SafeFetcher.IsIdentity(["gzip"]));
+        Assert.False(SafeFetcher.IsIdentity(["br"]));
+        Assert.False(SafeFetcher.IsIdentity(["identity", "gzip"]));
     }
 }

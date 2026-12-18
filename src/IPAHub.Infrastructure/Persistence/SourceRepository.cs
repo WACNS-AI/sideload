@@ -209,18 +209,26 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
     }
 
     /// <summary>
-    /// Adds alias rows for URLs a source was permanently redirected to. A URL that is already some source's canonical URL
-    /// or already an alias (of any source: UX_SourceAliases_UrlHash) is left alone, so this never moves a URL between
-    /// sources and is idempotent. URLs that do not fit <c>SourceAliases.Url</c> are skipped.
+    /// Makes <paramref name="canonicalUrls"/> the source's alias rows (see <see cref="ISourceAliasStore"/>). Aliases of
+    /// the source that are not listed are deleted first, matched by <c>UrlHash</c> (the <c>Url</c> column's collation is
+    /// case- and accent-insensitive). A listed URL that is already some source's canonical URL or already an alias (of any
+    /// source: UX_SourceAliases_UrlHash) is left alone, so this never moves a URL between sources and is idempotent; nor
+    /// is one added once the source holds <see cref="SourceAliasRules.MaxAliasesPerSource"/> aliases. URLs that do not
+    /// fit <c>SourceAliases.Url</c> are skipped.
     /// </summary>
-    public async Task<int> AddAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
+    public async Task<AliasChanges> ReconcileAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
     {
         var urls = canonicalUrls.Where(u => !string.IsNullOrEmpty(u) && u.Length <= SourceAliasRules.MaxUrlLength)
             .Distinct(StringComparer.Ordinal).ToList();
-        if (urls.Count == 0) return 0;
+        var hashes = urls.Select(UrlCanonicalizer.Hash).ToList();
         await using var c = await db.OpenAsync(ct);
+        var removed = hashes.Count == 0
+            ? await c.ExecuteAsync(new CommandDefinition("DELETE FROM SourceAliases WHERE SourceId = @sourceId", new { sourceId }, cancellationToken: ct))
+            : await c.ExecuteAsync(new CommandDefinition("DELETE FROM SourceAliases WHERE SourceId = @sourceId AND UrlHash NOT IN @hashes",
+                new { sourceId, hashes }, cancellationToken: ct));
+
         var added = 0;
-        foreach (var url in urls)
+        for (var i = 0; i < urls.Count; i++)
         {
             try
             {
@@ -230,7 +238,9 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
                     WHERE EXISTS (SELECT 1 FROM Sources WHERE Id = @sourceId)
                       AND NOT EXISTS (SELECT 1 FROM Sources WHERE UrlHash = @hash)
                       AND NOT EXISTS (SELECT 1 FROM SourceAliases WHERE UrlHash = @hash)
-                    """, new { sourceId, url, hash = UrlCanonicalizer.Hash(url), now = now.UtcDateTime }, cancellationToken: ct));
+                      AND (SELECT COUNT(*) FROM SourceAliases WHERE SourceId = @sourceId) < @max
+                    """, new { sourceId, url = urls[i], hash = hashes[i], now = now.UtcDateTime, max = SourceAliasRules.MaxAliasesPerSource },
+                    cancellationToken: ct));
             }
             catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
             {
@@ -238,7 +248,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
             }
         }
 
-        return added;
+        return new AliasChanges(added, removed);
     }
 
     /// <summary>Idempotency key prefix of a source's fetch job ("fetch:{id}", the scheduler's and the admin module's key).</summary>

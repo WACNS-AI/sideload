@@ -43,10 +43,11 @@ public sealed record IngestionResult(long SourceId, FetchOutcome Outcome, string
 /// normalizer throws unexpectedly (only database errors and caller cancellation escape).
 /// A permanent failure (401/403/404/410/451, blocked destination, bad URL) does not follow the transient backoff: the
 /// source waits <see cref="PollingPolicy.PermanentFailureDelay"/> and is flagged for review (at least Degraded, with a
-/// note in the fetch history). A successful fetch that was redirected permanently (301/308) records the new URLs as
-/// aliases of the source (see <see cref="SourceAliasRules"/>), so submissions and discovery of them find this source.
+/// note in the fetch history). After every successful fetch the source's aliases are reconciled with the redirects
+/// that fetch followed (see <see cref="SourceAliasRules.AliasesFor"/>): new permanent-redirect targets become aliases,
+/// so submissions and discovery of them find this source, and aliases whose redirect is no longer seen are dropped.
 /// Redirects and aliases need the fetcher to be an <see cref="IRedirectReportingFetcher"/> and the repository an
-/// <see cref="ISourceAliasStore"/> (the real ones are); otherwise no aliases are recorded.
+/// <see cref="ISourceAliasStore"/> (the real ones are); otherwise aliases are left untouched.
 /// </summary>
 public sealed class IngestionService(
     ISourceRepository sources,
@@ -202,18 +203,19 @@ public sealed class IngestionService(
     /// timeout never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
     private static bool CountsAsFailure(string? errorCode) => errorCode is not (SuspiciousShrink or FetchErrorCodes.LocalQueueTimeout);
 
-    /// <summary>Records the URLs a successful fetch was permanently redirected to as aliases of the source. Best effort: a
-    /// failure here is logged and never fails the fetch, which is already recorded.</summary>
+    /// <summary>Reconciles the source's aliases with the redirects a successful fetch followed: new permanent targets
+    /// are added, aliases whose redirect is gone are removed. Only when the fetcher reports redirects (with a plain
+    /// fetcher an empty list means "unknown", not "no redirect"). Best effort: a failure here is logged and never fails
+    /// the fetch, which is already recorded.</summary>
     private async Task RecordAliasesAsync(SourceRecord source, IReadOnlyList<FetchRedirect> redirects, DateTimeOffset now, CancellationToken ct)
     {
-        if (sources is not ISourceAliasStore aliasStore) return;
-        var aliases = SourceAliasRules.AliasesFor(source.CanonicalUrl, redirects);
-        if (aliases.Count == 0) return;
+        if (sources is not ISourceAliasStore aliasStore || fetcher is not IRedirectReportingFetcher) return;
+        var aliases = SourceAliasRules.AliasesFor(source, redirects);
         try
         {
-            var added = await aliasStore.AddAliasesAsync(source.Id, aliases, now, ct);
-            if (added > 0)
-                log.LogInformation("Source {SourceId} is permanently redirected; recorded {Added} alias URL(s)", source.Id, added);
+            var changes = await aliasStore.ReconcileAliasesAsync(source.Id, aliases, now, ct);
+            if (changes.Added > 0 || changes.Removed > 0)
+                log.LogInformation("Source {SourceId} redirect aliases: {Added} added, {Removed} removed", source.Id, changes.Added, changes.Removed);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {

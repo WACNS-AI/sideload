@@ -24,14 +24,25 @@ public class IngestionServiceTests
     private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore
     {
         public SourceRecord Record { get; private set; } = record;
+        /// <summary>The source's alias rows, as ReconcileAliasesAsync leaves them.</summary>
         public List<string> Aliases { get; } = [];
+        public int ReconcileCalls { get; private set; }
         public Exception? AliasFailure { get; set; }
 
-        public Task<int> AddAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
+        public Task<AliasChanges> ReconcileAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
         {
-            if (AliasFailure is not null) return Task.FromException<int>(AliasFailure);
-            Aliases.AddRange(canonicalUrls);
-            return Task.FromResult(canonicalUrls.Count);
+            ReconcileCalls++;
+            if (AliasFailure is not null) return Task.FromException<AliasChanges>(AliasFailure);
+            var removed = Aliases.RemoveAll(a => !canonicalUrls.Contains(a));
+            var added = 0;
+            foreach (var url in canonicalUrls.Where(u => !Aliases.Contains(u)))
+            {
+                if (Aliases.Count >= SourceAliasRules.MaxAliasesPerSource) break;
+                Aliases.Add(url);
+                added++;
+            }
+
+            return Task.FromResult(new AliasChanges(added, removed));
         }
 
         public SourceFetchUpdate? Update { get; private set; }
@@ -560,32 +571,34 @@ public class IngestionServiceTests
 
     private const string Canonical = "https://src.example.com/repo.json";
 
+    private static SourceRecord Trusted(TrustState trust = TrustState.PublisherVerified) => Source() with { TrustState = trust };
+
     [Fact]
     public async Task Permanent_redirects_are_recorded_as_aliases_up_to_the_first_temporary_hop()
     {
         FetchRedirect[] hops =
         [
-            new(Canonical, "https://new.example.com/repo.json", 301),
-            new("https://new.example.com/repo.json", "https://newer.example.com/repo.json", 308),
-            new("https://newer.example.com/repo.json", "https://cdn.example.com/repo.json?sig=abc", 302),
+            new(Canonical, "https://src.example.com/v2/repo.json", 301),
+            new("https://src.example.com/v2/repo.json", "https://src.example.com/v3/repo.json", 308),
+            new("https://src.example.com/v3/repo.json", "https://cdn.example.com/repo.json?sig=abc", 302),
         ];
         var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
 
         var r = await h.Service.RunAsync(5, null, CancellationToken.None);
 
         Assert.Equal(FetchOutcome.Changed, r.Outcome);
-        Assert.Equal(["https://new.example.com/repo.json", "https://newer.example.com/repo.json"], h.Repo.Aliases);
+        Assert.Equal(["https://src.example.com/v2/repo.json", "https://src.example.com/v3/repo.json"], h.Repo.Aliases);
     }
 
     [Fact]
     public async Task Final_url_of_an_all_permanent_chain_is_an_alias_and_a_not_modified_fetch_records_it_too()
     {
-        FetchRedirect[] hops = [new(Canonical, "https://moved.example.com/repo.json", 301)];
+        FetchRedirect[] hops = [new(Canonical, "https://src.example.com/moved/repo.json", 301)];
         var h = Build(Source(), new RedirectingFetcher(hops, _ => new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304 }));
 
         await h.Service.RunAsync(5, null, CancellationToken.None);
 
-        Assert.Equal(["https://moved.example.com/repo.json"], h.Repo.Aliases);
+        Assert.Equal(["https://src.example.com/moved/repo.json"], h.Repo.Aliases);
     }
 
     [Fact]
@@ -600,9 +613,111 @@ public class IngestionServiceTests
     }
 
     [Fact]
+    public async Task Unreviewed_source_cannot_claim_a_url_on_another_host()
+    {
+        // Review finding: one 301 from an unreviewed upstream to someone else's repo made that repo a permanent alias, so
+        // its submission, discovery and approval all resolved to this source.
+        FetchRedirect[] hops =
+        [
+            new(Canonical, "https://victim.example.org/repo.json", 301),
+            new("https://victim.example.org/repo.json", "https://src.example.com/back.json", 301),
+        ];
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Empty(h.Repo.Aliases);
+    }
+
+    [Theory]
+    [InlineData(TrustState.PublisherVerified)]
+    [InlineData(TrustState.CommunityReviewed)]
+    public async Task Trusted_source_records_a_move_to_another_host(TrustState trust)
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://new-home.example.org/repo.json", 301)];
+        var h = Build(Trusted(trust), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(["https://new-home.example.org/repo.json"], h.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Aliases_are_dropped_once_the_redirect_is_no_longer_seen()
+    {
+        var hops = new List<FetchRedirect> { new(Canonical, "https://src.example.com/moved.json", 301) };
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(["https://src.example.com/moved.json"], h.Repo.Aliases);
+
+        hops.Clear(); // the upstream stopped redirecting
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Empty(h.Repo.Aliases);
+        Assert.Equal(2, h.Repo.ReconcileCalls);
+    }
+
+    [Fact]
+    public async Task Failed_fetch_or_a_fetcher_that_does_not_report_redirects_leaves_aliases_alone()
+    {
+        var failing = Build(Source(), new RedirectingFetcher([], _ => Failed("http_5xx", 502, permanent: false)));
+        failing.Repo.Aliases.Add("https://src.example.com/moved.json");
+        await failing.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(["https://src.example.com/moved.json"], failing.Repo.Aliases);
+        Assert.Equal(0, failing.Repo.ReconcileCalls);
+
+        // A plain fetcher reports no redirects: an empty list there means "unknown", not "the redirect stopped".
+        var plain = Build(Source(), new Fetcher(_ => Ok(Doc(3))));
+        plain.Repo.Aliases.Add("https://src.example.com/moved.json");
+        await plain.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(["https://src.example.com/moved.json"], plain.Repo.Aliases);
+        Assert.Equal(0, plain.Repo.ReconcileCalls);
+    }
+
+    [Theory]
+    [InlineData(TrustState.Quarantined)]
+    [InlineData(TrustState.Blocked)]
+    public async Task Quarantined_or_blocked_source_holds_no_aliases(TrustState trust)
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://src.example.com/moved.json", 301)];
+        var h = Build(Trusted(trust), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+        h.Repo.Aliases.Add("https://src.example.com/old.json");
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Empty(h.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Rotating_permanent_target_never_accumulates_rows()
+    {
+        // Review finding: a 301 to a cache-busted or per-request URL was a new alias row on every poll.
+        var poll = 0;
+        var hops = new List<FetchRedirect>();
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+        for (var i = 0; i < 20; i++)
+        {
+            poll++;
+            hops.Clear();
+            hops.Add(new(Canonical, $"https://src.example.com/repo.json?v={poll}", 301));
+            await h.Service.RunAsync(5, null, CancellationToken.None);
+            Assert.Empty(h.Repo.Aliases);
+        }
+
+        for (var i = 0; i < 20; i++)
+        {
+            poll++;
+            hops.Clear();
+            hops.Add(new(Canonical, $"https://src.example.com/repo-{poll}.json", 308));
+            await h.Service.RunAsync(5, null, CancellationToken.None);
+            Assert.Equal([$"https://src.example.com/repo-{poll}.json"], h.Repo.Aliases);
+        }
+    }
+
+    [Fact]
     public async Task Redirect_to_a_failing_or_rejected_document_adds_no_alias()
     {
-        FetchRedirect[] hops = [new(Canonical, "https://parked.example.com/", 301)];
+        FetchRedirect[] hops = [new(Canonical, "https://src.example.com/parked/", 301)];
         var gone = Build(Source(), new RedirectingFetcher(hops, _ => Failed("http_404", 404, permanent: true)));
         await gone.Service.RunAsync(5, null, CancellationToken.None);
         Assert.Empty(gone.Repo.Aliases);
@@ -615,7 +730,7 @@ public class IngestionServiceTests
     [Fact]
     public async Task Alias_store_failure_does_not_fail_the_recorded_fetch()
     {
-        FetchRedirect[] hops = [new(Canonical, "https://moved.example.com/repo.json", 301)];
+        FetchRedirect[] hops = [new(Canonical, "https://src.example.com/moved.json", 301)];
         var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
         h.Repo.AliasFailure = new InvalidOperationException("db hiccup");
 
@@ -626,20 +741,39 @@ public class IngestionServiceTests
     }
 
     [Fact]
-    public void Alias_rules_skip_the_source_url_duplicates_and_overlong_urls()
+    public void Alias_rules_skip_the_source_url_duplicates_overlong_and_query_urls()
     {
-        var longUrl = "https://x.example.com/" + new string('a', SourceAliasRules.MaxUrlLength);
+        var longUrl = "https://src.example.com/" + new string('a', SourceAliasRules.MaxUrlLength);
         FetchRedirect[] hops =
         [
-            new(Canonical, "https://a.example.com/r.json", 301),
-            new("https://a.example.com/r.json", Canonical, 301),
-            new(Canonical, "https://a.example.com/r.json", 308),
-            new("https://a.example.com/r.json", longUrl, 301),
-            new(longUrl, "https://b.example.com/r.json", 301),
+            new(Canonical, "https://src.example.com/a.json", 301),
+            new("https://src.example.com/a.json", Canonical, 301),
+            new(Canonical, "https://src.example.com/a.json", 308),
+            new("https://src.example.com/a.json", longUrl, 301),
+            new(longUrl, "https://src.example.com/a.json?v=2", 301),
+            new("https://src.example.com/a.json?v=2", "https://src.example.com/b.json", 301),
         ];
 
-        Assert.Equal(["https://a.example.com/r.json", "https://b.example.com/r.json"], SourceAliasRules.AliasesFor(Canonical, hops));
-        Assert.Empty(SourceAliasRules.AliasesFor(Canonical, []));
+        Assert.Equal(["https://src.example.com/a.json", "https://src.example.com/b.json"], SourceAliasRules.AliasesFor(Source(), hops));
+        Assert.Empty(SourceAliasRules.AliasesFor(Source(), []));
+    }
+
+    [Fact]
+    public void Alias_rules_stop_at_the_first_hop_off_the_source_host_and_cap_the_count()
+    {
+        FetchRedirect[] offHost =
+        [
+            new(Canonical, "https://src.example.com/a.json", 301),
+            new("https://src.example.com/a.json", "https://other.example.com/a.json", 301),
+            new("https://other.example.com/a.json", "https://src.example.com/b.json", 301),
+        ];
+        Assert.Equal(["https://src.example.com/a.json"], SourceAliasRules.AliasesFor(Source(), offHost));
+        Assert.Equal(["https://src.example.com/a.json", "https://other.example.com/a.json", "https://src.example.com/b.json"],
+            SourceAliasRules.AliasesFor(Trusted(), offHost));
+
+        var many = Enumerable.Range(0, SourceAliasRules.MaxAliasesPerSource + 5)
+            .Select(i => new FetchRedirect(Canonical, $"https://src.example.com/{i}.json", 301)).ToList();
+        Assert.Equal(SourceAliasRules.MaxAliasesPerSource, SourceAliasRules.AliasesFor(Source(), many).Count);
     }
 
     // ------------------------------------------------------------------ memory
