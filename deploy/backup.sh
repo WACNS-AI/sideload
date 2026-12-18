@@ -187,6 +187,10 @@ dump_to() {
 # plain_dump <file>: the SQL text of a backup file (decrypted when it ends in .enc).
 plain_dump() { decrypted "$1" | gzip -dc; }
 
+# dump_complete <file>: whether a backup file decrypts (with a passphrase passphrase_for accepts), decompresses and ends
+# like a complete mysqldump ("-- Dump completed"). A restore checks it before it drops anything (docs/runbooks.md).
+dump_complete() { [[ "$(plain_dump "$1" | tail -c 512)" == *"-- Dump completed"* ]]; }
+
 # archive_keys <file>: the key ring folder as a tar.gz (encrypted when BACKUP_PASSPHRASE is set), written to <file>.
 archive_keys() {
   tar -C "$(dirname "$KEYS_DIR")" -czf - "$(basename "$KEYS_DIR")" | maybe_encrypt > "$1"
@@ -266,7 +270,7 @@ backup_main() {
 
   dump_to "$tmp" || fail "mysqldump/gzip/openssl pipeline failed" "dump failed"
   # A complete mysqldump ends with "-- Dump completed"; checking it also proves the file decrypts and decompresses.
-  [[ "$(plain_dump "$tmp" | tail -c 512)" == *"-- Dump completed"* ]] || fail "the dump is incomplete or unreadable" "verify failed"
+  dump_complete "$tmp" || fail "the dump is incomplete or unreadable" "verify failed"
 
   if [[ -d "$KEYS_DIR" && -n "$(ls -A "$KEYS_DIR")" ]]; then
     archive_keys "$ktmp" || fail "archiving the key ring failed" "keys failed"

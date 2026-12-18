@@ -56,6 +56,81 @@ public sealed partial class DeployDocumentationTests
     }
 
     [Fact]
+    public void Leftover_binlog_cleanup_is_a_post_deploy_step_and_comes_before_deleting_backups()
+    {
+        // The leftover files are useless, often the largest item, and MySQL no longer purges them: removing them is
+        // a one-time step after the deploy that switched the log off, and the first disk-pressure step, before any
+        // restore point (backups) or other still-useful data is deleted.
+        var deploy = Prose(Read("docs", "deploy.md"));
+        Assert.Contains("**One-time step after the first deploy with `--skip-log-bin`:**", deploy, StringComparison.Ordinal);
+        Assert.Contains("step 1 of [runbooks.md, Disk pressure](runbooks.md#disk-pressure)", deploy, StringComparison.Ordinal);
+
+        var section = Section(Read("docs", "runbooks.md"), "## Disk pressure", "## VM loss");
+        var binlog = section.IndexOf("\n1. MySQL binary log files left from before", StringComparison.Ordinal);
+        Assert.True(binlog > 0, "Disk pressure: the binlog cleanup must be step 1");
+        Assert.True(binlog < section.IndexOf("binlog.index", StringComparison.Ordinal));
+        var backups = section.IndexOf(". Backups: keep at least the newest two", StringComparison.Ordinal);
+        Assert.True(backups > section.IndexOf("binlog.index", StringComparison.Ordinal), "the binlog cleanup must come before deleting backups");
+        // Still guarded: only with the log off and the database stopped.
+        Assert.True(section.IndexOf("SELECT @@log_bin;", StringComparison.Ordinal) < section.IndexOf("dc stop sideload-app db", StringComparison.Ordinal));
+        Assert.True(section.IndexOf("dc stop sideload-app db", StringComparison.Ordinal) < section.IndexOf("rm -f /var/lib/sideload-mysql/binlog", StringComparison.Ordinal));
+        // The steps are numbered 1..7 without a gap, and the cross-reference below the list follows the renumbering.
+        var steps = Regex.Matches(section, @"(?m)^(\d)\. ").Select(m => int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+        Assert.Equal(Enumerable.Range(1, 7), steps);
+        Assert.Contains("by hand as in steps 4 and 5.", section, StringComparison.Ordinal);
+        Assert.Contains("4. Publication generations beyond", section, StringComparison.Ordinal);
+        Assert.Contains("5. Source snapshots under", section, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Restore_block_proves_the_dump_decrypts_and_is_complete_before_it_drops_the_database()
+    {
+        // A mistyped old passphrase, a wrong file or a truncated dump must stop the block with the database untouched.
+        var backup = Read("deploy", "backup.sh");
+        Assert.Contains("\ndump_complete() { [[ \"$(plain_dump \"$1\" | tail -c 512)\" == *\"-- Dump completed\"* ]]; }\n", backup,
+            StringComparison.Ordinal);
+        Assert.Contains("dump_complete \"$tmp\" || fail", backup, StringComparison.Ordinal);
+
+        var section = Section(Read("docs", "runbooks.md"), "## Database failure / restore", "## Disk pressure");
+        var open = section.IndexOf("sudo bash -c '\n", StringComparison.Ordinal);
+        Assert.True(open > 0, "restore block not found");
+        var body = section[(open + "sudo bash -c '\n".Length)..section.IndexOf("\n'\n```", open, StringComparison.Ordinal)];
+        // The block is one single-quoted bash -c argument: no quote of its own may end it early.
+        Assert.DoesNotContain("'", body, StringComparison.Ordinal);
+        var sha = body.IndexOf("sha256sum -c", StringComparison.Ordinal);
+        var check = body.IndexOf("dump_complete \"$f\" || {", StringComparison.Ordinal);
+        var drop = body.IndexOf("DROP DATABASE ipahub;", StringComparison.Ordinal);
+        var load = body.IndexOf("plain_dump \"$f\" | db_root mysql ipahub", StringComparison.Ordinal);
+        Assert.True(sha > 0 && check > sha, "the dump check follows the checksum");
+        Assert.True(drop > check, "DROP DATABASE must come after the dump check");
+        Assert.True(load > drop);
+        Assert.Contains("exit 1; }", body[check..drop], StringComparison.Ordinal);
+        Assert.Contains("`dump_complete` does", Prose(section), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_restore_says_post_dump_admin_changes_and_their_audit_rows_are_lost_and_takedowns_come_first()
+    {
+        // The audit log is a table of the same database: a restore loses it with the changes it recorded.
+        var auditLog = Read("src", "IPAHub.Infrastructure", "Persistence", "AuditLog.cs");
+        Assert.Contains("AuditLog(Db db)", auditLog, StringComparison.Ordinal);
+        Assert.Contains("INSERT INTO AuditLogs", auditLog, StringComparison.Ordinal);
+        var adr = Prose(Read("docs", "adr", "0013-mysql-without-binary-log.md"));
+        Assert.DoesNotContain("from the audit trail", adr, StringComparison.Ordinal);
+        Assert.Contains("so are their audit rows", adr, StringComparison.Ordinal);
+        Assert.Contains("Takedowns come first", adr, StringComparison.Ordinal);
+
+        Assert.Contains("lost together with their audit rows", Prose(Read("docs", "deploy.md")), StringComparison.Ordinal);
+
+        var section = Prose(Section(Read("docs", "runbooks.md"), "## Database failure / restore", "## Disk pressure"));
+        var reapply = section.IndexOf("4. After the restore, first re-apply every takedown, exclusion and source revocation made since the backup",
+            StringComparison.Ordinal);
+        Assert.True(reapply > 0, "restore step 4 must start with re-applying takedowns");
+        Assert.True(reapply < section.IndexOf("Trigger a publication", StringComparison.Ordinal));
+        Assert.Contains("neither are their audit rows", section, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Mysql_and_cloudflared_are_pinned_by_digest_with_the_version_tag_kept()
     {
         var compose = Read("deploy", "compose.yml");
@@ -141,6 +216,19 @@ public sealed partial class DeployDocumentationTests
     }
 
     [Fact]
+    public void Deploy_accepts_the_previous_backup_passphrase_without_a_current_one()
+    {
+        // Encryption turned off with older encrypted backups still around: backup.sh passphrase_for uses PREVIOUS as the
+        // only candidate, so the deploy must not refuse it (scripts/test-deploy.sh restores such a backup).
+        var workflow = Read(".github", "workflows", "deploy.yml");
+        Assert.DoesNotContain("fail \"BACKUP_PASSPHRASE_PREVIOUS is set but BACKUP_PASSPHRASE is not\"", workflow, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"BACKUP_PASSPHRASE_PREVIOUS[^\n]*\|\| fail", workflow);
+        Assert.Contains("echo \"::notice::BACKUP_PASSPHRASE is not set", workflow, StringComparison.Ordinal);
+        Assert.Contains("previous passphrase alone restores an old backup", Read("scripts", "test-deploy.sh"), StringComparison.Ordinal);
+        Assert.Contains("Also valid without `BACKUP_PASSPHRASE`", Read("docs", "deploy.md"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Disk_pressure_steps_stay_inside_sideload_and_describe_both_settings_paths()
     {
         var runbooks = Read("docs", "runbooks.md");
@@ -185,6 +273,16 @@ public sealed partial class DeployDocumentationTests
         // It names what the spec asked for (spec §3/§4), so the deviation is traceable.
         Assert.Contains(specTerm, adr, StringComparison.Ordinal);
         Assert.Contains(specTerm, Read("docs", "spec.md"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The text from <paramref name="heading"/> up to <paramref name="next"/>.</summary>
+    private static string Section(string text, string heading, string next)
+    {
+        var start = text.IndexOf(heading, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"{heading} not found");
+        var end = text.IndexOf(next, start + heading.Length, StringComparison.Ordinal);
+        Assert.True(end > start, $"{next} not found after {heading}");
+        return text[start..end];
     }
 
     private static string RunbookRow(string runbooks, string firstCell)

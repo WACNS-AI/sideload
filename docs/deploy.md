@@ -81,13 +81,19 @@ throwaway server):
 - Recovery relies on the backups instead: the daily `mysqldump` at 03:30 UTC and the dump `setup.sh` takes before
   every deploy's migrations. The recovery point is therefore the newest dump (RPO 24 hours, the spec's target), not
   any moment in between; data ingested since then is fetched again from the sources by the normal schedule
-  ([runbooks.md, Database failure / restore](runbooks.md#database-failure--restore)). Point-in-time replay is not
+  ([runbooks.md, Database failure / restore](runbooks.md#database-failure--restore)). Admin changes made since then
+  (takedowns, moderation, settings, users) are lost together with their audit rows, which live in the same database,
+  and must be re-applied from records kept outside it (step 4 of that runbook). Point-in-time replay is not
   possible. If that is ever needed, enable the log with a short retention instead
   (`--binlog-expire-logs-seconds=172800 --binlog-row-image=MINIMAL`) and back up the binary log files as well.
 
 Binary log files written before it was switched off (`binlog.000001`, ... and `binlog.index`) are not removed by
-MySQL once the log is off (`PURGE BINARY LOGS` and the expiry no longer run): delete them once, with the database
-stopped ([runbooks.md, Disk pressure](runbooks.md#disk-pressure)).
+MySQL once the log is off (`PURGE BINARY LOGS` and the expiry no longer run), and they can be the largest thing in
+`/var/lib/sideload-mysql` (up to 30 days of full row images).
+
+**One-time step after the first deploy with `--skip-log-bin`:** once that deploy has succeeded, delete the leftover
+files, with the database stopped, exactly as in step 1 of [runbooks.md, Disk pressure](runbooks.md#disk-pressure)
+(check `SELECT @@log_bin` prints 0 first). A server set up after this change never had them; later deploys need nothing.
 
 ## One-time setup
 
@@ -130,7 +136,7 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `ADMIN_INITIAL_PASSWORD` | secret | yes | At least 12 characters. Creates the owner account on the first start; you sign in with it, then change it. |
 | `TUNNEL_TOKEN` | secret | yes | From step 1. |
 | `BACKUP_PASSPHRASE` | secret | no, but strongly advised | When set, backups (dumps and key ring archives) are encrypted (AES-256-CBC, PBKDF2), and the key ring archive is copied off-site too. Keep a copy in your password manager. |
-| `BACKUP_PASSPHRASE_PREVIOUS` | secret | no | Only after a rotation of `BACKUP_PASSPHRASE`: the passphrase before it. Restores, the restore drill and the key ring restore try it when the current one does not decrypt a backup, so backups made before the rotation stay restorable until they age out (about a month). See [runbooks.md, Credential leak](runbooks.md#credential-leak). |
+| `BACKUP_PASSPHRASE_PREVIOUS` | secret | no | Only after a rotation of `BACKUP_PASSPHRASE`: the passphrase before it. Restores, the restore drill and the key ring restore try it when the current one does not decrypt a backup, so backups made before the rotation stay restorable until they age out (about a month). Also valid without `BACKUP_PASSPHRASE` (encryption turned off): new backups are then plain and the older encrypted ones still decrypt with it; the deploy only prints a notice. See [runbooks.md, Credential leak](runbooks.md#credential-leak). |
 | `TELEGRAM_BOT_TOKEN` | secret | no | Telegram bot token (`123456789:AA...` from @BotFather). Written into `.env` and passed to the app as `Notifications__TelegramBotToken`: notification channels (and database outage alerts) whose `SecretRef` is `Notifications:TelegramBotToken` deliver with it ([operations.md](operations.md#monitoring)). Empty when unset. |
 | `DISCORD_WEBHOOK_URL` | secret | no | Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, without a query string). Passed to the app as `Notifications__DiscordWebhookUrl` for channels whose `SecretRef` is `Notifications:DiscordWebhookUrl`. Empty when unset. |
 | `PUBLIC_BASE_URL` | variable | yes | `https://sideload.wacns.com` (no trailing slash). Written into every export. |
@@ -232,6 +238,10 @@ curl -fsS https://kingshot.wacns.com/healthz          # the owner's site: must s
 
 `publication":"none"` is expected until the first publication runs (after sources are approved). Then sign in with
 the owner account and change its password.
+
+On a server whose database ran before the binary log was switched off, the first deploy that switches it off is
+followed by the one-time binary log cleanup in "Database settings" above (`sudo ls -l /var/lib/sideload-mysql/ | grep
+binlog` lists the files; nothing listed means nothing to do).
 
 The shell examples below use this alias:
 

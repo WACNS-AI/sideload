@@ -95,6 +95,7 @@ sudo bash -c '
   load_env                           # also MYSQL_ROOT_PASSWORD, which db_root uses
   f=/opt/sideload/backups/sideload-YYYYMMDD-HHMMSS.sql.gz        # or .sql.gz.enc, or a -predeploy- one
   (cd /opt/sideload/backups && sha256sum -c "$(basename "$f").sha256")
+  dump_complete "$f" || { echo "$f does not decrypt or is incomplete: nothing was dropped" >&2; exit 1; }
   printf "DROP DATABASE ipahub; CREATE DATABASE ipahub CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n" | db_root mysql
   plain_dump "$f" | db_root mysql ipahub
 '
@@ -106,6 +107,9 @@ sudo bash -c '
    `IFS= read -r -s -p "passphrase: " BACKUP_PASSPHRASE_PREVIOUS; export BACKUP_PASSPHRASE_PREVIOUS` (hidden input,
    never on the command line), and check the file first with
    `sudo /opt/sideload/restore-drill.sh --passphrase-stdin sideload-YYYYMMDD-HHMMSS.sql.gz.enc` (it asks for it).
+   The drill's check does not cover what is typed in the block: `dump_complete` does. It decrypts and reads the whole
+   file before the `DROP DATABASE`, so a mistyped passphrase, a wrong file or a truncated dump stops the block with the
+   database untouched (start the app again with `dc start sideload-app`, or retry).
 
    Then bring the schema and the image together (the app never migrates on start). The app's own database user keeps
    its grant on `ipahub.*`.
@@ -121,9 +125,20 @@ sudo bash -c '
      dc up -d sideload-app
      ```
 
-4. After the restore: everything ingested since the backup is fetched again by the normal schedule (sources keep their
-   upstream URLs; conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the
-   catalog has caught up. RPO is 24 h (daily backup) plus any deploy-time backups. There is no point-in-time
+4. After the restore, first re-apply every takedown, exclusion and source revocation made since the backup was taken,
+   as soon as the app runs again (end of step 3): they are not in the dump, and neither are their audit rows or the
+   reports that asked for them (the audit log and the report form both write to the same database). The app publishes
+   from the restored catalog on its own: on its first scheduler tick when the generation live on disk is newer than
+   the one the restored database names, otherwise once ingestion marks the catalog changed. Anything taken down after
+   the dump is then public again until it is re-applied. Find them outside the
+   database: the operator's own notes and correspondence, and the generations under
+   `/opt/sideload/data/publications/generations/` built after the dump (they survive a restore; an app or source in
+   the dump-time generation but missing from a later one was taken down or excluded). Redo other admin changes made
+   since the dump (moderation, settings, users) by hand the same way.
+
+   Everything ingested since the backup is fetched again by the normal schedule (sources keep their upstream URLs;
+   conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the catalog has
+   caught up. RPO is 24 h (daily backup) plus any deploy-time backups. There is no point-in-time
    recovery between two dumps: MySQL runs without a binary log ([deploy.md, Database settings](deploy.md#database-settings)).
 5. If the data directory itself is unusable: `dc stop db`, move `/var/lib/sideload-mysql` aside (do not delete it),
    `sudo install -d -m 700 /var/lib/sideload-mysql`, `dc up -d db` (a fresh init with the passwords from `.env`), then
@@ -141,20 +156,9 @@ sudo docker system df                      # read-only report; do NOT run any pr
 
 In order, stopping when there is room again:
 
-1. Old sideload images: `sudo docker image ls ghcr.io/wacns-ai/sideload`, then
-   `sudo docker image rm ghcr.io/wacns-ai/sideload:<old tag>` (never the running one; deploys keep 3).
-2. Backups: keep at least the newest two; delete older ones together with their `.sha256` and their
-   `.keys.tar.gz[.enc]` (+ `.sha256`) companion (`backup.sh` retention: 7 daily + 4 weekly, pre-deploy dumps: newest
-   10 and anything younger than 48 h). Make sure an off-site copy exists first if `RCLONE_REMOTE` is set.
-3. Publication generations beyond the newest few under `/opt/sideload/data/publications/generations/` (never the one
-   in `/opt/sideload/data/publications/current`, and not a generation you may still want to roll back to). Deleting
-   them by hand frees the space at once. How many the app keeps (`Publication:KeepGenerations`, default 10) is set as
-   described below the list.
-4. Source snapshots under `/opt/sideload/data/snapshots/` are caches of upstream documents: they are refetched as needed,
-   so old ones can be deleted by hand. How many the app keeps per source is `Storage:SnapshotsPerSource` (default 5).
-5. Pause discovery/ingestion of new sources (disable them in the admin UI) until there is room.
-6. MySQL binary log files left from before the binary log was switched off
-   ([deploy.md, Database settings](deploy.md#database-settings)); MySQL no longer removes them itself. Only when
+1. MySQL binary log files left from before the binary log was switched off
+   ([deploy.md, Database settings](deploy.md#database-settings)); MySQL no longer removes them itself, nothing reads
+   them, and they are often the largest item, so they go before anything that is still useful. Only when
    `sudo ls -l /var/lib/sideload-mysql/ | grep binlog` lists any, and only with the database stopped:
 
    ```bash
@@ -163,6 +167,18 @@ In order, stopping when there is room again:
    sudo sh -c 'rm -f /var/lib/sideload-mysql/binlog.[0-9]* /var/lib/sideload-mysql/binlog.index'
    dc start db && dc start sideload-app             # start, not up: the containers stay as they are
    ```
+2. Old sideload images: `sudo docker image ls ghcr.io/wacns-ai/sideload`, then
+   `sudo docker image rm ghcr.io/wacns-ai/sideload:<old tag>` (never the running one; deploys keep 3).
+3. Backups: keep at least the newest two; delete older ones together with their `.sha256` and their
+   `.keys.tar.gz[.enc]` (+ `.sha256`) companion (`backup.sh` retention: 7 daily + 4 weekly, pre-deploy dumps: newest
+   10 and anything younger than 48 h). Make sure an off-site copy exists first if `RCLONE_REMOTE` is set.
+4. Publication generations beyond the newest few under `/opt/sideload/data/publications/generations/` (never the one
+   in `/opt/sideload/data/publications/current`, and not a generation you may still want to roll back to). Deleting
+   them by hand frees the space at once. How many the app keeps (`Publication:KeepGenerations`, default 10) is set as
+   described below the list.
+5. Source snapshots under `/opt/sideload/data/snapshots/` are caches of upstream documents: they are refetched as needed,
+   so old ones can be deleted by hand. How many the app keeps per source is `Storage:SnapshotsPerSource` (default 5).
+6. Pause discovery/ingestion of new sources (disable them in the admin UI) until there is room.
 7. Logs: delete the rotated `/var/log/sideload-*.log.*` files. Container logs are already capped (json-file,
    10 MB x 3). Do not vacuum the systemd journal: it is the whole server's, holding the other projects' and the
    system's history, and Sideload writes nothing there. Report its size (`journalctl --disk-usage`) to the owner instead.
@@ -172,7 +188,7 @@ Lowering `Publication:KeepGenerations` or `Storage:SnapshotsPerSource` so that l
 - **Today** both are configuration values (`src/IPAHub.Host/appsettings.json`), read at start-up, and
   `deploy/compose.yml` does not set them. A row with that key in admin UI -> Settings is stored but nothing reads it:
   do not use it for these two. Change the value in `appsettings.json` in the repository and deploy, or keep deleting
-  by hand as in steps 3 and 4.
+  by hand as in steps 4 and 5.
 - **Once a release lists them in admin UI -> Settings** (runtime settings, read at each publication and fetch), lower
   them there instead (with a reason; audited); no deploy is needed. Check the Settings page of the running version
   (`/api/v1/status` names it) before relying on this.

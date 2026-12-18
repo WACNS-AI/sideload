@@ -23,11 +23,16 @@ The db service runs with `--skip-log-bin` (`deploy/compose.yml`), and so does th
 - No binary log growth. Disk use is the data and the dumps.
 - **No point-in-time recovery.** A restore returns to the newest usable dump: RPO 24 hours (the spec's target), or
   less when a deploy took a pre-deploy dump since. Catalog data ingested after that dump is fetched again from the
-  sources by the normal schedule. Admin changes made after it (moderation, settings, users) are lost and must be
-  redone from the audit trail or by hand.
+  sources by the normal schedule. Admin changes made after it (takedowns, moderation, settings, users) are lost, and
+  so are their audit rows and the reports that asked for them: the audit log and the report form write to the same
+  database that is restored. They must be re-applied from records kept outside it (the operator's notes and
+  correspondence, and the publication generations on disk built after the dump). Takedowns come first: the app
+  publishes from the restored catalog on its own, so one made after the dump is public again until it is re-applied
+  (docs/runbooks.md, "Database failure / restore", step 4).
 - No replication is possible without turning the log back on.
 - Binary log files written before the change are not removed by MySQL once the log is off. They are deleted once by
-  hand (docs/runbooks.md, "Disk pressure").
+  hand right after the first deploy with the change (docs/deploy.md, "Database settings"; the commands are step 1 of
+  docs/runbooks.md, "Disk pressure").
 - If point-in-time recovery is ever required, enable the log with a short retention
   (`--binlog-expire-logs-seconds=172800 --binlog-row-image=MINIMAL`), back the log files up off-site, and record that
   in a new ADR.

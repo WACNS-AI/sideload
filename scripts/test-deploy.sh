@@ -300,6 +300,31 @@ if command -v openssl >/dev/null; then
     ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='x-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='y-passphrase-0123456789'; plain_dump '$tmp/old.sql.gz.enc' >/dev/null"
   equal "the passphrase is chosen, not printed elsewhere" "old-passphrase-0123456789" \
     "$(BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' passphrase_for "$tmp/old.sql.gz.enc")"
+  # Encryption turned off (no current passphrase), PREVIOUS kept: the older encrypted backups still restore
+  # (.github/workflows/deploy.yml accepts PREVIOUS alone).
+  equal "previous passphrase alone restores an old backup" "$want" \
+    "$(unset BACKUP_PASSPHRASE; BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' plain_dump "$tmp/old.sql.gz.enc")"
+  check "previous passphrase alone: dump_complete" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE; export BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789'; dump_complete '$tmp/old.sql.gz.enc'"
+
+  # dump_complete is the restore runbook's gate before DROP DATABASE: a passphrase typed wrong, a wrong file or a
+  # truncated dump must fail it, even where passphrase_for hands back its only candidate untested.
+  check "dump_complete: current passphrase, complete dump" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789'; dump_complete '$tmp/new.sql.gz.enc'"
+  check "dump_complete: old backup, typed previous passphrase right" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: old backup, typed previous passphrase mistyped" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-012345678x'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: the only candidate is wrong" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE; export BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-012345678x'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: encrypted file, no passphrase at all" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE BACKUP_PASSPHRASE_PREVIOUS; dump_complete '$tmp/old.sql.gz.enc'"
+  printf -- '-- MySQL dump\nINSERT INTO t VALUES (1);\n' | gzip > "$tmp/truncated.sql.gz"
+  refute "dump_complete: plain dump without its last line" bash -c \
+    ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/truncated.sql.gz'"
+  head -c 20 "$tmp/rot.sql.gz" > "$tmp/cut.sql.gz"
+  refute "dump_complete: plain dump cut short" bash -c ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/cut.sql.gz'"
+  check "dump_complete: plain complete dump" bash -c ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/rot.sql.gz'"
 else
   echo "   skipped: openssl not installed"
 fi

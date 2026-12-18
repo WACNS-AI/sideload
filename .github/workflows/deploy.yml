@@ -215,7 +215,11 @@ jobs:
           [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
           [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
           [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
-          [ -z "$BACKUP_PASSPHRASE_PREVIOUS" ] || [ -n "$BACKUP_PASSPHRASE" ] || fail "BACKUP_PASSPHRASE_PREVIOUS is set but BACKUP_PASSPHRASE is not"
+          # PREVIOUS without a current passphrase is valid: encryption was turned off, and the encrypted backups made
+          # before that stay restorable with it (deploy/backup.sh passphrase_for uses it as the only candidate).
+          if [ -n "$BACKUP_PASSPHRASE_PREVIOUS" ] && [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "::notice::BACKUP_PASSPHRASE is not set: new backups are not encrypted; BACKUP_PASSPHRASE_PREVIOUS still decrypts the older ones"
+          fi
           # Optional; shapes NotificationSender accepts (src/IPAHub.Infrastructure/Operations/NotificationDelivery.cs), the Discord URL without a query string.
           [ -z "$TELEGRAM_BOT_TOKEN" ] || [[ "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$ ]] || fail "TELEGRAM_BOT_TOKEN does not look like a Telegram bot token (123456:ABC...)"
           [ -z "$DISCORD_WEBHOOK_URL" ] || [[ "$DISCORD_WEBHOOK_URL" =~ ^https://(discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$ ]] || fail "DISCORD_WEBHOOK_URL must be https://discord.com/api/webhooks/<id>/<token>"
