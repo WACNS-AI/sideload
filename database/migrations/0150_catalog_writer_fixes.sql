@@ -1,8 +1,8 @@
 -- Catalog writer fixes, round 2 (spec §8, §10).
 --
--- The source that supplied each of the application's subtitle, description and icon, when it is not the display provider
--- (Applications.DisplaySourceId). NULL: the value came from the display provider (or is a legacy value, judged by the
--- provider like before). A non-provider source fills gaps the provider leaves unknown; recording it lets the writer drop
+-- The source that supplied each of the application's subtitle, description, icon, developer and category, when it is not
+-- the display provider (Applications.DisplaySourceId). NULL: the value came from the display provider (or is a legacy
+-- value or one an admin set, judged by the provider like before). A non-provider source fills gaps the provider leaves unknown; recording it lets the writer drop
 -- such a value once its source is no longer publishable (quarantined, blocked, rights revoked, deleted) instead of
 -- keeping it under the provider's name, and lets readers judge each field by its own source. No foreign key, for the
 -- same reason as DisplaySourceId: the writer must not take locks on Sources rows an admin update holds, and a deleted
@@ -10,7 +10,9 @@
 ALTER TABLE Applications
   ADD COLUMN SubtitleSourceId BIGINT NULL,
   ADD COLUMN DescriptionSourceId BIGINT NULL,
-  ADD COLUMN IconSourceId BIGINT NULL
+  ADD COLUMN IconSourceId BIGINT NULL,
+  ADD COLUMN DeveloperSourceId BIGINT NULL,
+  ADD COLUMN CategorySourceId BIGINT NULL
 ;;
 -- Which source states which tag of an application. ApplicationTags stays the published set (readers are unchanged); the
 -- writer keeps it equal to the tags of the sources that count for the application: those that list it now (not absent)
@@ -42,6 +44,12 @@ JOIN VersionSources vs ON vs.VersionId = ver.Id
 ;;
 -- Release dates more than two days in the future were accepted from upstreams (up to two years) and pinned their builds
 -- as the newest. They are upstream errors: unknown, as the source adapters now read them (JsonRead.MaxFutureSkew).
+-- The cleanup changes what is published (dates, the order of /updates), so the catalog is marked dirty first, as
+-- CatalogWriter.BumpRevisionAsync does: exports and the revision-keyed read-model cache are rebuilt. Only when there is
+-- something to clean up: a fresh database stays at revision 0 and clean.
+UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, UTC_TIMESTAMP(6)), UpdatedAt = UTC_TIMESTAMP(6)
+WHERE Id = 1 AND EXISTS (SELECT 1 FROM Versions WHERE ReleaseDate > UTC_TIMESTAMP(6) + INTERVAL 2 DAY)
+;;
 UPDATE Versions SET ReleaseDate = NULL WHERE ReleaseDate > UTC_TIMESTAMP(6) + INTERVAL 2 DAY
 ;;
 UPDATE Applications a SET LatestReleaseDate = (

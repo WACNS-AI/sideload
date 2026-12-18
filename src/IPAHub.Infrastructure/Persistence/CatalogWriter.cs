@@ -36,8 +36,8 @@ namespace IPAHub.Infrastructure.Persistence;
 /// merged application is never recreated. Its variants stay where they are (the bundle id they carry is the real one)
 /// and the reader lists them under the merge target (<see cref="ApplicationMerges"/>), whose freshness is bumped.</para>
 /// <para>Upstream corrections are applied (<see cref="VersionMetadata"/>): any source fills a version's unknown release
-/// date, minimum OS or changelog, and the version's authority (its only current source, or the application's display
-/// provider) also corrects known values. Fills, corrections and changed link sizes or claimed hashes count as catalog
+/// date, minimum OS or changelog, and the version's authority (its only current source, its only publishable current
+/// source, or the application's display provider) also corrects known values. Fills, corrections and changed link sizes or claimed hashes count as catalog
 /// changes, so they are published without waiting for an unrelated one.</para>
 /// <para>Tags are recorded per source (<see cref="ApplicationTagSync"/>): each observation replaces the observing source's
 /// tags, and only the tags of the sources that count for an application are published.</para>
@@ -222,7 +222,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     await c.ExecuteAsync(new CommandDefinition("""
                         UPDATE Applications SET Name = @Name, Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl,
                           DeveloperId = @DeveloperId, Category = @Category, DisplaySourceId = @DisplaySourceId,
-                          SubtitleSourceId = @SubtitleSourceId, DescriptionSourceId = @DescriptionSourceId, IconSourceId = @IconSourceId
+                          SubtitleSourceId = @SubtitleSourceId, DescriptionSourceId = @DescriptionSourceId, IconSourceId = @IconSourceId,
+                          DeveloperSourceId = @DeveloperSourceId, CategorySourceId = @CategorySourceId
                         WHERE Id = @appId
                         """, new
                     {
@@ -236,6 +237,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                         d.SubtitleSourceId,
                         d.DescriptionSourceId,
                         d.IconSourceId,
+                        d.DeveloperSourceId,
+                        d.CategorySourceId,
                         appId,
                     }, tx, cancellationToken: ct));
                     n.DisplayChanges++;
@@ -326,12 +329,14 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     // Unknown fields are filled by any source; a known value is corrected only by the version's authority
                     // (its only current source, or the application's display provider: Replace, so a provider that lost
                     // the right to publish while a publishable source lists the application is not one), so two sources
-                    // that disagree never flip it back and forth. The other sources are asked about only when a
+                    // that disagree never flip it back and forth. For a publishable source only publishable co-listers
+                    // count: a value a quarantined, blocked or unpermitted source stated first never outlives the
+                    // correction of the version's only publishable source. The other sources are asked about only when a
                     // correction is offered.
                     var stored = existing.Metadata;
                     var after = VersionMetadata.Merge(stored, incoming, correct: false);
                     if (VersionMetadata.Merge(stored, incoming, correct: true) is var corrected && corrected != after
-                        && (displayMode[appId] == DisplayMode.Replace || !await OtherSourceListsAsync(c, tx, existing.Id, sourceId, ct)))
+                        && (displayMode[appId] == DisplayMode.Replace || !await OtherSourceListsAsync(c, tx, existing.Id, sourceId, publishable, ct)))
                         after = corrected;
                     if (after == stored)
                         await c.ExecuteAsync(new CommandDefinition(
@@ -501,11 +506,17 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         LIMIT 1
         """;
 
-    private static readonly string FindAppSql = FindSql("""
-        a.Id AS AppId, v.Id AS VariantId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked,
-        a.DisplaySourceId, a.SubtitleSourceId, a.DescriptionSourceId, a.IconSourceId,
+    private const string DisplayColumns = """
+        a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked,
+        a.DisplaySourceId, a.SubtitleSourceId, a.DescriptionSourceId, a.IconSourceId, a.DeveloperSourceId, a.CategorySourceId,
         ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
-        """, "LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId");
+        """;
+
+    private static readonly string FindAppSql = FindSql($"a.Id AS AppId, v.Id AS VariantId, {DisplayColumns}", "LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId");
+
+    /// <summary>One application's display metadata with its provider's state, by <c>@appId</c>.</summary>
+    internal static readonly string AppDisplaySql =
+        $"SELECT a.Id AS AppId, {DisplayColumns} FROM Applications a LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId WHERE a.Id = @appId";
 
     private static Task<FoundApp?> FindAppAsync(MySqlConnection c, MySqlTransaction tx, NormalizedListing l, CancellationToken ct) =>
         c.QueryFirstOrDefaultAsync<FoundApp>(new CommandDefinition(FindAppSql, new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx,
@@ -532,7 +543,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
     /// <summary>Whether each of <paramref name="ids"/> is publishable now; a deleted source is absent from the result
     /// (read as not publishable).</summary>
-    private static async Task<IReadOnlyDictionary<long, bool>> SourcesPublishableAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> ids,
+    internal static async Task<IReadOnlyDictionary<long, bool>> SourcesPublishableAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> ids,
         CancellationToken ct)
     {
         if (ids.Count == 0) return new Dictionary<long, bool>();
@@ -542,11 +553,25 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             EnumText.Parse<TrustState>(r.TrustState), EnumText.Parse<RightsState>(r.RightsState)));
     }
 
-    /// <summary>Another source lists the version now (not absent).</summary>
-    private static async Task<bool> OtherSourceListsAsync(MySqlConnection c, MySqlTransaction tx, long versionId, long sourceId, CancellationToken ct) =>
+    /// <summary>Another source lists the version now (not absent); with <paramref name="publishableOnly"/>, another source
+    /// that is publishable now.</summary>
+    private static async Task<bool> OtherSourceListsAsync(MySqlConnection c, MySqlTransaction tx, long versionId, long sourceId, bool publishableOnly,
+        CancellationToken ct) =>
         await c.ExecuteScalarAsync<int>(new CommandDefinition("""
-            SELECT EXISTS (SELECT 1 FROM VersionSources WHERE VersionId = @versionId AND SourceId <> @sourceId AND AbsentSince IS NULL)
-            """, new { versionId, sourceId }, tx, cancellationToken: ct)) == 1;
+            SELECT EXISTS (
+              SELECT 1 FROM VersionSources vs
+              JOIN Sources s ON s.Id = vs.SourceId
+              WHERE vs.VersionId = @versionId AND vs.SourceId <> @sourceId AND vs.AbsentSince IS NULL
+                AND (NOT @publishableOnly OR (s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted)))
+            """, new
+        {
+            versionId,
+            sourceId,
+            publishableOnly,
+            statuses = PublishingStatuses,
+            trusts = PublishingTrusts,
+            permitted = nameof(RightsState.Permitted),
+        }, tx, cancellationToken: ct)) == 1;
 
     private static string? TagSlug(string tag)
     {
@@ -555,7 +580,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         return slug.Length > 64 ? slug[..64] : slug;
     }
 
-    private static async Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
+    internal static async Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
         await c.ExecuteAsync(new CommandDefinition("""
             UPDATE CatalogState SET Revision = Revision + 1, DirtySince = COALESCE(DirtySince, @now), UpdatedAt = @now WHERE Id = 1
             """, new { now }, tx, cancellationToken: ct));
@@ -573,7 +598,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
     /// <summary>Makes sure every bundle id of the batch has its lock row. Autocommit, one short statement per new
     /// bundle id; existing rows are found with a plain (non-locking) read first.</summary>
-    private static async Task EnsureBundleLockRowsAsync(MySqlConnection c, IReadOnlyList<string> bundles, CancellationToken ct)
+    internal static async Task EnsureBundleLockRowsAsync(MySqlConnection c, IReadOnlyList<string> bundles, CancellationToken ct)
     {
         var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var chunk in bundles.Chunk(500))
@@ -642,7 +667,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
     /// <summary>Runs <paramref name="work"/> in a READ COMMITTED transaction on <paramref name="c"/>, retrying the whole
     /// transaction when MySQL reports a deadlock or a lock wait timeout (the work must be idempotent per attempt).</summary>
-    private static async Task<T> InTransactionAsync<T>(MySqlConnection c, Func<MySqlTransaction, Task<T>> work, CancellationToken ct)
+    internal static async Task<T> InTransactionAsync<T>(MySqlConnection c, Func<MySqlTransaction, Task<T>> work, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -720,7 +745,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState));
     }
 
-    private sealed class FoundApp
+    internal sealed class FoundApp
     {
         public long AppId { get; set; }
         public long? VariantId { get; set; }
@@ -735,12 +760,14 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public long? SubtitleSourceId { get; set; }
         public long? DescriptionSourceId { get; set; }
         public long? IconSourceId { get; set; }
+        public long? DeveloperSourceId { get; set; }
+        public long? CategorySourceId { get; set; }
         public string? DisplayStatus { get; set; }
         public string? DisplayTrust { get; set; }
         public string? DisplayRights { get; set; }
 
         public AppDisplay Current => new(Name, Subtitle, Description, IconUrl, DeveloperId, EnumText.Parse<AppCategory>(Category), CategoryLocked,
-            DisplaySourceId, SubtitleSourceId, DescriptionSourceId, IconSourceId);
+            DisplaySourceId, SubtitleSourceId, DescriptionSourceId, IconSourceId, DeveloperSourceId, CategorySourceId);
 
         /// <summary>The recorded provider exists and is publishable now (a deleted source is not).</summary>
         public bool ProviderPublishable => DisplaySourceId is not null && DisplayStatus is not null
@@ -801,10 +828,12 @@ public static class ObservationEligibility
 }
 
 /// <summary>An application's stored display metadata and the source that supplied it. <see cref="SubtitleSourceId"/>,
-/// <see cref="DescriptionSourceId"/> and <see cref="IconSourceId"/> name the source of that field when it is not the
-/// display provider (a source that filled a gap the provider left); null: the provider (or unknown, for legacy values).</summary>
+/// <see cref="DescriptionSourceId"/>, <see cref="IconSourceId"/>, <see cref="DeveloperSourceId"/> and
+/// <see cref="CategorySourceId"/> name the source of that field when it is not the display provider (a source that filled
+/// a gap the provider left); null: the provider (or unknown, for legacy values and values an admin set).</summary>
 public sealed record AppDisplay(string Name, string? Subtitle, string? Description, string? IconUrl, long? DeveloperId, AppCategory Category,
-    bool CategoryLocked, long? DisplaySourceId, long? SubtitleSourceId = null, long? DescriptionSourceId = null, long? IconSourceId = null);
+    bool CategoryLocked, long? DisplaySourceId, long? SubtitleSourceId = null, long? DescriptionSourceId = null, long? IconSourceId = null,
+    long? DeveloperSourceId = null, long? CategorySourceId = null);
 
 /// <summary>The display metadata one observation offers for an application.</summary>
 public sealed record DisplayInput(string Name, string? Subtitle, string? Description, string? IconUrl, long? DeveloperId, AppCategory Category,
@@ -841,11 +870,12 @@ public sealed record DisplayDecision(DisplayMode Mode, bool KeepOld, AppDisplay 
 /// publisher-verified replaces, others fill gaps.</item>
 /// </list>
 /// A locked category is never changed.
-/// <para>Subtitle, description and icon carry their own source (<see cref="AppDisplay.SubtitleSourceId"/> etc.). While the
-/// display is published (its provider after the decision is publishable), a stored value whose own source is not
-/// publishable now (quarantined, blocked, rights revoked, deleted) is dropped, whatever the mode: a replacing provider does
-/// not keep it, a filling source may fill the gap it leaves, and even a source that may change nothing clears it. A
-/// source that filled a gap refreshes its own value (and drops it when it no longer states one).</para>
+/// <para>Subtitle, description, icon, developer and category carry their own source (<see cref="AppDisplay.SubtitleSourceId"/>
+/// etc.). While the display is published (its provider after the decision is publishable), a stored value whose own source
+/// is not publishable now (quarantined, blocked, rights revoked, deleted) is dropped, whatever the mode
+/// (<see cref="Withhold"/>): a replacing provider does not keep it, a filling source may fill the gap it leaves, and even a
+/// source that may change nothing clears it. A source that filled a gap refreshes its own value (and drops it when it no
+/// longer states one).</para>
 /// </summary>
 public static class DisplayPrecedence
 {
@@ -872,66 +902,95 @@ public static class DisplayPrecedence
             : id == current.DisplaySourceId ? providerPublishable
             : supplierPublishable?.Invoke(id) ?? true;
 
-        // One tracked field: its value and the source that supplied it after the decision.
-        (string? Value, long? Source) Field(string? stored, long? storedSource, string? offered)
+        // A value from a source that may not be published now does not stay under a published display.
+        var kept = Withhold(current, publishedAfter, Publishable);
+
+        // One tracked field (unknown: its "no value", null or AppCategory.Unknown): its value and the source that supplied
+        // it after the decision.
+        (T Value, long? Source) Field<T>(T stored, long? storedSource, T offered, T unknown)
         {
-            var supplier = stored is null ? null : storedSource ?? current.DisplaySourceId;
-            // A value from a source that may not be published now does not stay under a published display.
-            if (stored is not null && publishedAfter && supplier is { } s && !Publishable(s)) stored = null;
+            var eq = EqualityComparer<T>.Default;
+            bool Known(T value) => !eq.Equals(value, unknown);
+            var supplier = Known(stored) ? storedSource ?? current.DisplaySourceId : null;
             return mode switch
             {
-                DisplayMode.Replace when offered is not null => (offered, sourceId),
-                DisplayMode.Replace => keepOld && stored is not null ? (stored, supplier) : (null, null),
+                DisplayMode.Replace when Known(offered) => (offered, sourceId),
+                DisplayMode.Replace => keepOld && Known(stored) ? (stored, supplier) : (unknown, null),
                 // A gap this source filled earlier follows what it states now.
-                DisplayMode.Fill when stored is not null && supplier == sourceId => offered is null ? (null, null) : (offered, sourceId),
-                DisplayMode.Fill => stored is not null ? (stored, supplier) : offered is not null ? (offered, sourceId) : (null, null),
-                _ => stored is not null ? (stored, supplier) : (null, null),
+                DisplayMode.Fill when Known(stored) && supplier == sourceId => Known(offered) ? (offered, sourceId) : (unknown, null),
+                DisplayMode.Fill => Known(stored) ? (stored, supplier) : Known(offered) ? (offered, sourceId) : (unknown, null),
+                _ => Known(stored) ? (stored, supplier) : (unknown, null),
             };
         }
 
         // Stored as null when the field's source is the provider after the decision.
         long? Own(long? source) => source == providerAfter ? null : source;
 
-        var subtitle = Field(current.Subtitle, current.SubtitleSourceId, incoming.Subtitle);
-        var description = Field(current.Description, current.DescriptionSourceId, incoming.Description);
-        var icon = Field(current.IconUrl, current.IconSourceId, incoming.IconUrl);
-        var display = (mode switch
+        var subtitle = Field(kept.Subtitle, kept.SubtitleSourceId, incoming.Subtitle, null);
+        var description = Field(kept.Description, kept.DescriptionSourceId, incoming.Description, null);
+        var icon = Field(kept.IconUrl, kept.IconSourceId, incoming.IconUrl, null);
+        var developer = Field(kept.DeveloperId, kept.DeveloperSourceId, incoming.DeveloperId, null);
+        // A locked category was set by an admin: never changed, never re-attributed.
+        var category = kept.CategoryLocked
+            ? (Value: kept.Category, Source: kept.CategorySourceId)
+            : Field(kept.Category, kept.CategorySourceId, incoming.Category, AppCategory.Unknown);
+        var display = kept with
         {
-            DisplayMode.Replace => current with
-            {
-                Name = incoming.Name,
-                DeveloperId = incoming.DeveloperId ?? (keepOld ? current.DeveloperId : null),
-                Category = !current.CategoryLocked && incoming.Category != AppCategory.Unknown ? incoming.Category : current.Category,
-                DisplaySourceId = sourceId,
-            },
-            DisplayMode.Fill => current with
-            {
-                DeveloperId = current.DeveloperId ?? incoming.DeveloperId,
-                Category = !current.CategoryLocked && current.Category == AppCategory.Unknown ? incoming.Category : current.Category,
-            },
-            _ => current,
-        }) with
-        {
+            Name = mode == DisplayMode.Replace ? incoming.Name : kept.Name,
+            DisplaySourceId = providerAfter,
             Subtitle = subtitle.Value,
             SubtitleSourceId = Own(subtitle.Source),
             Description = description.Value,
             DescriptionSourceId = Own(description.Source),
             IconUrl = icon.Value,
             IconSourceId = Own(icon.Source),
+            DeveloperId = developer.Value,
+            DeveloperSourceId = Own(developer.Source),
+            Category = category.Value,
+            CategorySourceId = kept.CategoryLocked ? category.Source : Own(category.Source),
         };
         return new DisplayDecision(mode, keepOld, display);
     }
 
-    /// <summary>The sources, other than <paramref name="sourceId"/> and the provider, that supplied a stored subtitle,
-    /// description or icon: the ones whose publishability <see cref="Decide"/> needs.</summary>
+    /// <summary>
+    /// <paramref name="current"/> without the tracked values (subtitle, description, icon, developer, category) whose own
+    /// source is not publishable now, while the display is <paramref name="published"/> (its provider is publishable). A
+    /// value without its own source is the provider's. A locked category is kept (an admin set it). Unchanged when the
+    /// display is not published: nothing of it is shown then, and the source that takes it over decides.
+    /// </summary>
+    /// <param name="publishable">Whether a source is publishable now (the provider included); a deleted source is not.</param>
+    public static AppDisplay Withhold(AppDisplay current, bool published, Func<long, bool> publishable)
+    {
+        if (!published) return current;
+        bool Drop(bool known, long? own) => known && (own ?? current.DisplaySourceId) is { } s && !publishable(s);
+        var d = current;
+        if (Drop(d.Subtitle is not null, d.SubtitleSourceId)) d = d with { Subtitle = null, SubtitleSourceId = null };
+        if (Drop(d.Description is not null, d.DescriptionSourceId)) d = d with { Description = null, DescriptionSourceId = null };
+        if (Drop(d.IconUrl is not null, d.IconSourceId)) d = d with { IconUrl = null, IconSourceId = null };
+        if (Drop(d.DeveloperId is not null, d.DeveloperSourceId)) d = d with { DeveloperId = null, DeveloperSourceId = null };
+        if (!d.CategoryLocked && Drop(d.Category != AppCategory.Unknown, d.CategorySourceId))
+            d = d with { Category = AppCategory.Unknown, CategorySourceId = null };
+        return d;
+    }
+
+    /// <summary>The sources, other than <paramref name="sourceId"/> and the provider, that supplied a stored tracked field
+    /// (subtitle, description, icon, developer, unlocked category): the ones whose publishability <see cref="Decide"/>
+    /// needs.</summary>
     public static IReadOnlyList<long> FieldSuppliers(AppDisplay current, long sourceId) =>
+        FieldSuppliers(current).Where(s => s != sourceId).ToList();
+
+    /// <summary>Every source, other than the provider, that supplied a stored tracked field: the ones whose publishability
+    /// <see cref="Withhold"/> needs besides the provider's.</summary>
+    public static IReadOnlyList<long> FieldSuppliers(AppDisplay current) =>
         new[]
             {
                 current.Subtitle is null ? null : current.SubtitleSourceId,
                 current.Description is null ? null : current.DescriptionSourceId,
                 current.IconUrl is null ? null : current.IconSourceId,
+                current.DeveloperId is null ? null : current.DeveloperSourceId,
+                current.CategoryLocked || current.Category == AppCategory.Unknown ? null : current.CategorySourceId,
             }
-            .Where(id => id is { } s && s != sourceId && s != current.DisplaySourceId).Select(id => id!.Value).Distinct().Order().ToList();
+            .Where(id => id is { } s && s != current.DisplaySourceId).Select(id => id!.Value).Distinct().Order().ToList();
 
     /// <summary>The screenshot set to store after <paramref name="decision"/>, or null to leave the stored set as it
     /// is. One set per application, tagged with the source that supplied it.</summary>

@@ -39,9 +39,30 @@ public static class ApplicationTagSync
 
         // Every tag some source was recorded for, before or after this observation: only those are managed here.
         var managed = attributions.Select(a => a.TagId).Concat(added).ToHashSet();
-        if (managed.Count == 0) return 0;
         var after = attributions.Where(a => a.SourceId != sourceId).Concat(tagIds.Select(t => (TagId: t, SourceId: sourceId))).ToList();
+        return await PublishAsync(c, tx, appId, after, managed, (sourceId, sourcePublishable), ct);
+    }
 
+    /// <summary>
+    /// Brings the published tags of <paramref name="appId"/> in line with its recorded attributions and the sources'
+    /// publishability as it is now, without an observation: after a source became publishable or stopped being so
+    /// (<see cref="SourcePublicationSweep"/>). Runs in a transaction that holds the application's bundle lock. Returns the
+    /// number of published tags added or removed.
+    /// </summary>
+    public static async Task<int> ReconcileAsync(MySqlConnection c, MySqlTransaction tx, long appId, CancellationToken ct)
+    {
+        var attributions = (await c.QueryAsync<(int TagId, long SourceId)>(new CommandDefinition(
+            "SELECT TagId, SourceId FROM ApplicationTagSources WHERE ApplicationId = @appId", new { appId }, tx, cancellationToken: ct))).ToList();
+        return await PublishAsync(c, tx, appId, attributions, attributions.Select(a => a.TagId).ToHashSet(), null, ct);
+    }
+
+    /// <summary>Makes the published managed tags of <paramref name="appId"/> those of <paramref name="after"/> that a
+    /// counting source states. <paramref name="observer"/>: the observing source, with its publishability as its batch
+    /// read it (null: every source as stored).</summary>
+    private static async Task<int> PublishAsync(MySqlConnection c, MySqlTransaction tx, long appId, IReadOnlyList<(int TagId, long SourceId)> after,
+        HashSet<int> managed, (long Id, bool Publishable)? observer, CancellationToken ct)
+    {
+        if (managed.Count == 0) return 0;
         var listing = (await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState)>(new CommandDefinition("""
             SELECT DISTINCT s.Id, s.Status, s.TrustState, s.RightsState
             FROM Variants v
@@ -50,8 +71,8 @@ public static class ApplicationTagSync
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
             """, new { appId }, tx, cancellationToken: ct)))
-            .Select(s => (s.Id, Publishable: s.Id == sourceId
-                ? sourcePublishable
+            .Select(s => (s.Id, Publishable: observer is { } o && s.Id == o.Id
+                ? o.Publishable
                 : PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
                     EnumText.Parse<RightsState>(s.RightsState))))
             .ToList();

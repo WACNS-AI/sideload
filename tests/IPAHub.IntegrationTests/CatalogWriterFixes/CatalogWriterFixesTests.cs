@@ -340,4 +340,177 @@ public sealed class CatalogWriterFixesTests(MySqlFixture db) : IClassFixture<MyS
         await ApplyAsync(src, Listing(bundle, Ver(url)));
         Assert.Equal([admin], await TagsAsync(bundle));
     }
+
+    // ------------------------------------------------------------------ developer and category of a blocked filler
+
+    private sealed class DeveloperCategoryRow
+    {
+        public long? DeveloperId { get; set; }
+        public string Category { get; set; } = "";
+        public long? DeveloperSourceId { get; set; }
+        public long? CategorySourceId { get; set; }
+    }
+
+    private Task<DeveloperCategoryRow?> DeveloperCategoryAsync(string bundle) => SingleAsync<DeveloperCategoryRow>("""
+        SELECT DeveloperId, Category, DeveloperSourceId, CategorySourceId FROM Applications WHERE CanonicalBundleId = @bundle
+        """, new { bundle });
+
+    [MySqlFact]
+    public async Task Developer_and_category_filled_by_a_source_that_is_later_blocked_are_dropped_when_the_provider_refreshes()
+    {
+        var provider = await SourceAsync();
+        var filler = await SourceAsync();
+        var bundle = Unique("devcat");
+        var developerKey = Token();
+        var providerDoc = Listing(bundle, Ver($"https://dl.example.com/{bundle}/p.ipa")) with { Category = AppCategory.Unknown };
+
+        await ApplyAsync(provider, providerDoc);
+        await ApplyAsync(filler, Listing(bundle, Ver($"https://cdn.example.com/{bundle}/f.ipa")) with
+        {
+            Developer = "Filler Developer " + developerKey,
+            DeveloperKey = developerKey,
+            Category = AppCategory.Games,
+        });
+        var d = (await DeveloperCategoryAsync(bundle))!;
+        Assert.NotNull(d.DeveloperId);
+        Assert.Equal(("Games", filler.Id, filler.Id), (d.Category, d.DeveloperSourceId!.Value, d.CategorySourceId!.Value));
+        Assert.Equal(AppCategory.Games, (await SnapshotAppAsync(bundle))!.Category);
+
+        await ExecuteAsync("UPDATE Sources SET TrustState = 'Blocked' WHERE Id = @id", new { id = filler.Id });
+
+        Assert.True((await ApplyAsync(provider, providerDoc)).CatalogChanged);
+        d = (await DeveloperCategoryAsync(bundle))!;
+        Assert.Equal(((long?)null, "Unknown"), (d.DeveloperId, d.Category));
+        Assert.Equal(((long?)null, (long?)null), (d.DeveloperSourceId, d.CategorySourceId));
+        var app = (await SnapshotAppAsync(bundle))!;
+        Assert.Null(app.Developer);
+        Assert.Equal(AppCategory.Unknown, app.Category);
+        Assert.False((await ApplyAsync(provider, providerDoc)).CatalogChanged);
+    }
+
+    // ------------------------------------------------------------------ an admin-set value under a filler
+
+    [MySqlFact]
+    public async Task A_value_no_longer_attributed_to_the_filler_survives_its_changed_refresh()
+    {
+        // The contract the admin correction relies on: a corrected field is attributed to the provider (source NULL), so the
+        // filler's next changed document does not overwrite it.
+        var provider = await SourceAsync();
+        var filler = await SourceAsync();
+        var bundle = Unique("admin");
+        await ApplyAsync(provider, Listing(bundle, Ver($"https://dl.example.com/{bundle}/p.ipa")));
+        var fillerDoc = Listing(bundle, Ver($"https://cdn.example.com/{bundle}/f.ipa"));
+        await ApplyAsync(filler, fillerDoc with { Description = "Filler description" });
+        Assert.Equal(filler.Id, (await DisplayAsync(bundle))!.DescriptionSourceId);
+
+        await ExecuteAsync("UPDATE Applications SET Description = 'Admin description', DescriptionSourceId = NULL WHERE CanonicalBundleId = @bundle",
+            new { bundle });
+        await ApplyAsync(filler, fillerDoc with { Description = "Filler description, second edition" });
+        await ApplyAsync(filler, fillerDoc);
+
+        var d = (await DisplayAsync(bundle))!;
+        Assert.Equal(("Admin description", (long?)null), (d.Description, d.DescriptionSourceId));
+    }
+
+    // ------------------------------------------------------------------ corrections against unpublishable co-listers
+
+    [MySqlFact]
+    public async Task The_only_publishable_source_of_a_version_corrects_what_a_blocked_source_stated_first()
+    {
+        var provider = await SourceAsync();
+        var first = await SourceAsync();
+        var mirror = await SourceAsync();
+        var bundle = Unique("colister");
+        // The provider lists another version only, so the mirror is not the version's authority by display.
+        await ApplyAsync(provider, Listing(bundle, Ver($"https://dl.example.com/{bundle}/2.0.ipa") with { VersionRaw = "2.0" }));
+        await ApplyAsync(first, Listing(bundle, Ver($"https://first.example.com/{bundle}/1.0.ipa", Nov1, "14.0", "Wrong notes")));
+        var mirrorDoc = Listing(bundle, Ver($"https://mirror.example.com/{bundle}/1.0.ipa", Nov1, "16.0", "Right notes"));
+
+        // Both publishable: neither overrides the other.
+        await ApplyAsync(mirror, mirrorDoc);
+        Assert.False((await ApplyAsync(mirror, mirrorDoc)).CatalogChanged);
+        Assert.Equal(("14.0", "Wrong notes"), await VersionMetadataAsync(bundle, "1.0"));
+
+        await ExecuteAsync("UPDATE Sources SET TrustState = 'Blocked' WHERE Id = @id", new { id = first.Id });
+        Assert.True((await ApplyAsync(mirror, mirrorDoc)).CatalogChanged);
+        Assert.Equal(("16.0", "Right notes"), await VersionMetadataAsync(bundle, "1.0"));
+
+        // The blocked source stating its values again changes nothing.
+        await ApplyAsync(first, Listing(bundle, Ver($"https://first.example.com/{bundle}/1.0.ipa", Nov1, "14.0", "Wrong notes")));
+        Assert.Equal(("16.0", "Right notes"), await VersionMetadataAsync(bundle, "1.0"));
+    }
+
+    private async Task<(string? MinOS, string? Changelog)> VersionMetadataAsync(string bundle, string version)
+    {
+        var v = (await SingleAsync<VersionRow>("""
+            SELECT ver.ReleaseDate, ver.MinOS, ver.Changelog FROM Versions ver JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Applications a ON a.Id = v.ApplicationId WHERE a.CanonicalBundleId = @bundle AND ver.VersionRaw = @version
+            """, new { bundle, version }))!;
+        return (v.MinOS, v.Changelog);
+    }
+
+    // ------------------------------------------------------------------ re-evaluation without an observation
+
+    [MySqlFact]
+    public async Task The_sweep_withdraws_what_a_blocked_source_supplied_without_waiting_for_an_observation_and_restores_its_tags()
+    {
+        var provider = await SourceAsync();
+        var filler = await SourceAsync();
+        var bundle = Unique("sweep");
+        var (games, tweaked) = (Token(), Token());
+        var developerKey = Token();
+        await ApplyAsync(provider, Listing(bundle, Ver($"https://dl.example.com/{bundle}/p.ipa")) with { Tags = [games] });
+        await ApplyAsync(filler, Listing(bundle, Ver($"https://cdn.example.com/{bundle}/f.ipa")) with
+        {
+            Description = "Filler description",
+            IconUrl = "https://img.example.com/sweep.png",
+            Developer = "Sweep Developer " + developerKey,
+            DeveloperKey = developerKey,
+            Tags = [tweaked],
+        });
+        Assert.Equal(new[] { games, tweaked }.Order(), await TagsAsync(bundle));
+
+        await ExecuteAsync("UPDATE Sources SET TrustState = 'Blocked' WHERE Id = @id", new { id = filler.Id });
+        var revision = await RevisionAsync();
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, await SourcePublicationSweep.ApplyAsync(db.Db, filler.Id, _clock.GetUtcNow(), CancellationToken.None));
+
+        Assert.True(await RevisionAsync() > revision);
+        var d = (await DisplayAsync(bundle))!;
+        Assert.Equal((null, null, provider.Id), (d.Description, d.IconUrl, d.DisplaySourceId!.Value));
+        Assert.Null((await DeveloperCategoryAsync(bundle))!.DeveloperId);
+        Assert.Equal([games], await TagsAsync(bundle));
+        var app = (await SnapshotAppAsync(bundle))!;
+        Assert.Null(app.Description);
+        Assert.Null(app.Developer);
+        Assert.Equal([games], app.Tags);
+
+        // Idempotent.
+        revision = await RevisionAsync();
+        Assert.Equal(0, await SourcePublicationSweep.ApplyAsync(db.Db, filler.Id, _clock.GetUtcNow(), CancellationToken.None));
+        Assert.Equal(revision, await RevisionAsync());
+
+        // Unblocked: its tags count again (its display values come back with its next fill).
+        await ExecuteAsync("UPDATE Sources SET TrustState = 'Unreviewed' WHERE Id = @id", new { id = filler.Id });
+        Assert.Equal(1, await SourcePublicationSweep.ApplyAsync(db.Db, filler.Id, _clock.GetUtcNow(), CancellationToken.None));
+        Assert.Equal(new[] { games, tweaked }.Order(), await TagsAsync(bundle));
+    }
+
+    [MySqlFact]
+    public async Task The_sweep_leaves_the_values_of_a_publishable_source_and_of_applications_it_does_not_touch()
+    {
+        var provider = await SourceAsync();
+        var filler = await SourceAsync();
+        var bundle = Unique("sweepkeep");
+        await ApplyAsync(provider, Listing(bundle, Ver($"https://dl.example.com/{bundle}/p.ipa")));
+        await ApplyAsync(filler, Listing(bundle, Ver($"https://cdn.example.com/{bundle}/f.ipa")) with { Description = "Filler description" });
+
+        Assert.Equal(0, await SourcePublicationSweep.ApplyAsync(db.Db, filler.Id, _clock.GetUtcNow(), CancellationToken.None));
+        Assert.Equal("Filler description", (await DisplayAsync(bundle))!.Description);
+
+        // Blocking the provider withholds the whole display at read time; its own values are not the sweep's to drop.
+        await ExecuteAsync("UPDATE Sources SET TrustState = 'Blocked' WHERE Id = @id", new { id = provider.Id });
+        Assert.Equal(0, await SourcePublicationSweep.ApplyAsync(db.Db, provider.Id, _clock.GetUtcNow(), CancellationToken.None));
+        Assert.Equal("Filler description", (await DisplayAsync(bundle))!.Description);
+    }
 }
