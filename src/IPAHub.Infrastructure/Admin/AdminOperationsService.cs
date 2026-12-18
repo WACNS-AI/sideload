@@ -455,14 +455,11 @@ public sealed class AdminOperationsService(
 
     // ------------------------------------------------------------------ notifications and backups (read only)
 
-    public async Task<IReadOnlyList<NotificationChannelDto>> ListNotificationChannelsAsync(CancellationToken ct)
-    {
-        await using var c = await db.OpenAsync(ct);
-        var rows = await c.QueryAsync<(long Id, string Kind, string Name, string SecretRef, string? Target, bool IsEnabled)>(new CommandDefinition(
-            "SELECT Id, Kind, Name, SecretRef, Target, IsEnabled FROM NotificationChannels ORDER BY Id", cancellationToken: ct));
-        return rows.Select(r => new NotificationChannelDto(r.Id, AdminValidation.Canonical(r.Kind, NotificationChannelKinds.All), r.Name, r.SecretRef, r.Target,
-            r.IsEnabled)).ToList();
-    }
+    /// <summary>The notification channels as <see cref="ChannelDto"/> (GET /notifications, the alias of
+    /// GET /notifications/channels). Secrets are never read here; changes go through
+    /// <see cref="Notifications.NotificationChannelService"/>.</summary>
+    public Task<IReadOnlyList<ChannelDto>> ListNotificationChannelsAsync(CancellationToken ct) =>
+        Notifications.NotificationChannelService.ListChannelsAsync(db, ct);
 
     public async Task<IReadOnlyList<BackupDto>> ListBackupsAsync(int? limit, CancellationToken ct)
     {

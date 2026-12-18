@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using Dapper;
+using IPAHub.Infrastructure.Notifications;
 using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -172,14 +173,26 @@ public sealed class MySqlDatabaseProbe(Db db) : IDatabaseProbe
     }
 }
 
+/// <summary>
+/// A database channel the outage alerter may notify, as read while the database was reachable: its encrypted stored
+/// secret and/or its legacy SecretRef. <see cref="Id"/> is null when the store does not know channel ids.
+/// </summary>
+public sealed record AlertChannelRecord(long? Id, string Kind, string? SecretRef, string? Target, byte[]? SecretCiphertext);
+
 /// <summary>What the outage alerter needs from the database while it is reachable.</summary>
 public interface IDatabaseAlertStore
 {
-    /// <summary>Enabled channels with an enabled subscription that a critical database incident would notify.</summary>
+    /// <summary>Enabled channels with an enabled subscription that a critical database incident would notify, that have
+    /// a SecretRef (channels with only a stored secret are listed by <see cref="ListAlertChannelRecordsAsync"/>).</summary>
     Task<IReadOnlyList<DatabaseAlertChannel>> ListAlertChannelsAsync(CancellationToken ct);
 
     /// <summary>Records a finished outage as a resolved incident (no outbox rows: it was notified directly).</summary>
     Task RecordOutageAsync(DatabaseOutage outage, CancellationToken ct);
+
+    /// <summary>The same channels with their ids and encrypted stored secrets. Stores without stored secrets list
+    /// <see cref="ListAlertChannelsAsync"/>.</summary>
+    async Task<IReadOnlyList<AlertChannelRecord>> ListAlertChannelRecordsAsync(CancellationToken ct) =>
+        (await ListAlertChannelsAsync(ct)).Select(c => new AlertChannelRecord(null, c.Kind, c.SecretRef, c.Target, null)).ToList();
 }
 
 public sealed record DatabaseProbeResult(DatabaseState State, string? Error, int Sent, int Failed);
@@ -188,8 +201,11 @@ public sealed record DatabaseProbeResult(DatabaseState State, string? Error, int
 /// Probes the database and notifies the configured channels directly (no outbox, no MySQL) when it has been unreachable
 /// for <see cref="DatabaseAlertOptions.FailuresToAlert"/> consecutive probes, with reminders and a recovery message
 /// (spec §15). Channels: <see cref="DatabaseAlertOptions.Channels"/> from configuration plus, when enabled, the incident
-/// channels from the database, cached while it is reachable. Finished outages are recorded as resolved incidents once
-/// the database accepts writes again. Messages are fixed text: no hosts, connection strings or exception messages.
+/// channels from the database, cached while it is reachable. The cache holds the database channels with their stored
+/// secrets already decrypted (or their SecretRef fallback), so alerts go out while MySQL is down; it is refreshed every
+/// <see cref="DatabaseAlertOptions.ChannelRefreshMinutes"/> and on the next good probe after an admin change
+/// (<see cref="NotificationChannelChanges"/>). Finished outages are recorded as resolved incidents once the database
+/// accepts writes again. Messages are fixed text: no hosts, connection strings or exception messages.
 /// </summary>
 public sealed class DatabaseOutageAlerter(
     IDatabaseProbe probe,
@@ -197,13 +213,25 @@ public sealed class DatabaseOutageAlerter(
     NotificationSender sender,
     IOptionsMonitor<DatabaseAlertOptions> options,
     TimeProvider clock,
-    ILogger<DatabaseOutageAlerter> log)
+    ILogger<DatabaseOutageAlerter> log,
+    NotificationChannelChanges? changes = null)
 {
+    /// <summary>
+    /// Where one alert goes. <see cref="Secret"/> (decrypted from the database; never logged) wins over
+    /// <see cref="SecretRef"/> (read from configuration at send time). With neither, <see cref="Error"/> says why.
+    /// </summary>
+    private sealed record AlertTarget(string Kind, string? Target, string? SecretRef, string? Secret, string? Error)
+    {
+        public override string ToString() => $"AlertTarget {{ Kind = {Kind}, Target = {Target}, SecretRef = {SecretRef}, Error = {Error} }}";
+    }
+
     private readonly Lock _lock = new();
     private readonly List<DatabaseOutage> _unrecorded = [];
+    private readonly NotificationChannelChanges _changes = changes ?? NotificationChannelChanges.Shared;
     private DatabaseOutageTracker? _tracker;
-    private IReadOnlyList<DatabaseAlertChannel> _cachedChannels = [];
+    private IReadOnlyList<KeyValuePair<string, AlertTarget>> _cachedChannels = [];
     private DateTimeOffset? _channelsLoadedAt;
+    private long _channelsVersion;
 
     public DatabaseState State => Tracker().State;
 
@@ -248,7 +276,7 @@ public sealed class DatabaseOutageAlerter(
             DeliveryResult result;
             try
             {
-                result = await sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
+                result = await SendAsync(channel, body, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -292,11 +320,15 @@ public sealed class DatabaseOutageAlerter(
             return;
         }
 
-        if (_channelsLoadedAt is { } loaded && now - loaded < TimeSpan.FromMinutes(Math.Clamp(o.ChannelRefreshMinutes, 1, 1440)) && now >= loaded) return;
+        var version = _changes.Version;
+        if (_channelsLoadedAt is { } loaded && version == _channelsVersion
+            && now - loaded < TimeSpan.FromMinutes(Math.Clamp(o.ChannelRefreshMinutes, 1, 1440)) && now >= loaded) return;
         try
         {
-            _cachedChannels = await store.ListAlertChannelsAsync(ct);
+            var records = await store.ListAlertChannelRecordsAsync(ct);
+            _cachedChannels = records.Select(Resolve).OfType<KeyValuePair<string, AlertTarget>>().ToList();
             _channelsLoadedAt = now;
+            _channelsVersion = version;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -305,16 +337,60 @@ public sealed class DatabaseOutageAlerter(
         }
     }
 
-    private Dictionary<string, DatabaseAlertChannel> Channels(DatabaseAlertOptions o)
+    /// <summary>
+    /// A database channel as it will be used during an outage. A stored secret is decrypted now (the key ring is local,
+    /// but a cached plaintext also survives a key ring that becomes unreadable later) and keys the channel by its id, so
+    /// changing the secret does not re-send "Down". A channel with only a SecretRef keeps the configuration key, so it
+    /// dedupes with an identical configured channel.
+    /// </summary>
+    private KeyValuePair<string, AlertTarget>? Resolve(AlertChannelRecord r)
     {
-        var all = new Dictionary<string, DatabaseAlertChannel>(StringComparer.Ordinal);
-        foreach (var ch in o.Channels.Concat(o.UseDatabaseChannels ? _cachedChannels : []))
+        if (string.IsNullOrWhiteSpace(r.Kind)) return null;
+        if (r.SecretCiphertext is { Length: > 0 } && r.Id is { } id)
+        {
+            var key = "db:" + id.ToString(CultureInfo.InvariantCulture);
+            var stored = sender.Secrets.Resolve(r.SecretCiphertext, null);
+            if (stored.Value is not null) return new(key, new AlertTarget(r.Kind, r.Target, null, stored.Value, null));
+            if (!string.IsNullOrWhiteSpace(r.SecretRef))
+            {
+                log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted; database alerts use its configuration fallback", id);
+                return new(key, new AlertTarget(r.Kind, r.Target, r.SecretRef, null, null));
+            }
+
+            log.LogWarning("The stored secret of notification channel {ChannelId} cannot be decrypted and it has no fallback; enter the secret again", id);
+            return new(key, new AlertTarget(r.Kind, r.Target, null, null, NotificationSecretErrors.Undecryptable));
+        }
+
+        if (string.IsNullOrWhiteSpace(r.SecretRef)) return null;
+        return new(ChannelKey(r.Kind, r.SecretRef, r.Target), new AlertTarget(r.Kind, r.Target, r.SecretRef, null, null));
+    }
+
+    private Dictionary<string, AlertTarget> Channels(DatabaseAlertOptions o)
+    {
+        var all = ConfiguredChannels(o);
+        if (o.UseDatabaseChannels)
+            foreach (var (key, target) in _cachedChannels)
+                all.TryAdd(key, target);
+        return all;
+    }
+
+    private static Dictionary<string, AlertTarget> ConfiguredChannels(DatabaseAlertOptions o)
+    {
+        var all = new Dictionary<string, AlertTarget>(StringComparer.Ordinal);
+        foreach (var ch in o.Channels)
         {
             if (ch is null || string.IsNullOrWhiteSpace(ch.Kind) || string.IsNullOrWhiteSpace(ch.SecretRef)) continue;
-            all.TryAdd(ChannelKey(ch), ch);
+            all.TryAdd(ChannelKey(ch), new AlertTarget(ch.Kind, ch.Target, ch.SecretRef, null, null));
         }
 
         return all;
+    }
+
+    private Task<DeliveryResult> SendAsync(AlertTarget channel, string body, CancellationToken ct)
+    {
+        if (channel.Secret is not null) return sender.SendWithSecretAsync(channel.Kind, channel.Secret, channel.Target, body, ct);
+        if (channel.SecretRef is not null) return sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
+        return Task.FromResult(new DeliveryResult(false, channel.Error ?? NotificationSecretErrors.Missing));
     }
 
     /// <summary>
@@ -372,18 +448,14 @@ public sealed class DatabaseOutageAlerter(
         var eventType = kind == OutageMessageKind.Recovered ? NotificationEvents.IncidentResolved : NotificationEvents.IncidentOpened;
         var body = NotificationText.ForIncident(eventType, IncidentKinds.DatabaseUnavailable, IncidentSeverity.Critical, title, now).Body;
 
-        var channels = new Dictionary<string, DatabaseAlertChannel>(StringComparer.Ordinal);
-        foreach (var ch in o.Channels)
-            if (ch is not null && !string.IsNullOrWhiteSpace(ch.Kind) && !string.IsNullOrWhiteSpace(ch.SecretRef))
-                channels.TryAdd(ChannelKey(ch), ch);
-
+        var channels = ConfiguredChannels(o);
         int sent = 0, failed = 0;
         foreach (var channel in channels.Values)
         {
             DeliveryResult result;
             try
             {
-                result = await sender.SendAsync(channel.Kind, channel.SecretRef, channel.Target, body, ct);
+                result = await SendAsync(channel, body, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -401,8 +473,10 @@ public sealed class DatabaseOutageAlerter(
         return new DatabaseProbeResult(state, category, sent, failed);
     }
 
-    internal static string ChannelKey(DatabaseAlertChannel ch) =>
-        string.Join('\u001f', ch.Kind.Trim().ToLowerInvariant(), ch.SecretRef.Trim(), ch.Target?.Trim() ?? "");
+    internal static string ChannelKey(DatabaseAlertChannel ch) => ChannelKey(ch.Kind, ch.SecretRef, ch.Target);
+
+    private static string ChannelKey(string kind, string secretRef, string? target) =>
+        string.Join('\u001f', kind.Trim().ToLowerInvariant(), secretRef.Trim(), target?.Trim() ?? "");
 
     internal static string Body(OutageMessageKind kind, DatabaseOutageTracker tracker, DateTimeOffset now)
     {

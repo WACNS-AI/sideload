@@ -153,7 +153,7 @@ public static class AdminEndpoints
                 AdminHttp.ToHttp(await svc.UpdateSettingAsync(body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Owner);
 
-        g.MapGet("/notifications", async (AdminOperationsService svc, CancellationToken ct) => Results.Ok(await svc.ListNotificationChannelsAsync(ct)));
+        AdminNotificationEndpoints.MapNotifications(g);
 
         g.MapGet("/backups", async (int? limit, AdminOperationsService svc, CancellationToken ct) => Results.Ok(await svc.ListBackupsAsync(limit, ct)));
     }
