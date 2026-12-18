@@ -183,24 +183,73 @@ public class InstallerExporterTests
 
     // ------------------------------------------------------------------ unknown values are never invented
 
-    [Fact]
-    public void Sidestore_leaves_out_undated_versions_instead_of_inventing_dates()
+    [Theory]
+    [InlineData("altstore")]
+    [InlineData("altstore-full")]
+    [InlineData("sidestore")]
+    public void Date_required_formats_write_the_release_date_else_the_first_seen_date_and_never_invent_one(string key)
     {
-        var root = ExportFixtures.Parse(ExportFixtures.Export(new SideStoreExporter()));
-        Assert.DoesNotContain("No Icon Tool", Names(root)); // its only version has no date
+        var root = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key)));
         foreach (var app in root.GetProperty("apps").EnumerateArray())
-        foreach (var v in app.GetProperty("versions").EnumerateArray())
-            Assert.True(v.TryGetProperty("date", out _));
-
-        var mixed = ExportFixtures.Apps[0] with
         {
-            Versions = [ExportFixtures.Apps[0].Versions[0], ExportFixtures.Apps[0].Versions[1] with { ReleaseDate = null }],
-        };
-        var one = ExportFixtures.Parse(ExportFixtures.Export(new SideStoreExporter(), [mixed]));
-        Assert.Equal(1, one.GetProperty("apps")[0].GetProperty("versions").GetArrayLength());
+            Assert.True(app.TryGetProperty("versionDate", out _));
+            foreach (var v in app.GetProperty("versions").EnumerateArray())
+                Assert.True(v.TryGetProperty("date", out _));
+        }
+
+        // No release date: the date the catalog first saw the build stands in.
+        var tool = root.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "No Icon Tool");
+        Assert.Equal("2026-09-01T08:30:00Z", tool.GetProperty("versions")[0].GetProperty("date").GetString());
+        Assert.Equal("2026-09-01T08:30:00Z", tool.GetProperty("versionDate").GetString());
+
+        // A release date wins over the first-seen date.
+        var delta = ExportFixtures.Apps[0];
+        var seenLater = delta with { Versions = [delta.Versions[0] with { FirstSeenAt = delta.Versions[0].ReleaseDate!.Value.AddDays(3) }] };
+        var released = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), [seenLater])).GetProperty("apps")[0];
+        Assert.Equal("2026-11-20T08:30:00Z", released.GetProperty("versions")[0].GetProperty("date").GetString());
+
+        // Neither date known: the version is left out; a listing with no dated version is left out.
+        var mixed = delta with { Versions = [delta.Versions[0], delta.Versions[1] with { ReleaseDate = null, FirstSeenAt = null }] };
+        var one = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), [mixed]));
+        Assert.Equal(["1.6.2"], one.GetProperty("apps")[0].GetProperty("versions").EnumerateArray().Select(v => v.GetProperty("version").GetString()));
+        var undated = ExportFixtures.Apps[3] with { Versions = [ExportFixtures.Apps[3].Versions[0] with { FirstSeenAt = null }] };
+        Assert.Equal(0, ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), [undated])).GetProperty("apps").GetArrayLength());
     }
 
     [Theory]
+    [InlineData("livecontainer")]
+    [InlineData("feather")]
+    [InlineData("ksign")]
+    public void Date_optional_formats_write_only_a_known_release_date(string key)
+    {
+        var root = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key)));
+        var tool = root.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("name").GetString() == "No Icon Tool");
+        Assert.False(tool.GetProperty("versions")[0].TryGetProperty("date", out _)); // first seen is not a release date
+        Assert.False(tool.TryGetProperty("versionDate", out _));
+        var undated = ExportFixtures.Apps[3] with { Versions = [ExportFixtures.Apps[3].Versions[0] with { FirstSeenAt = null }] };
+        Assert.Equal(1, ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), [undated])).GetProperty("apps").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData("altstore")]
+    [InlineData("altstore-full")]
+    public void Altstore_writes_an_icon_and_a_date_on_every_listing_because_its_decoder_requires_them(string key)
+    {
+        foreach (var identity in new[] { ExportFixtures.Identity, ExportFixtures.IdentityWithoutIcon })
+        {
+            var root = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), identity: identity));
+            Assert.Equal(ExportFixtures.Apps.Count - (key == "altstore" ? 1 : 0), root.GetProperty("apps").GetArrayLength());
+            Assert.All(root.GetProperty("apps").EnumerateArray(), a =>
+            {
+                Assert.False(string.IsNullOrEmpty(a.GetProperty("iconURL").GetString()));
+                Assert.All(a.GetProperty("versions").EnumerateArray(), v => Assert.False(string.IsNullOrEmpty(v.GetProperty("date").GetString())));
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData("altstore")]
+    [InlineData("altstore-full")]
     [InlineData("sidestore")]
     [InlineData("feather")]
     public void Icon_required_formats_use_the_repository_icon_or_the_placeholder(string key)

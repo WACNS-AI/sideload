@@ -53,6 +53,29 @@ public sealed class ExportDocumentValidatorTests
     }
 
     [Fact]
+    public void A_large_single_write_is_consumed_in_slices_and_never_copied_whole()
+    {
+        // About 4 MB of small listings handed over in one span, the way a writer that never flushed would.
+        var json = new StringBuilder("""{"name":"S","identifier":"i","sourceURL":"u","apps":[""");
+        const int listings = 40_000;
+        for (var i = 0; i < listings; i++) json.Append(i == 0 ? "" : ",").Append("{\"name\":\"App\",\"description\":\"").Append('x', 80).Append("\"}");
+        json.Append("]}");
+        var bytes = Encoding.UTF8.GetBytes(json.ToString());
+        Assert.True(bytes.Length > 4_000_000);
+
+        var v = new ExportDocumentValidator(ExportDocumentShape.SourceWithApps);
+        v.Append(bytes);
+        Assert.True(v.BufferCapacity <= 4 * ExportDocumentValidator.SliceSize, $"buffer grew to {v.BufferCapacity} bytes");
+        v.Complete(listings, "repo.big.json");
+
+        // Through the pass-through stream as well.
+        var through = new ExportDocumentValidator(ExportDocumentShape.SourceWithApps);
+        using (var s = new ValidatingStream(Stream.Null, through)) s.Write(bytes);
+        Assert.True(through.BufferCapacity <= 4 * ExportDocumentValidator.SliceSize);
+        through.Complete(listings, "repo.big.json");
+    }
+
+    [Fact]
     public void Without_a_shape_only_well_formedness_is_checked()
     {
         Check("""[1,2,3]""", null, 99);

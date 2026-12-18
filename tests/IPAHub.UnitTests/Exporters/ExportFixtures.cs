@@ -21,7 +21,8 @@ internal static class ExportFixtures
 
     /// <summary>
     /// Five listings: a fully described emulator with two versions; two variants of one bundle ID (the modified one
-    /// updated more recently); a utility with no icon, no date and no size; and a game with no icon but a dated version.
+    /// updated more recently); a utility with no icon, no release date (only the date it was first seen) and no size;
+    /// and a game with no icon but a dated version.
     /// </summary>
     public static IReadOnlyList<ExportApp> Apps { get; } =
     [
@@ -90,7 +91,7 @@ internal static class ExportFixtures
             Category = AppCategory.Utilities,
             SourceIds = [2],
             UpdatedAt = D(9, 1),
-            Versions = [new ExportVersion(300, "0.9", null, null, "https://dl.example.com/noicon.ipa", null, null, null, null, 2)],
+            Versions = [new ExportVersion(300, "0.9", null, null, "https://dl.example.com/noicon.ipa", null, null, null, null, 2, FirstSeenAt: D(9, 1))],
         },
         new()
         {

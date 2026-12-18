@@ -65,15 +65,27 @@ public sealed class ExportDocumentValidator(ExportDocumentShape? shape)
         validator.Complete(expectedEntries, name);
     }
 
-    /// <summary>Feeds the next bytes of the document.</summary>
+    /// <summary>Largest slice of input copied into the buffer before it is consumed. The buffer only holds the
+    /// unfinished token at the end of what was read plus one slice, so it stays near this size however large a single
+    /// write is (it grows only for one token longer than that, e.g. a very long string).</summary>
+    internal const int SliceSize = 64 * 1024;
+
+    /// <summary>Current capacity of the internal buffer, for tests.</summary>
+    internal int BufferCapacity => _buffer.Length;
+
+    /// <summary>Feeds the next bytes of the document. A large span is consumed in bounded slices, never copied whole.</summary>
     public void Append(ReadOnlySpan<byte> data)
     {
         if (_completed) throw new InvalidOperationException("The document was already completed.");
-        if (_malformed is not null || data.IsEmpty) return;
-        if (_buffer.Length - _length < data.Length) Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + data.Length));
-        data.CopyTo(_buffer.AsSpan(_length));
-        _length += data.Length;
-        Consume(final: false);
+        while (_malformed is null && !data.IsEmpty)
+        {
+            var slice = data[..Math.Min(SliceSize, data.Length)];
+            data = data[slice.Length..];
+            if (_buffer.Length - _length < slice.Length) Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + slice.Length));
+            slice.CopyTo(_buffer.AsSpan(_length));
+            _length += slice.Length;
+            Consume(final: false);
+        }
     }
 
     /// <summary>Ends the document and throws <see cref="InvalidDataException"/> naming <paramref name="name"/> when it is

@@ -46,6 +46,27 @@ public sealed class PublicationServiceTests
     }
 
     [Fact]
+    public async Task Manifest_names_the_adapter_version_of_every_file()
+    {
+        using var h = new PublicationHarness();
+        await h.PublishChangeAsync();
+
+        var exporters = new ICatalogExporter[] { new AltStoreExporter(), new AltStoreFullExporter(), new SideStoreExporter(), new ESignExporter(), new ScarletExporter() }
+            .ToDictionary(e => e.Key);
+        var files = Read(h, "manifest.json").GetProperty("files").EnumerateArray().ToList();
+        Assert.NotEmpty(files);
+        foreach (var f in files)
+        {
+            var format = f.GetProperty("format").GetString()!;
+            var expected = format == "sources" ? PublicationService.SourcesAdapterVersion : exporters[format].AdapterVersion;
+            Assert.Equal(expected, f.GetProperty("adapterVersion").GetString());
+        }
+
+        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.json" && f.GetProperty("adapterVersion").GetString() == "altstore-export/2");
+        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.full.json" && f.GetProperty("adapterVersion").GetString() == "altstore-full-export/2");
+    }
+
+    [Fact]
     public void Edition_identifiers_are_derived_from_the_file_name()
     {
         Assert.Equal("com.wacns.sideload", new EditionDefinition("repo.json", "altstore", new ExportFilter { Key = "all" }).Identifier("com.wacns.sideload"));

@@ -16,7 +16,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter, IShapedCatalogExporter
 {
     public string Key => "esign";
-    public string AdapterVersion => "esign-export/1";
+    public string AdapterVersion => "esign-export/2";
 
     public ExportDocumentShape Shape => ExportDocumentShape.SourceWithApps;
 
@@ -38,7 +38,11 @@ public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter, IShape
 
         w.WritePropertyName("apps");
         w.WriteStartArray();
-        foreach (var app in apps) WriteApp(w, app);
+        foreach (var app in apps)
+        {
+            WriteApp(w, app);
+            ExportJson.FlushIfLarge(w);
+        }
         w.WriteEndArray();
         w.WriteEndObject();
     }

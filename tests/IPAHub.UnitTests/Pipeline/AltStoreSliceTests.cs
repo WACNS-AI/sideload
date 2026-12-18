@@ -168,7 +168,7 @@ public class AltStoreSliceTests
 
         var unique = JsonDocument.Parse(a.ToArray()).RootElement.GetProperty("apps");
         Assert.Equal(1, unique.GetArrayLength());
-        Assert.Equal("A (A Plus)", unique[0].GetProperty("name").GetString()); // newest variant kept
+        Assert.Equal("A (Plus)", unique[0].GetProperty("name").GetString()); // newest variant kept; only the label part that differs from the name
         Assert.Equal(2, JsonDocument.Parse(full.ToArray()).RootElement.GetProperty("apps").GetArrayLength());
     }
 
