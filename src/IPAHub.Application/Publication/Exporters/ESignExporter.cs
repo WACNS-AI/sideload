@@ -38,7 +38,11 @@ public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter, IShape
 
         w.WritePropertyName("apps");
         w.WriteStartArray();
-        foreach (var app in apps) WriteApp(w, app);
+        foreach (var app in apps)
+        {
+            WriteApp(w, app);
+            ExportJson.FlushIfLarge(w);
+        }
         w.WriteEndArray();
         w.WriteEndObject();
     }

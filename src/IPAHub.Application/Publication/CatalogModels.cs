@@ -1,8 +1,13 @@
+using System.Text.Json.Serialization;
 using IPAHub.Domain;
 
 namespace IPAHub.Application.Publication;
 
 /// <summary>A publishable build of one variant. Only eligible, rights-permitted links reach this type.</summary>
+/// <param name="ReleaseDate">The release date the upstream declared; null when unknown.</param>
+/// <param name="FirstSeenAt">When the catalog first saw this build (UTC); null when not known to the snapshot (snapshots
+/// stored before this field existed). It is not a release date: only formats whose clients reject a version without a
+/// date write it, as the date of an undated build (see <c>AltStoreExporter.RequireVersionDates</c>).</param>
 public sealed record ExportVersion(
     long VersionId,
     string Version,
@@ -13,7 +18,14 @@ public sealed record ExportVersion(
     string? MinOS,
     string? Sha256,
     string? Changelog,
-    long SourceId);
+    long SourceId,
+    DateTimeOffset? FirstSeenAt = null)
+{
+    /// <summary>The best known date of this build: its release date, else the date it was first seen, else null. Never
+    /// invented beyond that. Derived, so not stored with a published snapshot.</summary>
+    [JsonIgnore]
+    public DateTimeOffset? KnownDate => ReleaseDate ?? FirstSeenAt;
+}
 
 /// <summary>
 /// One listing in an export: an application variant with its versions newest-first. Distinct variants of the same

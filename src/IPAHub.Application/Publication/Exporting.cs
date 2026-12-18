@@ -13,15 +13,26 @@ public sealed record ExportFilter
     public bool VerifiedOnly { get; init; }
     public int? UpdatedWithinDays { get; init; }
     public double? MinScore { get; init; }
+    /// <summary>
+    /// Source allowlist: a listing keeps only the versions whose published link comes from one of these sources
+    /// (<see cref="ExportVersion.SourceId"/>), and is left out when none remain, so every download URL in the output
+    /// comes from an allowed source. The newest remaining version becomes the listing's latest, and the
+    /// <see cref="UpdatedWithinDays"/> and <see cref="Limit"/> recency checks use it. The snapshot holds one link per
+    /// version (the reader's preferred one), so a version whose preferred link is from another source is left out even
+    /// when an allowed source lists it too.
+    /// </summary>
     public IReadOnlySet<long>? SourceIds { get; init; }
     /// <summary>Maximum listings (most recently updated first). Null means no cap.</summary>
     public int? Limit { get; init; }
-    /// <summary>Maximum versions per listing in the output. Null keeps all.</summary>
+    /// <summary>Maximum versions per listing in the output, newest first. Null keeps all. Versions with a known date
+    /// (<see cref="ExportVersion.KnownDate"/>) fill the slots first, so a format that requires dates does not lose a
+    /// listing whose newest builds are undated while older dated ones exist; undated ones fill any slots left.</summary>
     public int? MaxVersionsPerApp { get; init; }
 
     public IReadOnlyList<ExportApp> Apply(CatalogSnapshot snapshot)
     {
         IEnumerable<ExportApp> q = snapshot.Apps;
+        if (SourceIds is { Count: > 0 } srcs) q = q.Select(a => RestrictToSources(a, srcs)).OfType<ExportApp>();
         if (Categories is { Count: > 0 } cats) q = q.Where(a => cats.Contains(a.Category));
         if (Modifications is { Count: > 0 } mods) q = q.Where(a => mods.Contains(a.Modification));
         if (VerifiedOnly) q = q.Where(a => a.Verified);
@@ -32,16 +43,38 @@ public sealed record ExportFilter
         }
 
         if (MinScore is { } min) q = q.Where(a => a.QualityScore is { } s && s >= min);
-        if (SourceIds is { Count: > 0 } srcs) q = q.Where(a => a.SourceIds.Any(srcs.Contains));
 
         q = q.OrderByDescending(a => a.Latest.ReleaseDate ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId);
         if (Limit is { } limit) q = q.Take(limit);
         var list = q.ToList();
         if (MaxVersionsPerApp is { } maxV)
-            list = list.Select(a => a.Versions.Count <= maxV ? a : a with { Versions = a.Versions.Take(maxV).ToList() }).ToList();
+            list = list.Select(a => a.Versions.Count <= maxV ? a : a with { Versions = TakeVersions(a.Versions, maxV) }).ToList();
 
         // Deterministic order for output (spec §11): by name, then id.
         return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).ToList();
+    }
+
+    /// <summary>The listing with only the versions linked from <paramref name="sources"/>, or null when none are.</summary>
+    private static ExportApp? RestrictToSources(ExportApp app, IReadOnlySet<long> sources)
+    {
+        if (app.Versions.All(v => sources.Contains(v.SourceId)))
+            return app.SourceIds.All(sources.Contains) ? app : app with { SourceIds = app.SourceIds.Where(sources.Contains).ToList() };
+        var versions = app.Versions.Where(v => sources.Contains(v.SourceId)).ToList();
+        if (versions.Count == 0) return null;
+        return app with { Versions = versions, SourceIds = app.SourceIds.Where(sources.Contains).ToList() };
+    }
+
+    /// <summary>The first <paramref name="max"/> versions, preferring dated ones, in their original (newest-first) order.</summary>
+    private static List<ExportVersion> TakeVersions(IReadOnlyList<ExportVersion> versions, int max)
+    {
+        var keep = versions.Select((v, i) => (v, i)).Where(x => x.v.KnownDate is not null).Take(max).Select(x => x.i).ToHashSet();
+        foreach (var (_, i) in versions.Select((v, i) => (v, i)).Where(x => x.v.KnownDate is null))
+        {
+            if (keep.Count >= max) break;
+            keep.Add(i);
+        }
+
+        return versions.Where((_, i) => keep.Contains(i)).ToList();
     }
 }
 

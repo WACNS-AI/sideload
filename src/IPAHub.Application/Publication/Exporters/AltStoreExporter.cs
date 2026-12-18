@@ -9,6 +9,9 @@ namespace IPAHub.Application.Publication.Exporters;
 /// SideStore, Feather, KSign and LiveContainer exports, which differ only in the hooks below (see docs/compatibility.md).
 /// AltStore requires bundle identifiers to be unique within a source, so when several variants share a bundle ID only
 /// the most recently updated one is kept here; the others remain in formats that allow duplicates.
+/// AltStore decodes <c>iconURL</c> on every app and <c>date</c> on every version as required keys, and one app that
+/// fails to decode fails the whole source, so this format always writes both (<see cref="RequireIcon"/> and
+/// <see cref="RequireVersionDates"/>); formats whose decoders tolerate them override those hooks.
 /// Real-device compatibility is not verified by this code (spec §11).
 /// </summary>
 public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter, IShapedCatalogExporter
@@ -20,14 +23,20 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
 
     protected virtual bool UniqueBundleIds => true;
 
-    /// <summary>The client fails the whole source when a version has no <c>date</c>: undated versions are left out, and
-    /// a listing with no dated version is left out of this format. Dates are never invented.</summary>
-    protected virtual bool RequireVersionDates => false;
+    /// <summary>
+    /// True: the client fails the whole source when a version has no <c>date</c> (AltStore, SideStore), so every version
+    /// carries one. The date rule: the upstream release date; when that is unknown, the date the catalog first saw the
+    /// build (<see cref="ExportVersion.FirstSeenAt"/>, which is never earlier than the real release); when neither is
+    /// known the version is left out, and a listing with no such version is left out of this format. No other date is
+    /// ever written. False: <c>date</c> is the release date and is omitted when that is unknown.
+    /// </summary>
+    protected virtual bool RequireVersionDates => true;
 
-    /// <summary>The client fails the whole source when an app has no <c>iconURL</c>: the repository icon is used as a
-    /// placeholder when configured, otherwise the generic app placeholder served by the host
-    /// (<see cref="ExportJson.PlaceholderIconUrl"/>). The listing is never left out for a missing icon.</summary>
-    protected virtual bool RequireIcon => false;
+    /// <summary>True: the client fails the whole source when an app has no <c>iconURL</c>, so an app without an icon
+    /// gets the repository icon when one is configured, otherwise the generic app placeholder served by the host
+    /// (<see cref="ExportJson.PlaceholderIconUrl"/>). The listing is never left out for a missing icon. False: the field
+    /// is omitted when the icon is unknown.</summary>
+    protected virtual bool RequireIcon => true;
 
     /// <summary>True: an unknown size is written as 0 (the client requires the field; 0 is not a plausible real size).
     /// False: the field is omitted when the size is unknown.</summary>
@@ -66,6 +75,8 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         {
             WriteApp(w, app);
             written++;
+            // Hand finished listings to the output as they are written: a whole edition can be hundreds of megabytes.
+            ExportJson.FlushIfLarge(w);
         }
 
         w.WriteEndArray();
@@ -85,9 +96,9 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         foreach (var app in apps)
         {
             var a = app;
-            if (RequireVersionDates && a.Versions.Any(v => v.ReleaseDate is null))
+            if (RequireVersionDates && a.Versions.Any(v => v.KnownDate is null))
             {
-                var dated = a.Versions.Where(v => v.ReleaseDate is not null).ToList();
+                var dated = a.Versions.Where(v => v.KnownDate is not null).ToList();
                 if (dated.Count == 0) continue;
                 a = a with { Versions = dated };
             }
@@ -107,7 +118,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         // Keep, per bundle ID, the listing updated most recently; tie-break by ids for determinism. Preserve input order.
         var keep = apps
             .GroupBy(a => BundleIdentifier.Canonical(a.BundleId))
-            .Select(g => g.OrderByDescending(a => a.Latest.ReleaseDate ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
+            .Select(g => g.OrderByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
             .Select(a => (a.ApplicationId, a.VariantId))
             .ToHashSet();
         return apps.Where(a => keep.Contains((a.ApplicationId, a.VariantId)));
@@ -141,7 +152,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
             w.WriteString("version", v.Version);
             if (v.Build is not null) w.WriteString("buildVersion", v.Build);
             WriteVersionExtras(w, v);
-            if (v.ReleaseDate is { } d) w.WriteString("date", ExportJson.Date(d));
+            if (VersionDate(v) is { } d) w.WriteString("date", ExportJson.Date(d));
             if (v.Changelog is not null) w.WriteString("localizedDescription", v.Changelog);
             w.WriteString("downloadURL", v.DownloadUrl);
             // AltStore requires size; 0 means unknown to most clients, and we never invent a value.
@@ -156,7 +167,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         // Legacy flat fields for older clients, from the latest version.
         var latest = app.Latest;
         w.WriteString("version", latest.Version);
-        if (latest.ReleaseDate is { } ld) w.WriteString("versionDate", ExportJson.Date(ld));
+        if (VersionDate(latest) is { } ld) w.WriteString("versionDate", ExportJson.Date(ld));
         WriteLatestExtras(w, latest);
         w.WriteString("downloadURL", latest.DownloadUrl);
         WriteSize(w, latest.SizeBytes);
@@ -165,6 +176,9 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         w.WriteEndObject();
         w.WriteEndObject();
     }
+
+    /// <summary>The <c>date</c> written for a version under <see cref="RequireVersionDates"/>, or null to omit it.</summary>
+    protected DateTimeOffset? VersionDate(ExportVersion v) => RequireVersionDates ? v.KnownDate : v.ReleaseDate;
 
     private void WriteSize(Utf8JsonWriter w, long? size)
     {
@@ -220,9 +234,49 @@ public static class ExportJson
 
     public static string DateOnly(DateTimeOffset d) => d.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    /// <summary>Name shown in installers: the variant label is appended so distinct mods are distinguishable.</summary>
-    public static string DisplayName(ExportApp app) =>
-        string.IsNullOrEmpty(app.VariantLabel) || app.VariantKey == "default" ? app.Name : $"{app.Name} ({app.VariantLabel})";
+    /// <summary>
+    /// Name shown in installers: the app name, plus in parentheses the part of the variant label that differs from it,
+    /// so distinct mods are distinguishable without doubling the name. Ingestion labels a variant with its own name
+    /// ("Delta") or its name and hint ("Delta – beta"): the first adds nothing ("Delta"), the second adds its hint
+    /// ("Delta (beta)"). A label that does not start with the app name (a mod listed under another name, or under a
+    /// merge target) is appended whole ("YouTube (uYou+)").
+    /// </summary>
+    public static string DisplayName(ExportApp app)
+    {
+        var label = app.VariantLabel?.Trim();
+        if (string.IsNullOrEmpty(label) || app.VariantKey == "default") return app.Name;
+        var nameKey = TextNormalizer.NameKey(app.Name);
+        if (TextNormalizer.NameKey(label) == nameKey) return app.Name;
+
+        var name = app.Name.Trim();
+        if (name.Length > 0 && label.Length > name.Length && label.StartsWith(name, StringComparison.OrdinalIgnoreCase)
+            && !char.IsLetterOrDigit(label[name.Length]))
+        {
+            // "Delta – beta" → "beta": drop the name and the separator between them.
+            var rest = label[name.Length..].TrimStart(LabelSeparators).Trim();
+            if (rest.Length >= 2 && ((rest[0] == '(' && rest[^1] == ')' && rest.Count(c => c is '(' or ')') == 2)
+                                     || (rest[0] == '[' && rest[^1] == ']' && rest.Count(c => c is '[' or ']') == 2)))
+                rest = rest[1..^1].Trim();
+            return TextNormalizer.NameKey(rest).Length == 0 ? app.Name : $"{app.Name} ({rest})";
+        }
+
+        return $"{app.Name} ({label})";
+    }
+
+    private static readonly char[] LabelSeparators = [' ', '\u2013', '\u2014', '-', ':', '|', '/', ',', '.', '\u00b7'];
+
+    /// <summary>Bytes a <see cref="Utf8JsonWriter"/> may hold before <see cref="FlushIfLarge"/> hands them to the output.</summary>
+    public const int FlushThreshold = 64 * 1024;
+
+    /// <summary>
+    /// Writes what <paramref name="w"/> has buffered to its output once it holds <see cref="FlushThreshold"/> bytes or
+    /// more. A writer over a stream otherwise keeps the whole document in one growing in-memory buffer until it is
+    /// disposed, and hands it over in a single write. Call between entries.
+    /// </summary>
+    public static void FlushIfLarge(Utf8JsonWriter w)
+    {
+        if (w.BytesPending >= FlushThreshold) w.Flush();
+    }
 
     /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
     public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";

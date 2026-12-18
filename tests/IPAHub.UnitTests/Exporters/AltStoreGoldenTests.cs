@@ -18,8 +18,8 @@ public class AltStoreGoldenTests
         // Byte-level pin of the exact serialization (property order, compact form, escaping).
         var bytes = ExportFixtures.Export(new AltStoreExporter());
         var sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
-        Assert.Equal(AltStoreSha, sha);
+        Assert.True(AltStoreSha == sha, $"The AltStore serialization changed; new SHA-256: {sha}");
     }
 
-    internal const string AltStoreSha = "f7892aac04fca26b2f7448014e8a764be2e996314f02b6bf95b5f7528566f454";
+    internal const string AltStoreSha = "e0fefd7acbe76ce67787e18231626515cc2c61be05e9177cf9f07e03f1885c8f";
 }

@@ -126,7 +126,8 @@ public sealed class CustomExportServiceTests : IDisposable
         Assert.Equal(["Delta", "YouTube"], scored);
         var fromTwo = Json(await _service.GetAsync(Q("ksign", "sources=2"), CancellationToken.None)).GetProperty("apps").EnumerateArray()
             .Select(a => a.GetProperty("name").GetString()).ToList();
-        Assert.Equal(["No Icon Tool", "Pixel Quest", "YouTube (uYou+)"], fromTwo);
+        // Pixel Quest is listed by sources 1 and 2, but its only published link is source 1's: it is not served from 2.
+        Assert.Equal(["No Icon Tool", "YouTube (uYou+)"], fromTwo);
     }
 
     [Fact]

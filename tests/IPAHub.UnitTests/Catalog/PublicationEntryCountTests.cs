@@ -101,7 +101,7 @@ public sealed class PublicationEntryCountTests : IDisposable
         Assert.Equal(4, counts["repo.json"]);           // one of the two YouTube variants (unique bundle ids)
         Assert.Equal(5, counts["repo.full.json"]);      // duplicates allowed
         Assert.Equal(5, counts["repo.feather.json"]);   // icon required: placeholder icon, nothing dropped; duplicates allowed
-        Assert.Equal(3, counts["repo.sidestore.json"]); // dated versions required (the undated tool is dropped), unique bundle ids
+        Assert.Equal(4, counts["repo.sidestore.json"]); // dates required (the tool's first-seen date stands in), unique bundle ids
         Assert.Equal(5, counts["repo.esign.json"]);
         Assert.Equal(5, counts["repo.scarlet.json"]);
         Assert.Equal(5, counts["repo.plain.json"]);

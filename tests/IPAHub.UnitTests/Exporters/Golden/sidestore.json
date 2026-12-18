@@ -47,6 +47,27 @@
       "appPermissions": {}
     },
     {
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
+      "developerName": "Unknown",
+      "localizedDescription": "No Icon Tool",
+      "iconURL": "https://hub.example.com/icon.png",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.9",
+          "date": "2026-09-01T08:30:00Z",
+          "downloadURL": "https://dl.example.com/noicon.ipa",
+          "size": 0
+        }
+      ],
+      "version": "0.9",
+      "versionDate": "2026-09-01T08:30:00Z",
+      "downloadURL": "https://dl.example.com/noicon.ipa",
+      "size": 0,
+      "appPermissions": {}
+    },
+    {
       "name": "Pixel Quest",
       "bundleIdentifier": "com.example.pixelquest",
       "developerName": "Pixel Co",

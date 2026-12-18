@@ -183,7 +183,7 @@ public sealed class PublicationService(
                 WriteSourcesFile(staging, snapshot, files);
                 // Custom repositories are built from the catalog a generation was published with (spec §11).
                 PublishedCatalogSnapshot.WriteTo(staging, snapshot);
-                WriteManifest(staging, snapshot, generation, files, out manifestHash);
+                WriteManifest(staging, snapshot, generation, files, AdapterVersionOf, out manifestHash);
                 staging.Seal();
             }
 
@@ -436,6 +436,7 @@ public sealed class PublicationService(
                 if (src.QualityScore is { } q) w.WriteNumber("qualityScore", q);
                 else w.WriteNull("qualityScore");
                 w.WriteEndObject();
+                Exporters.ExportJson.FlushIfLarge(w);
             }
 
             w.WriteEndArray();
@@ -451,8 +452,16 @@ public sealed class PublicationService(
 
     private const string SourcesFormat = "sources";
 
+    /// <summary>Adapter version recorded in manifest.json for <c>sources.json</c>.</summary>
+    public const string SourcesAdapterVersion = "sources-export/1";
+
+    /// <summary>The adapter version (spec §11 "explicit adapter versions") of the writer of a file of the given format:
+    /// the exporter's <see cref="ICatalogExporter.AdapterVersion"/>, or <see cref="SourcesAdapterVersion"/>.</summary>
+    private string? AdapterVersionOf(string format) =>
+        format == SourcesFormat ? SourcesAdapterVersion : _exporters.TryGetValue(format, out var e) ? e.AdapterVersion : null;
+
     private static void WriteManifest(IPublicationStaging staging, CatalogSnapshot snapshot, string generation, List<PublicationFileRecord> files,
-        out string manifestHash)
+        Func<string, string?> adapterVersion, out string manifestHash)
     {
         var sb = new StringBuilder();
         foreach (var f in files.OrderBy(f => f.Path, StringComparer.Ordinal)) sb.Append(f.Path).Append(' ').Append(f.Sha256).Append('\n');
@@ -474,6 +483,7 @@ public sealed class PublicationService(
                 w.WriteStartObject();
                 w.WriteString("path", f.Path);
                 w.WriteString("format", f.Format);
+                if (adapterVersion(f.Format) is { } av) w.WriteString("adapterVersion", av);
                 w.WriteString("filter", f.FilterKey);
                 w.WriteNumber("size", f.SizeBytes);
                 w.WriteString("sha256", f.Sha256);

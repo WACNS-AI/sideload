@@ -59,7 +59,11 @@ public sealed class ScarletExporter : ICatalogExporter, IShapedCatalogExporter
             if (!bySection.Contains(section)) continue;
             w.WritePropertyName(section);
             w.WriteStartArray();
-            foreach (var app in bySection[section]) WriteItem(w, app);
+            foreach (var app in bySection[section])
+            {
+                WriteItem(w, app);
+                ExportJson.FlushIfLarge(w);
+            }
             w.WriteEndArray();
         }
 
