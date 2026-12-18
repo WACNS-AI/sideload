@@ -14,7 +14,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class LiveContainerExporter : AltStoreExporter
 {
     public override string Key => "livecontainer";
-    public override string AdapterVersion => "livecontainer-export/1";
+    public override string AdapterVersion => "livecontainer-export/2";
     protected override bool UniqueBundleIds => false;
     protected override bool UnknownSizeAsZero => false;
     protected override bool RequireVersionDates => false;

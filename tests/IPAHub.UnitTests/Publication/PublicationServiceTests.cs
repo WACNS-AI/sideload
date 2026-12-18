@@ -62,8 +62,8 @@ public sealed class PublicationServiceTests
             Assert.Equal(expected, f.GetProperty("adapterVersion").GetString());
         }
 
-        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.json" && f.GetProperty("adapterVersion").GetString() == "altstore-export/1");
-        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.full.json" && f.GetProperty("adapterVersion").GetString() == "altstore-full-export/1");
+        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.json" && f.GetProperty("adapterVersion").GetString() == "altstore-export/2");
+        Assert.Contains(files, f => f.GetProperty("path").GetString() == "repo.full.json" && f.GetProperty("adapterVersion").GetString() == "altstore-full-export/2");
     }
 
     [Fact]

@@ -14,6 +14,6 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class AltStoreFullExporter : AltStoreExporter
 {
     public override string Key => "altstore-full";
-    public override string AdapterVersion => "altstore-full-export/1";
+    public override string AdapterVersion => "altstore-full-export/2";
     protected override bool UniqueBundleIds => false;
 }

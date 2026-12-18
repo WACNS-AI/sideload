@@ -15,7 +15,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class ScarletExporter : ICatalogExporter, IShapedCatalogExporter
 {
     public string Key => "scarlet";
-    public string AdapterVersion => "scarlet-export/1";
+    public string AdapterVersion => "scarlet-export/2";
 
     /// <summary>Section order in the document.</summary>
     public static readonly IReadOnlyList<string> Sections = ["Games", "Emulators", "Tweaked", "Other"];

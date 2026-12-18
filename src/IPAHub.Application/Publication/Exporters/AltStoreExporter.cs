@@ -17,7 +17,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter, IShapedCatalogExporter
 {
     public virtual string Key => "altstore";
-    public virtual string AdapterVersion => "altstore-export/1";
+    public virtual string AdapterVersion => "altstore-export/2";
 
     public ExportDocumentShape Shape => ExportDocumentShape.SourceWithApps;
 

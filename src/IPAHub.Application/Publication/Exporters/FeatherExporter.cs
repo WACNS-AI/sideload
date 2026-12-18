@@ -11,7 +11,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class FeatherExporter : AltStoreExporter
 {
     public override string Key => "feather";
-    public override string AdapterVersion => "feather-export/1";
+    public override string AdapterVersion => "feather-export/2";
     protected override bool UniqueBundleIds => false;
     protected override bool RequireIcon => true;
     protected override bool UnknownSizeAsZero => false;

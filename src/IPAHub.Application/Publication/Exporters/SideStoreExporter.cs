@@ -13,7 +13,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class SideStoreExporter : AltStoreExporter
 {
     public override string Key => "sidestore";
-    public override string AdapterVersion => "sidestore-export/1";
+    public override string AdapterVersion => "sidestore-export/2";
     protected override bool UniqueBundleIds => true;
     protected override bool RequireVersionDates => true;
     protected override bool RequireIcon => true;
