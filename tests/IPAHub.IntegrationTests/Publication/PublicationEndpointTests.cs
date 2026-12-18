@@ -145,6 +145,155 @@ public sealed class PublicationEndpointTests(MySqlFixture db) : IClassFixture<My
         using var served = await client.GetAsync($"/g/{after}/repo.json");
         Assert.Equal(HttpStatusCode.OK, served.StatusCode);
     }
+
+    private static HttpRequestMessage Conditional(HttpMethod method, string url, DateTimeOffset? ifModifiedSince = null,
+        EntityTagHeaderValue? ifNoneMatch = null, string? acceptEncoding = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        if (ifModifiedSince is { } ims) req.Headers.IfModifiedSince = ims;
+        if (ifNoneMatch is not null) req.Headers.IfNoneMatch.Add(ifNoneMatch);
+        if (acceptEncoding is not null) req.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(acceptEncoding));
+        return req;
+    }
+
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage req)
+    {
+        using (req) return await client.SendAsync(req);
+    }
+
+    [MySqlFact]
+    public async Task If_modified_since_answers_304_until_a_newer_generation_goes_live()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var store = factory.Services.GetRequiredService<IPublicationStore>();
+        var g1 = NewGeneration("m1");
+        await PublishAsync(store, g1, DateTimeOffset.UtcNow, ("repo.json", "{\"m\":1}"));
+
+        using var first = await client.GetAsync("/repo.json");
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var lastModified = first.Content.Headers.LastModified!.Value;
+
+        using (var notModified = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", lastModified)))
+        {
+            Assert.Equal(HttpStatusCode.NotModified, notModified.StatusCode);
+            Assert.Empty(await notModified.Content.ReadAsByteArrayAsync());
+            Assert.Equal(first.Headers.ETag, notModified.Headers.ETag);
+            Assert.Equal(g1, Assert.Single(notModified.Headers.GetValues("X-Generation")));
+        }
+
+        // A date after Last-Modified (but not in the future) is also "not modified".
+        using (var later = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", DateTimeOffset.UtcNow)))
+            Assert.Equal(HttpStatusCode.NotModified, later.StatusCode);
+
+        // Older than the file: modified. In the future or unparsable: ignored (RFC 9110 §13.1.3).
+        using (var older = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", lastModified.AddSeconds(-1))))
+        {
+            Assert.Equal(HttpStatusCode.OK, older.StatusCode);
+            Assert.Equal("{\"m\":1}", await older.Content.ReadAsStringAsync());
+        }
+
+        using (var future = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", DateTimeOffset.UtcNow.AddDays(1))))
+            Assert.Equal(HttpStatusCode.OK, future.StatusCode);
+        using (var garbage = new HttpRequestMessage(HttpMethod.Get, "/repo.json"))
+        {
+            garbage.Headers.TryAddWithoutValidation("If-Modified-Since", "not a date");
+            using var resp = await client.SendAsync(garbage);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        }
+
+        // If-None-Match decides when present: a non-matching tag means 200 even with a satisfied If-Modified-Since.
+        using (var tagWins = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", lastModified, new EntityTagHeaderValue("\"other\""))))
+            Assert.Equal(HttpStatusCode.OK, tagWins.StatusCode);
+
+        // A new generation goes live (byte-identical content): the date says modified, the content tag still matches.
+        await Task.Delay(TimeSpan.FromMilliseconds(1100));
+        var g2 = NewGeneration("m2");
+        await PublishAsync(store, g2, DateTimeOffset.UtcNow, ("repo.json", "{\"m\":1}"));
+        using (var modified = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", lastModified)))
+        {
+            Assert.Equal(HttpStatusCode.OK, modified.StatusCode);
+            Assert.True(modified.Content.Headers.LastModified > lastModified);
+        }
+
+        using (var sameContent = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", ifNoneMatch: first.Headers.ETag)))
+            Assert.Equal(HttpStatusCode.NotModified, sameContent.StatusCode);
+
+        // Versioned URLs honour the date too.
+        using var versioned = await client.GetAsync($"/g/{g2}/repo.json");
+        Assert.Equal(HttpStatusCode.OK, versioned.StatusCode);
+        using (var versionedNotModified = await SendAsync(client,
+                   Conditional(HttpMethod.Get, $"/g/{g2}/repo.json", versioned.Content.Headers.LastModified)))
+            Assert.Equal(HttpStatusCode.NotModified, versionedNotModified.StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task A_rollback_to_an_older_generation_is_a_modification_for_if_modified_since()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var store = factory.Services.GetRequiredService<IPublicationStore>();
+        var older = NewGeneration("r1");
+        var newer = NewGeneration("r2");
+        await PublishAsync(store, older, DateTimeOffset.UtcNow, ("repo.json", "{\"r\":1}"));
+        await Task.Delay(TimeSpan.FromMilliseconds(1100));
+        await PublishAsync(store, newer, DateTimeOffset.UtcNow, ("repo.json", "{\"r\":2}"));
+
+        using var current = await client.GetAsync("/repo.json");
+        Assert.Equal("{\"r\":2}", await current.Content.ReadAsStringAsync());
+        var cachedDate = current.Content.Headers.LastModified!.Value;
+
+        // Roll back: the older generation's files were written before the client's date, but it went live after it.
+        await Task.Delay(TimeSpan.FromMilliseconds(1100));
+        store.Activate(older);
+        using var afterRollback = await SendAsync(client, Conditional(HttpMethod.Get, "/repo.json", cachedDate));
+        Assert.Equal(HttpStatusCode.OK, afterRollback.StatusCode);
+        Assert.Equal("{\"r\":1}", await afterRollback.Content.ReadAsStringAsync());
+        Assert.True(afterRollback.Content.Headers.LastModified > cachedDate);
+    }
+
+    [MySqlFact]
+    public async Task Head_sends_the_same_headers_as_get_without_a_body()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var store = factory.Services.GetRequiredService<IPublicationStore>();
+        var gen = NewGeneration("h1");
+        var body = "{\"apps\":[\"" + new string('x', 300) + "\"]}";
+        await PublishAsync(store, gen, DateTimeOffset.UtcNow, ("repo.json", body));
+
+        foreach (var url in new[] { "/repo.json", $"/g/{gen}/repo.json", "/manifest.json" })
+        foreach (var coding in new string?[] { null, "br", "gzip" })
+        {
+            using var get = await SendAsync(client, Conditional(HttpMethod.Get, url, acceptEncoding: coding));
+            using var head = await SendAsync(client, Conditional(HttpMethod.Head, url, acceptEncoding: coding));
+            Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+            Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+            var getBytes = await get.Content.ReadAsByteArrayAsync();
+            Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+
+            Assert.Equal(getBytes.LongLength, get.Content.Headers.ContentLength);
+            Assert.Equal(get.Content.Headers.ContentLength, head.Content.Headers.ContentLength);
+            Assert.Equal(get.Content.Headers.ContentType?.ToString(), head.Content.Headers.ContentType?.ToString());
+            Assert.Equal(get.Content.Headers.ContentEncoding, head.Content.Headers.ContentEncoding);
+            Assert.Equal(get.Content.Headers.LastModified, head.Content.Headers.LastModified);
+            Assert.NotNull(head.Content.Headers.LastModified);
+            Assert.Equal(get.Headers.ETag, head.Headers.ETag);
+            Assert.NotNull(head.Headers.ETag);
+            Assert.Equal(get.Headers.CacheControl, head.Headers.CacheControl);
+            Assert.Equal(get.Headers.Vary, head.Headers.Vary);
+            Assert.Equal(get.Headers.GetValues("X-Generation"), head.Headers.GetValues("X-Generation"));
+            Assert.Equal(get.Headers.GetValues("Access-Control-Allow-Origin"), head.Headers.GetValues("Access-Control-Allow-Origin"));
+            if (coding is not null) Assert.Equal(coding, Assert.Single(head.Content.Headers.ContentEncoding));
+
+            // Conditional HEAD: 304 by tag and by date, no body.
+            using var byTag = await SendAsync(client, Conditional(HttpMethod.Head, url, ifNoneMatch: get.Headers.ETag, acceptEncoding: coding));
+            Assert.Equal(HttpStatusCode.NotModified, byTag.StatusCode);
+            using var byDate = await SendAsync(client, Conditional(HttpMethod.Head, url, get.Content.Headers.LastModified, acceptEncoding: coding));
+            Assert.Equal(HttpStatusCode.NotModified, byDate.StatusCode);
+            Assert.Empty(await byDate.Content.ReadAsByteArrayAsync());
+        }
+    }
 }
 
 /// <summary>The revocation query on its own database (the maxima over ModerationActions and Sources are global).</summary>
