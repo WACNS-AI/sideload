@@ -21,9 +21,19 @@ public class IngestionServiceTests
 
     // ------------------------------------------------------------------ fakes
 
-    private sealed class Sources(SourceRecord record) : ISourceRepository
+    private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore
     {
         public SourceRecord Record { get; private set; } = record;
+        public List<string> Aliases { get; } = [];
+        public Exception? AliasFailure { get; set; }
+
+        public Task<int> AddAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
+        {
+            if (AliasFailure is not null) return Task.FromException<int>(AliasFailure);
+            Aliases.AddRange(canonicalUrls);
+            return Task.FromResult(canonicalUrls.Count);
+        }
+
         public SourceFetchUpdate? Update { get; private set; }
         public FetchHistoryRecord? History { get; private set; }
         public Task<SourceRecord?> GetAsync(long id, CancellationToken ct) => Task.FromResult<SourceRecord?>(Record);
@@ -67,6 +77,20 @@ public class IngestionServiceTests
         public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
     }
 
+    /// <summary>Reports the given redirects and then the given response, like SafeFetcher does.</summary>
+    private sealed class RedirectingFetcher(IReadOnlyList<FetchRedirect> hops, Func<FetchRequest, FetchResponse> next) : ISafeFetcher, IRedirectReportingFetcher
+    {
+        public Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct) => Task.FromResult(next(request));
+
+        public Task<FetchResponse> GetAsync(FetchRequest request, ICollection<FetchRedirect> redirects, CancellationToken ct)
+        {
+            foreach (var hop in hops) redirects.Add(hop);
+            return Task.FromResult(next(request));
+        }
+
+        public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     private sealed class ThrowingFetcher(Exception ex) : ISafeFetcher
     {
         public Task<FetchResponse> GetAsync(FetchRequest request, CancellationToken ct) => Task.FromException<FetchResponse>(ex);
@@ -91,11 +115,23 @@ public class IngestionServiceTests
         public int Applied { get; private set; }
         public IReadOnlyList<NormalizedListing>? Listings { get; private set; }
 
+        /// <summary>Runs inside the apply after it went asynchronous, as the real (database) apply does: by then the
+        /// ingestion state machine is suspended and only its fields can keep anything alive.</summary>
+        public Action? OnApply { get; set; }
+
         public Task<ObservationResult> ApplyObservationAsync(SourceRecord source, IReadOnlyList<NormalizedListing> listings, DateTimeOffset observedAt, CancellationToken ct)
         {
             Applied++;
             Listings = listings;
-            return Task.FromResult(new ObservationResult(listings.Count, 0, 0, 0, 0, 0, true));
+            var result = new ObservationResult(listings.Count, 0, 0, 0, 0, 0, true);
+            return OnApply is null ? Task.FromResult(result) : ApplyLaterAsync(OnApply, result);
+        }
+
+        private static async Task<ObservationResult> ApplyLaterAsync(Action onApply, ObservationResult result)
+        {
+            await Task.Yield();
+            onApply();
+            return result;
         }
     }
 
@@ -458,5 +494,187 @@ public class IngestionServiceTests
         await h.Service.RunAsync(5, null, CancellationToken.None);
 
         Assert.Equal(new string('0', 64), state.Fingerprint);
+    }
+
+    // ------------------------------------------------------------------ permanent failures
+
+    private static FetchResponse Failed(string code, int? status, bool permanent, TimeSpan? retryAfter = null) => new()
+    {
+        Status = FetchStatus.Failed,
+        HttpStatus = status,
+        ErrorCode = code,
+        ErrorMessage = "Not Found",
+        Permanent = permanent,
+        RetryAfter = retryAfter,
+    };
+
+    [Theory]
+    [InlineData("http_401", 401)]
+    [InlineData("http_403", 403)]
+    [InlineData("http_404", 404)]
+    [InlineData("http_410", 410)]
+    [InlineData("http_451", 451)]
+    [InlineData("blocked_destination", null)]
+    public async Task Permanent_failure_waits_a_day_and_flags_the_source(string code, int? status)
+    {
+        var h = Build(Source(), new Fetcher(_ => Failed(code, status, permanent: true)));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None, jitter01: 0.5);
+
+        Assert.Equal(FetchOutcome.PermanentFailure, r.Outcome);
+        Assert.Equal(Now + PollingPolicy.PermanentFailureDelay, r.NextRunAt);
+        Assert.Equal(Now + PollingPolicy.PermanentFailureDelay, h.Repo.Update!.NextRunAt);
+        // Flagged at once, not after DegradedAfterFailures (2) attempts a day apart.
+        Assert.Equal(SourceStatus.Degraded, h.Repo.Update.Status);
+        Assert.Equal(1, h.Repo.Update.ConsecutiveFailures);
+        Assert.Equal(FetchOutcome.PermanentFailure, h.Repo.History!.Result);
+        Assert.Contains(IngestionService.PermanentFailureNote, h.Repo.History.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Permanent_failure_ignores_a_short_retry_after_and_never_lowers_an_offline_source()
+    {
+        var h = Build(Source(failures: 7, status: SourceStatus.Offline),
+            new Fetcher(_ => Failed("http_404", 404, permanent: true, retryAfter: TimeSpan.FromMinutes(5))));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None, jitter01: 0);
+
+        Assert.True(r.NextRunAt - Now >= TimeSpan.FromHours(21), $"next run after {r.NextRunAt - Now}");
+        Assert.Equal(SourceStatus.Offline, h.Repo.Update!.Status);
+    }
+
+    [Fact]
+    public async Task Transient_failure_still_uses_the_short_backoff_and_no_flag()
+    {
+        var h = Build(Source(), new Fetcher(_ => Failed("http_5xx", 500, permanent: false)));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None, jitter01: 0.5);
+
+        Assert.Equal(FetchOutcome.TransientFailure, r.Outcome);
+        Assert.True(r.NextRunAt - Now <= TimeSpan.FromHours(6), $"next run after {r.NextRunAt - Now}");
+        Assert.Equal(SourceStatus.Active, h.Repo.Update!.Status);
+        Assert.DoesNotContain(IngestionService.PermanentFailureNote, h.Repo.History!.ErrorMessage ?? "", StringComparison.Ordinal);
+    }
+
+    // ------------------------------------------------------------------ redirect aliases
+
+    private const string Canonical = "https://src.example.com/repo.json";
+
+    [Fact]
+    public async Task Permanent_redirects_are_recorded_as_aliases_up_to_the_first_temporary_hop()
+    {
+        FetchRedirect[] hops =
+        [
+            new(Canonical, "https://new.example.com/repo.json", 301),
+            new("https://new.example.com/repo.json", "https://newer.example.com/repo.json", 308),
+            new("https://newer.example.com/repo.json", "https://cdn.example.com/repo.json?sig=abc", 302),
+        ];
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.Equal(["https://new.example.com/repo.json", "https://newer.example.com/repo.json"], h.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Final_url_of_an_all_permanent_chain_is_an_alias_and_a_not_modified_fetch_records_it_too()
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://moved.example.com/repo.json", 301)];
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304 }));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(["https://moved.example.com/repo.json"], h.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Temporary_redirects_add_no_alias()
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://cdn.example.com/repo.json?X-Amz-Signature=1", 302)];
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Empty(h.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Redirect_to_a_failing_or_rejected_document_adds_no_alias()
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://parked.example.com/", 301)];
+        var gone = Build(Source(), new RedirectingFetcher(hops, _ => Failed("http_404", 404, permanent: true)));
+        await gone.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Empty(gone.Repo.Aliases);
+
+        var html = Build(Source(), new RedirectingFetcher(hops, _ => Ok("<html>parked</html>")));
+        await html.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Empty(html.Repo.Aliases);
+    }
+
+    [Fact]
+    public async Task Alias_store_failure_does_not_fail_the_recorded_fetch()
+    {
+        FetchRedirect[] hops = [new(Canonical, "https://moved.example.com/repo.json", 301)];
+        var h = Build(Source(), new RedirectingFetcher(hops, _ => Ok(Doc(3))));
+        h.Repo.AliasFailure = new InvalidOperationException("db hiccup");
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.NotNull(h.Repo.History);
+    }
+
+    [Fact]
+    public void Alias_rules_skip_the_source_url_duplicates_and_overlong_urls()
+    {
+        var longUrl = "https://x.example.com/" + new string('a', SourceAliasRules.MaxUrlLength);
+        FetchRedirect[] hops =
+        [
+            new(Canonical, "https://a.example.com/r.json", 301),
+            new("https://a.example.com/r.json", Canonical, 301),
+            new(Canonical, "https://a.example.com/r.json", 308),
+            new("https://a.example.com/r.json", longUrl, 301),
+            new(longUrl, "https://b.example.com/r.json", 301),
+        ];
+
+        Assert.Equal(["https://a.example.com/r.json", "https://b.example.com/r.json"], SourceAliasRules.AliasesFor(Canonical, hops));
+        Assert.Empty(SourceAliasRules.AliasesFor(Canonical, []));
+    }
+
+    // ------------------------------------------------------------------ memory
+
+    [Fact]
+    public async Task Raw_document_is_released_before_the_catalog_apply()
+    {
+        WeakReference? weak = null;
+        var bodyAlive = true;
+        var fetcher = new Fetcher(_ =>
+        {
+            var response = Ok(Doc(3));
+            weak = new WeakReference(response.Body);
+            return response;
+        });
+        var h = Build(Source(), fetcher);
+        h.Catalog.OnApply = () =>
+        {
+            // The thread that started the fetch may still be unwinding its (debug-build) frames for a moment after the
+            // continuation started on another thread, so give it a little time; a field holding the body never lets go.
+            var until = DateTime.UtcNow.AddSeconds(3);
+            do
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                bodyAlive = weak!.IsAlive;
+                if (bodyAlive) Thread.Sleep(20);
+            }
+            while (bodyAlive && DateTime.UtcNow < until);
+        };
+
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.False(bodyAlive, "the fetched body is still reachable during the catalog apply");
     }
 }

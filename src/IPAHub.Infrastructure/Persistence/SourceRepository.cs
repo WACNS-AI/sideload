@@ -1,10 +1,12 @@
 using Dapper;
+using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
+using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
-public sealed class SourceRepository(Db db) : ISourceRepository
+public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore
 {
     internal const string Columns = """
         Id, Name, CanonicalUrl, Format, Status, TrustState, RightsState, RightsEvidence, Description, IconUrl, Website,
@@ -204,6 +206,39 @@ public sealed class SourceRepository(Db db) : ISourceRepository
         return await c.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM SourceFetchHistory WHERE SourceId = @sourceId AND StartedAt >= @since AND Result = 'Changed'",
             new { sourceId, since = (now - window).UtcDateTime }, cancellationToken: ct));
+    }
+
+    /// <summary>
+    /// Adds alias rows for URLs a source was permanently redirected to. A URL that is already some source's canonical URL
+    /// or already an alias (of any source: UX_SourceAliases_UrlHash) is left alone, so this never moves a URL between
+    /// sources and is idempotent. URLs that do not fit <c>SourceAliases.Url</c> are skipped.
+    /// </summary>
+    public async Task<int> AddAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct)
+    {
+        var urls = canonicalUrls.Where(u => !string.IsNullOrEmpty(u) && u.Length <= SourceAliasRules.MaxUrlLength)
+            .Distinct(StringComparer.Ordinal).ToList();
+        if (urls.Count == 0) return 0;
+        await using var c = await db.OpenAsync(ct);
+        var added = 0;
+        foreach (var url in urls)
+        {
+            try
+            {
+                added += await c.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO SourceAliases (SourceId, Url, UrlHash, CreatedAt)
+                    SELECT @sourceId, @url, @hash, @now FROM DUAL
+                    WHERE EXISTS (SELECT 1 FROM Sources WHERE Id = @sourceId)
+                      AND NOT EXISTS (SELECT 1 FROM Sources WHERE UrlHash = @hash)
+                      AND NOT EXISTS (SELECT 1 FROM SourceAliases WHERE UrlHash = @hash)
+                    """, new { sourceId, url, hash = UrlCanonicalizer.Hash(url), now = now.UtcDateTime }, cancellationToken: ct));
+            }
+            catch (MySqlException ex) when (ex.ErrorCode == MySqlErrorCode.DuplicateKeyEntry)
+            {
+                // Recorded concurrently (UX_SourceAliases_UrlHash): already an alias, nothing to add.
+            }
+        }
+
+        return added;
     }
 
     /// <summary>Idempotency key prefix of a source's fetch job ("fetch:{id}", the scheduler's and the admin module's key).</summary>
