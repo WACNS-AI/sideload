@@ -32,7 +32,7 @@ once merged. Nothing here has been penetration-tested.
 | **Spoofed client IP** | `X-Forwarded-For/Proto` honoured only from the compose network (`ForwardedHeaders:KnownNetworks` = `172.31.250.0/24`), i.e. from cloudflared. | `src/IPAHub.Host/HostSetup.cs`, `deploy/compose.yml` |
 | **Abusive proxying** | There is no proxy or binary endpoint at all. | [ADR 0004](adr/0004-no-binary-hosting.md) |
 | **Secrets in logs or UI** | Request logs omit query strings; upstream URLs are logged through `UrlCanonicalizer.Redact`; correlation ids accepted only if they match `^[A-Za-z0-9._-]{8,64}$`; deploy scripts and workflows never print secrets (`scripts/lint-deploy.sh` fails a workflow that echoes one). | `src/IPAHub.Host/HostSetup.cs` (`UseSerilogRequestLogging`), `src/IPAHub.Domain/UrlCanonicalizer.cs`, `src/IPAHub.Host/Shared/CorrelationId.cs`, `.github/workflows/*.yml` |
-| **Supply-chain compromise** | Central package versions (`Directory.Packages.props`); CI fails on High/Critical known-vulnerable packages, direct or transitive (`scripts/ci/vulnerable-packages.sh`); base images from `mcr.microsoft.com`; MySQL and cloudflared pinned to exact versions; arm64 image built in CI from source, tagged by commit; no attestations (see below). | `.github/workflows/ci.yml`, `Dockerfile`, `deploy/compose.yml` |
+| **Supply-chain compromise** | Central package versions (`Directory.Packages.props`); CI and the deploy workflow's test job fail on High/Critical known-vulnerable packages, direct or transitive (`scripts/ci/vulnerable-packages.sh`), so a push to `main` cannot deploy one; base images from `mcr.microsoft.com`; MySQL and cloudflared pinned to exact versions and by digest; arm64 image built in CI from source, tagged by commit; no attestations (see below). | `.github/workflows/ci.yml`, `.github/workflows/deploy.yml`, `Dockerfile`, `deploy/compose.yml` |
 
 ## Deployment and server
 
@@ -46,7 +46,8 @@ once merged. Nothing here has been penetration-tested.
 | Workflows: `permissions: contents: read` by default; `packages: write` only in the build job; deploy only from `main`, in environment `production`; pull requests never see secrets or deploy | `.github/workflows/*.yml` |
 | Scope rules for the shared server enforced in CI: no prune, no other project's folder, every compose call `-p sideload`, no published port, no service named `app`/`app-staging` (kingshot's heal cron restarts those in every project), no public IP address in the repository | `scripts/lint-deploy.sh` |
 | Migrations only after a backup: the app never migrates on start (`Database__MigrateOnStart=false`); only the health-check-free `migrate` one-off does, run by `setup.sh` after the pre-deploy backup, and `.env` names a new image only once its migrations succeeded | `deploy/compose.yml`, `deploy/setup.sh` |
-| Supply chain: every GitHub Action pinned to a full commit SHA, both .NET base images pinned by digest; CI refuses a tag in either place | `.github/workflows/*.yml`, `Dockerfile`, `scripts/lint-deploy.sh` |
+| Supply chain: every GitHub Action pinned to a full commit SHA; both .NET base images, the default MySQL and cloudflared images of `deploy/compose.yml` and the workflows' MySQL service pinned by digest; CI refuses a tag alone in any of these places | `.github/workflows/*.yml`, `Dockerfile`, `deploy/compose.yml`, `scripts/lint-deploy.sh` |
+| Database credentials in scripts: `backup.sh`, the restore drill's bookkeeping and the runbooks' SQL helpers pass the root password from `.env` to the db container on stdin (`db_root`), never as a command-line argument other users of the shared server could read in the process list | `deploy/backup.sh` |
 | Backups: root-only folder, optional AES-256-CBC + PBKDF2 encryption, SHA-256 per file, the Data Protection key ring saved with every dump (copied off-site only when encrypted), restore drill in an internal-network container with a random password | `deploy/backup.sh`, `deploy/restore-drill.sh` |
 
 ## Known gaps and residual risk
@@ -57,12 +58,15 @@ once merged. Nothing here has been penetration-tested.
   lost VM then means re-enrolling every MFA user ([runbooks.md, VM loss](runbooks.md#vm-loss)).
 - **Pins need bumping by hand**: actions and base images are pinned (SHA/digest) but nothing proposes updates yet;
   security fixes in them arrive only when someone bumps the pin. Dependabot or Renovate would do it through reviewed
-  pull requests. The runtime images in `deploy/compose.yml` (mysql, cloudflared) are pinned to exact versions, not
-  digests.
+  pull requests. The runtime images in `deploy/compose.yml` (mysql, cloudflared) are pinned by tag and digest by
+  default; an override through the `MYSQL_IMAGE` or `CLOUDFLARED_TAG` variable is pinned only when it carries
+  `@sha256:<digest>` too.
 - **No image signing or SBOM**: attestations are off because the server's containerd failed on them in another
   project. The image is identified by its commit tag only.
 - **Backups are encrypted only when `BACKUP_PASSPHRASE` is set**, and AES-256-CBC is not authenticated encryption
-  (integrity comes from the SHA-256 file and the `BackupHistory` row).
+  (integrity comes from the SHA-256 file and the `BackupHistory` row). After a rotation the previous passphrase stays
+  in `.env` as `BACKUP_PASSPHRASE_PREVIOUS` (when set) so older backups remain restorable: rotating because of a leak
+  does not protect the backups made with the leaked one ([runbooks.md, Credential leak](runbooks.md#credential-leak)).
 - **The deploy SSH key is shared** with the owner's other projects and grants sudo on the server: anyone who can change
   `main`'s workflows can act as root there. Protect `main`, require reviews, and use the `production` environment's
   required reviewers if that matters.

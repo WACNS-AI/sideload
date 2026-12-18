@@ -72,7 +72,7 @@ until it is merged and verified, check `df -h` by hand.
 | What | Consistent `mysqldump --single-transaction` of the database (internal name `ipahub`; routines, triggers, events), gzip; and the Data Protection key ring `/opt/sideload/data/keys` as a tar.gz |
 | When | Daily 03:30 UTC (cron) and before every deploy's migrations (`setup.sh`, only when a database exists) |
 | Where | `/opt/sideload/backups/sideload-YYYYMMDD-HHMMSS.sql.gz[.enc]` (daily) or `sideload-YYYYMMDD-HHMMSS-predeploy-sha-<tag>.sql.gz[.enc]` (before a deploy's migrations), each with `.sha256`, and the key ring as `<same stem>.keys.tar.gz[.enc]` + `.sha256`; root-only (mode 700 folder) |
-| Encryption | Optional: AES-256-CBC, PBKDF2 (200,000 iterations, SHA-256) with `BACKUP_PASSPHRASE`; `.enc` suffix |
+| Encryption | Optional: AES-256-CBC, PBKDF2 (200,000 iterations, SHA-256) with `BACKUP_PASSPHRASE`; `.enc` suffix. Restores also try `BACKUP_PASSPHRASE_PREVIOUS` (the one before the last rotation) |
 | Integrity | Checked after writing (decrypts, decompresses, ends with `-- Dump completed`; the key archive lists `keys/`); SHA-256 files and DB row |
 | Retention | Daily dumps: newest of each of the 7 most recent days with a dump, plus the newest of each of the 4 most recent ISO weeks. Pre-deploy dumps, counted apart (several deploys a day never evict a daily dump or the backup taken before an earlier deploy): the newest 10 and every one younger than 48 hours. A key archive goes with its dump |
 | Off-site | Optional `rclone copyto` to `RCLONE_REMOTE` (off by default); the key archive only when encrypted (`BACKUP_PASSPHRASE`); exit code 3 when only the off-site copy failed |
@@ -84,7 +84,9 @@ Not backed up, on purpose: the rest of `/opt/sideload/data` (publications are re
 caches of upstream documents) and `.env` (its values are GitHub secrets). The key ring **is** backed up: the TOTP
 secrets in the database are encrypted with it, so a database restored onto a new server without it would lock every
 MFA user out ([runbooks.md, VM loss](runbooks.md#vm-loss)). The spec's RPO is 24 hours; without `RCLONE_REMOTE`
-the backups share the VM's fate ([runbooks.md, VM loss](runbooks.md#vm-loss)).
+the backups share the VM's fate ([runbooks.md, VM loss](runbooks.md#vm-loss)). The dumps are the only recovery
+points: MySQL runs without a binary log, so there is no point-in-time replay between two dumps
+([deploy.md, Database settings](deploy.md#database-settings)).
 
 The daily backup starts at the same minute as kingshot's own nightly dump; both are small and the two databases are
 separate, but if that overlap ever shows up in kingshot's response times, move `/etc/cron.d/sideload-backup` by

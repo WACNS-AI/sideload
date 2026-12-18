@@ -10,9 +10,10 @@
 # - Every action is pinned to a full commit SHA (the release in the comment; resolved with the GitHub API on
 #   2026-12-17). Bump the SHA and the comment together; scripts/lint-deploy.sh refuses a tag.
 # - Names used: secrets TUNNEL_TOKEN, DEPLOY_SSH_KEY, DEPLOY_HOST, DEPLOY_SSH_HOST_KEY, MYSQL_ROOT_PASSWORD,
-#   MYSQL_PASSWORD, ADMIN_INITIAL_PASSWORD, BACKUP_PASSPHRASE (repository secrets); variable PUBLIC_BASE_URL; optional
-#   variables RCLONE_REMOTE, SIDELOAD_SUBNET, CLOUDFLARED_TAG, MYSQL_IMAGE, DEPLOY_USER; environment "production"
-#   (deployments limited to main).
+#   MYSQL_PASSWORD, ADMIN_INITIAL_PASSWORD, BACKUP_PASSPHRASE (repository secrets); optional secrets
+#   BACKUP_PASSPHRASE_PREVIOUS, TELEGRAM_BOT_TOKEN, DISCORD_WEBHOOK_URL; variable PUBLIC_BASE_URL; optional variables
+#   RCLONE_REMOTE, SIDELOAD_SUBNET, CLOUDFLARED_TAG, MYSQL_IMAGE, DEPLOY_USER; environment "production" (deployments
+#   limited to main).
 name: deploy
 
 on:
@@ -69,7 +70,7 @@ jobs:
     timeout-minutes: 30
     services:
       mysql:
-        image: mysql:8.0.44
+        image: mysql:8.0.44@sha256:9c3380eac945af0736031b200027f581925927c81e010056214a4bd6b6693714 # the tag and digest of deploy/compose.yml
         env:
           MYSQL_ROOT_PASSWORD: ci-root-password # throwaway service container; not a secret
         ports:
@@ -90,6 +91,10 @@ jobs:
         env:
           IPAHUB_TEST_MYSQL: Server=127.0.0.1;Port=3306;User ID=root;Password=ci-root-password;
         run: dotnet test IPAHub.slnx -c Release --no-build
+      # The same gate as ci.yml: a push to main deploys, so it must not ship a High/Critical vulnerable package even when
+      # the ci workflow was not required (direct push, or a run of this workflow alone).
+      - name: Vulnerable packages (High/Critical fail)
+        run: bash scripts/ci/vulnerable-packages.sh IPAHub.slnx
       - name: Deploy scripts (tests and lint)
         run: |
           bash scripts/test-deploy.sh
@@ -177,7 +182,9 @@ jobs:
           done
 
       # setup.sh --install-env replaces .env with these values but keeps its IMAGE_TAG: setup.sh writes the new tag only
-      # once that image's migrations have succeeded, so a failed deploy never leaves an unmigrated tag in .env.
+      # once that image's migrations have succeeded, so a failed deploy never leaves an unmigrated tag in .env. Every
+      # other value is the new one from here on, also when setup.sh then stops (docs/deploy.md); a refused MySQL image
+      # change is the exception: setup.sh puts MYSQL_IMAGE back to the image the db container runs.
       - name: Write /opt/sideload/.env (root, mode 600)
         env:
           MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
@@ -185,6 +192,9 @@ jobs:
           ADMIN_INITIAL_PASSWORD: ${{ secrets.ADMIN_INITIAL_PASSWORD }}
           TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          # Optional: the passphrase before the last rotation, so backups made with it can still be restored until they
+          # age out (deploy/backup.sh passphrase_for; docs/runbooks.md, "Credential leak").
+          BACKUP_PASSPHRASE_PREVIOUS: ${{ secrets.BACKUP_PASSPHRASE_PREVIOUS }}
           # Optional: notification channel secrets (compose passes them as Notifications__TelegramBotToken and
           # Notifications__DiscordWebhookUrl; docs/operations.md).
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -205,21 +215,22 @@ jobs:
           [[ "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9+/=_-]{20,}$ ]] || fail "TUNNEL_TOKEN does not look like a Cloudflare tunnel token"
           [ "${#ADMIN_INITIAL_PASSWORD}" -ge 12 ] || fail "ADMIN_INITIAL_PASSWORD must be at least 12 characters"
           [ -z "$BACKUP_PASSPHRASE" ] || [ "${#BACKUP_PASSPHRASE}" -ge 16 ] || fail "BACKUP_PASSPHRASE must be at least 16 characters"
+          [ -z "$BACKUP_PASSPHRASE_PREVIOUS" ] || [ -n "$BACKUP_PASSPHRASE" ] || fail "BACKUP_PASSPHRASE_PREVIOUS is set but BACKUP_PASSPHRASE is not"
           # Optional; shapes NotificationSender accepts (src/IPAHub.Infrastructure/Operations/NotificationDelivery.cs), the Discord URL without a query string.
           [ -z "$TELEGRAM_BOT_TOKEN" ] || [[ "$TELEGRAM_BOT_TOKEN" =~ ^[0-9]{5,16}:[A-Za-z0-9_-]{30,64}$ ]] || fail "TELEGRAM_BOT_TOKEN does not look like a Telegram bot token (123456:ABC...)"
           [ -z "$DISCORD_WEBHOOK_URL" ] || [[ "$DISCORD_WEBHOOK_URL" =~ ^https://(discord\.com|discordapp\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$ ]] || fail "DISCORD_WEBHOOK_URL must be https://discord.com/api/webhooks/<id>/<token>"
           [[ "$PUBLIC_BASE_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]] || fail "repository variable PUBLIC_BASE_URL must be like https://sideload.wacns.com (no trailing slash)"
           [ -z "$RCLONE_REMOTE" ] || [[ "$RCLONE_REMOTE" =~ ^[A-Za-z0-9_-]+:[A-Za-z0-9_./-]*$ ]] || fail "RCLONE_REMOTE must look like remote:bucket/path"
           [ -z "$SIDELOAD_SUBNET" ] || [[ "$SIDELOAD_SUBNET" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$ ]] || fail "SIDELOAD_SUBNET must be an IPv4 CIDR"
-          [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4"
+          [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}(@sha256:[0-9a-f]{64})?$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4 (optionally @sha256:<digest>)"
           # The official image at an exact version (setup.sh refuses a downgrade of an existing database).
           [ -z "$MYSQL_IMAGE" ] || [[ "$MYSQL_IMAGE" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]] || fail "MYSQL_IMAGE must be like mysql:8.4.7 (optionally @sha256:<digest>)"
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
-                      TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL; do
+                      BACKUP_PASSPHRASE_PREVIOUS TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL; do
             case "${!name}" in *"'"*|*$'\n'*) fail "$name contains a single quote or a newline" ;; esac
           done
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
-                      TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL \
+                      BACKUP_PASSPHRASE_PREVIOUS TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL \
                       PUBLIC_BASE_URL RCLONE_REMOTE SIDELOAD_SUBNET CLOUDFLARED_TAG MYSQL_IMAGE; do
             if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
           done | ssh target 'sudo /opt/sideload/setup.sh --install-env'

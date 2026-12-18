@@ -38,10 +38,10 @@ Two interactions with the other projects to know about:
 
 | Service | Image | Limits | Notes |
 |---|---|---|---|
-| `db` | `mysql:8.0.44` (or the `MYSQL_IMAGE` variable) | 768 MiB, cpu_shares 256 | utf8mb4, buffer pool 256M, `max_connections=60`, performance_schema off, data in `/var/lib/sideload-mysql`; database and user keep the internal name `ipahub` |
+| `db` | `mysql:8.0.44@sha256:9c3380ea…` (or the `MYSQL_IMAGE` variable) | 768 MiB, cpu_shares 256 | utf8mb4, buffer pool 256M, `max_connections=60`, performance_schema off, **no binary log** (`--skip-log-bin`, see "Database settings"), data in `/var/lib/sideload-mysql`; database and user keep the internal name `ipahub` |
 | `sideload-app` | `ghcr.io/wacns-ai/sideload:sha-<12>` | 768 MiB, 1.0 CPU, cpu_shares 256, 512 pids | network alias `app`; read-only root, tmpfs `/tmp`, `/opt/sideload/data:/data`, no capabilities, no-new-privileges, non-root uid 1654; `Database__MigrateOnStart=false` |
 | `migrate` | same image | same | profile `migrate` (never started by `up`); `command: --migrate`; health check disabled; run only by `setup.sh` after the pre-migration backup |
-| `cloudflared` | `cloudflare/cloudflared:2026.10.4` | 128 MiB, cpu_shares 256 | `tunnel --no-autoupdate run` with this project's own `TUNNEL_TOKEN` |
+| `cloudflared` | `cloudflare/cloudflared:2026.10.4@sha256:c6c7ae1d…` (or the `CLOUDFLARED_TAG` variable) | 128 MiB, cpu_shares 256 | `tunnel --no-autoupdate run` with this project's own `TUNNEL_TOKEN` |
 
 `cpu_shares 256` (default 1024) means the owner's live site wins when the CPU is contended; it has no effect while the
 machine is idle. Container logs are capped (json-file, 10 MB x 3).
@@ -54,9 +54,40 @@ The app never migrates the database on start (`Database__MigrateOnStart=false` i
 does, and only `setup.sh` runs it, after a backup. A container that a person or a restart brings up can therefore never
 apply migrations without a backup.
 
-The image's base images are pinned by digest (`Dockerfile`) and every GitHub Action by full commit SHA (the release is
-in the comment next to it). `scripts/lint-deploy.sh` refuses a tag in either place; bump digest/SHA and comment
-together.
+The image's base images are pinned by digest (`Dockerfile`), so are the default MySQL and cloudflared images in
+`deploy/compose.yml` (tag and digest, e.g. `mysql:8.0.44@sha256:<digest>`; the digest is the multi-arch index, which
+covers linux/arm64; resolved with the Docker Hub registry API) and the MySQL service of both workflows, and every GitHub
+Action by full commit SHA (the release is in the comment next to it). `scripts/lint-deploy.sh` refuses a tag alone in
+any of these places; bump digest/SHA and tag/comment together. `DEFAULT_MYSQL_IMAGE` in `deploy/setup.sh` must be the
+same string as the compose default (`scripts/lint-deploy.sh` and `scripts/test-deploy.sh` check). To find a digest:
+
+```bash
+repo=library/mysql tag=8.0.44   # or repo=cloudflare/cloudflared tag=2026.10.4
+token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" | jq -r .token)
+curl -fsSI -H "Authorization: Bearer $token" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' \
+  "https://registry-1.docker.io/v2/$repo/manifests/$tag" | grep -i docker-content-digest
+```
+
+### Database settings
+
+MySQL 8 turns the **binary log** on by default: every change in row format with full before and after images, kept
+for 30 days. Sideload switches it off (`--skip-log-bin` in `deploy/compose.yml`, also for the restore drill's
+throwaway server):
+
+- There is no replica, and nothing reads the binary log: it exists only for replication and point-in-time recovery.
+- Ingestion rewrites every version row of a source whenever its document changes; with full row images that would be
+  gigabytes a day, kept for 30 days in `/var/lib/sideload-mysql` on a disk shared with the owner's other projects.
+- Recovery relies on the backups instead: the daily `mysqldump` at 03:30 UTC and the dump `setup.sh` takes before
+  every deploy's migrations. The recovery point is therefore the newest dump (RPO 24 hours, the spec's target), not
+  any moment in between; data ingested since then is fetched again from the sources by the normal schedule
+  ([runbooks.md, Database failure / restore](runbooks.md#database-failure--restore)). Point-in-time replay is not
+  possible. If that is ever needed, enable the log with a short retention instead
+  (`--binlog-expire-logs-seconds=172800 --binlog-row-image=MINIMAL`) and back up the binary log files as well.
+
+Binary log files written before it was switched off (`binlog.000001`, ... and `binlog.index`) are not removed by
+MySQL once the log is off (`PURGE BINARY LOGS` and the expiry no longer run): delete them once, with the database
+stopped ([runbooks.md, Disk pressure](runbooks.md#disk-pressure)).
 
 ## One-time setup
 
@@ -94,18 +125,19 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `DEPLOY_HOST` | secret | yes (deploy skipped while empty) | Server address. The same value the owner's other projects use. |
 | `DEPLOY_SSH_KEY` | secret | yes | Private SSH key for user `ubuntu` (the same deploy key the other projects use). |
 | `DEPLOY_SSH_HOST_KEY` | secret | yes | The server's host key: a known_hosts line or a bare `ssh-ed25519 AAAA...` key. Verify the fingerprint independently (Oracle console serial connection, or the value the other projects already use). |
-| `MYSQL_ROOT_PASSWORD` | secret | yes | 16-128 letters and digits. Applied by MySQL only when the database is first created. |
+| `MYSQL_ROOT_PASSWORD` | secret | yes | 16-128 letters and digits. Applied by MySQL only when the database is first created; `backup.sh` and the runbooks' SQL helpers sign in with the value in `.env`. To rotate it, see [runbooks.md, Credential leak](runbooks.md#credential-leak). |
 | `MYSQL_PASSWORD` | secret | yes | Same rules; the app's database user `ipahub`. |
 | `ADMIN_INITIAL_PASSWORD` | secret | yes | At least 12 characters. Creates the owner account on the first start; you sign in with it, then change it. |
 | `TUNNEL_TOKEN` | secret | yes | From step 1. |
 | `BACKUP_PASSPHRASE` | secret | no, but strongly advised | When set, backups (dumps and key ring archives) are encrypted (AES-256-CBC, PBKDF2), and the key ring archive is copied off-site too. Keep a copy in your password manager. |
+| `BACKUP_PASSPHRASE_PREVIOUS` | secret | no | Only after a rotation of `BACKUP_PASSPHRASE`: the passphrase before it. Restores, the restore drill and the key ring restore try it when the current one does not decrypt a backup, so backups made before the rotation stay restorable until they age out (about a month). See [runbooks.md, Credential leak](runbooks.md#credential-leak). |
 | `TELEGRAM_BOT_TOKEN` | secret | no | Telegram bot token (`123456789:AA...` from @BotFather). Written into `.env` and passed to the app as `Notifications__TelegramBotToken`: notification channels (and database outage alerts) whose `SecretRef` is `Notifications:TelegramBotToken` deliver with it ([operations.md](operations.md#monitoring)). Empty when unset. |
 | `DISCORD_WEBHOOK_URL` | secret | no | Discord webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, without a query string). Passed to the app as `Notifications__DiscordWebhookUrl` for channels whose `SecretRef` is `Notifications:DiscordWebhookUrl`. Empty when unset. |
 | `PUBLIC_BASE_URL` | variable | yes | `https://sideload.wacns.com` (no trailing slash). Written into every export. |
 | `RCLONE_REMOTE` | variable | no | Off-site backup target such as `r2:sideload-backups` (rclone must be installed and configured for root on the server). |
 | `SIDELOAD_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
-| `CLOUDFLARED_TAG` | variable | no | Overrides the pinned cloudflared release. |
-| `MYSQL_IMAGE` | variable | no | Moves MySQL forward, e.g. `mysql:8.4.7` (an exact version, optionally `@sha256:<digest>`). See "Upgrading MySQL". |
+| `CLOUDFLARED_TAG` | variable | no | Overrides the pinned cloudflared release: `2026.11.0`, or pinned `2026.11.0@sha256:<digest>` (preferred). |
+| `MYSQL_IMAGE` | variable | no | Moves MySQL forward, e.g. `mysql:8.4.7@sha256:<digest>` (an exact version, the digest optional but preferred). See "Upgrading MySQL". |
 | `DEPLOY_USER` | variable | no | SSH user, default `ubuntu`. |
 
 Example (from a PC that already deploys the other projects; the key path and host are yours):
@@ -131,7 +163,9 @@ Deleting the secret and deploying again removes it. A notification channel then 
 Merge to `main` (or run the **deploy** workflow by hand). The workflow:
 
 1. `gate`: picks the tag `sha-<first 12 of the commit>` and checks that `DEPLOY_HOST` is set.
-2. `test`: build and all tests against a MySQL 8.0 service, plus the deploy scripts' tests and lint.
+2. `test`: build and all tests against a MySQL 8.0 service, the vulnerable-package gate
+   (`scripts/ci/vulnerable-packages.sh`: a High or Critical advisory on any NuGet package, direct or transitive, fails
+   the run, as in `ci.yml`), plus the deploy scripts' tests and lint.
 3. `build`: `linux/arm64` image pushed to `ghcr.io/wacns-ai/sideload:sha-<12>` (no provenance/SBOM attestations: the
    server's containerd failed on attestation blobs in another project).
 4. `deploy` (environment `production`, `main` only): SSH with the pinned host key; copies `compose.yml`, `setup.sh`,
@@ -154,8 +188,23 @@ the cron jobs; removes old sideload images (newest 3 kept); finally checks that 
 still reports `"db":"ok"`. If it does not, setup exits **2** and says to tell the owner; it never tries to fix the other
 site.
 
-A deploy that stops before its migrations succeeded (failed pull, refused MySQL change, failed backup, failed
-migration) leaves the running app and `.env` exactly as they were.
+What a deploy that stops early leaves behind:
+
+- **The running app is unchanged** when the deploy stops before its migrations succeeded (failed pull, refused MySQL
+  change, failed backup, failed migration): its container is not touched.
+- **`IMAGE_TAG` in `.env` still names the running image**: `setup.sh` writes the new tag only after that image's
+  migrations succeeded, so a later `dc up` can never start an unmigrated image.
+- **Every other value in `.env` is already the new one.** The deploy job's "Write /opt/sideload/.env" step
+  (`setup.sh --install-env`) runs before `setup.sh` and replaces the file (all but `IMAGE_TAG`), and `setup.sh`'s own
+  pulls, backup and database start need those values. New secrets and variables therefore stay in `.env` after a
+  failed deploy, and the next `dc` command uses them.
+- **Except a refused MySQL image change**: when `setup.sh` refuses `MYSQL_IMAGE` (an older version than the db
+  container runs, or an upgrade while the db container is stopped), it writes the image the db container runs back
+  into `.env` as `MYSQL_IMAGE`, so a later `dc up -d db` (a runbook step) cannot recreate the database on an older
+  MySQL, which would not start on the upgraded data directory. Fix the GitHub variable before the next deploy, or
+  every deploy is refused the same way.
+- When the db container was already recreated (the deploy got as far as "start db") and the migration then failed,
+  the database runs on the new `MYSQL_IMAGE` and `.env` names it: do not set the variable back afterwards.
 
 Cron jobs installed (`/etc/cron.d`):
 
@@ -210,8 +259,10 @@ Set the repository variable `MYSQL_IMAGE` (e.g. `mysql:8.4.7`) and deploy. The d
 every run, so it is never lost by a later deploy. `setup.sh` takes the pre-deploy backup from the running container
 **before** recreating it on the new image (the upgrade rewrites the data directory in place, and an older MySQL cannot
 start on it afterwards), and refuses to deploy when `MYSQL_IMAGE` names an older version than the one running, or when
-the db container is stopped and its image would change (start it first: `dc start db`). Never remove or lower the
-variable after an upgrade. Read the MySQL release notes before skipping a series (8.0 -> 8.4 is supported; 8.0 -> 9.x
+the db container is stopped and its image would change (start it first: `dc start db`); a refused change puts the
+running image back into `.env` (see above). Never remove or lower the variable after an upgrade. Moving only from the
+tag to the same version pinned by digest (`mysql:8.0.44` -> `mysql:8.0.44@sha256:...`) is not a version change: the
+container is recreated on it like on any deploy. Read the MySQL release notes before skipping a series (8.0 -> 8.4 is supported; 8.0 -> 9.x
 is not).
 
 ## Removing Sideload (only if the owner asks)

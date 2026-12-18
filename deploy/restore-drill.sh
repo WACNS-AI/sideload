@@ -3,6 +3,10 @@
 # (/etc/cron.d/sideload-restore-drill) and by hand before risky changes.
 #   sudo /opt/sideload/restore-drill.sh                       newest backup in /opt/sideload/backups
 #   sudo /opt/sideload/restore-drill.sh sideload-20261217-033000.sql.gz[.enc]
+#   sudo /opt/sideload/restore-drill.sh --passphrase-stdin sideload-....sql.gz.enc
+#       a backup encrypted with a passphrase older than BACKUP_PASSPHRASE_PREVIOUS: the first line of stdin (a hidden
+#       prompt on a terminal) is tried in place of BACKUP_PASSPHRASE_PREVIOUS (.env is read first and would overwrite a
+#       value set beforehand)
 #
 # Verifies the file's sha256, checks that the key ring archive saved with it (if any) verifies and decrypts, starts a
 # throwaway MySQL container (same image as the live db) on its own internal Docker network with no published port and a
@@ -52,7 +56,19 @@ drill_main() {
   [[ "$(id -u)" -eq 0 ]] || die "run as root"
   exec > >(tee -a "$DRILL_LOG") 2>&1
   log "== sideload restore drill"
+  local ask_passphrase=no
+  if [[ "${1:-}" == --passphrase-stdin ]]; then ask_passphrase=yes; shift; fi
   load_env
+  if [[ "$ask_passphrase" == yes ]]; then
+    if [[ -t 0 ]]; then
+      IFS= read -r -s -p "passphrase of the backup (hidden): " BACKUP_PASSPHRASE_PREVIOUS || die "no passphrase given"
+      echo >&2
+    else
+      IFS= read -r BACKUP_PASSPHRASE_PREVIOUS || die "no passphrase on stdin"
+    fi
+    [[ -n "$BACKUP_PASSPHRASE_PREVIOUS" ]] || die "empty passphrase"
+    export BACKUP_PASSPHRASE_PREVIOUS
+  fi
 
   # Globals, not locals: the EXIT trap (finish) reads them after drill_main has returned.
   name=${1:-} counts="" status=Failed
@@ -94,7 +110,7 @@ drill_main() {
   MYSQL_ROOT_PASSWORD="$password" docker run -d --name "$DRILL_NAME" --network "$DRILL_NAME" \
     --memory 1g --memory-swap 1g --cpu-shares 256 --pids-limit 512 \
     -e MYSQL_ROOT_PASSWORD -e MYSQL_DATABASE="$DRILL_DB" \
-    "$image" --innodb-buffer-pool-size=256M --performance-schema=OFF --skip-name-resolve \
+    "$image" --innodb-buffer-pool-size=256M --performance-schema=OFF --skip-name-resolve --skip-log-bin \
     --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci >/dev/null
   unset password
 

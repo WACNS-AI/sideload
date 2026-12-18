@@ -1,8 +1,8 @@
 # Privacy and rights
 
 The policy Sideload by WACNS operates under, and the notice the public site should show (spec §10, §14). Where this document
-says "the operator", it means the owner running this instance. Before going public the operator must fill in the two
-placeholders marked **[operator]**: a contact address for rights and privacy requests, and the jurisdiction.
+says "the operator", it means **WACNS**, which runs the instance at https://sideload.wacns.com. The operator is reached
+through the site's report form at https://sideload.wacns.com/transparency; there is no contact email address.
 
 ## What Sideload is
 
@@ -31,9 +31,9 @@ device ([ADR 0007](adr/0007-installer-compatibility-untested.md)).
 
 ## Takedown and correction requests
 
-Anyone may report an entry: use the **Report** button on an app or source page (or `POST /api/v1/reports`), or write to
-**[operator]: contact address**. Include the entry (URL or bundle id), who you are (rights holder, publisher, or on
-their behalf) and what should change.
+Anyone may report an entry: use the **Report** button on an app or source page, the report form at
+https://sideload.wacns.com/transparency, or `POST /api/v1/reports`. Include the entry (URL or bundle id), who you are
+(rights holder, publisher, or on their behalf), what should change, and a way to reach you if you want an answer.
 
 What happens:
 
@@ -74,9 +74,10 @@ accountability. Database backups are kept for up to about a month (7 daily + 4 w
 server's root user (optionally encrypted). Deploy and backup logs on the server rotate weekly and are kept for 8 weeks.
 
 **Your requests.** To access or delete personal data you gave Sideload (for example a contact address in a report),
-write to **[operator]: contact address**. Data still present in backups ages out with the backups.
+send a request through the report form at https://sideload.wacns.com/transparency (kind "Something else"), with a way
+to reach you. Data still present in backups ages out with the backups.
 
-**Jurisdiction and operator:** **[operator]**.
+**Operator:** WACNS. **Contact:** the report form at https://sideload.wacns.com/transparency (no email address).
 
 ## Not covered
 

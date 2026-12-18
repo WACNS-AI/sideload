@@ -8,9 +8,13 @@ run `docker system/image/volume/network prune`, never `docker compose down` with
 ```bash
 # Used below. Run on the server (ssh ubuntu@<server>).
 alias dc='sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-file /opt/sideload/.env'
-# The MySQL database inside the db container keeps its internal name "ipahub".
-dbsql() { dc exec -T db sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot ipahub'; }   # SQL on stdin
+# The MySQL database inside the db container keeps its internal name "ipahub". SQL on stdin, as root, with the root
+# password from /opt/sideload/.env (passed on stdin, never on a command line; deploy/backup.sh, db_root).
+dbsql() { sudo bash -c '. /opt/sideload/backup.sh && load_env && db_root mysql ipahub'; }
 ```
+
+The SQL helpers here and `backup.sh` sign in with `MYSQL_ROOT_PASSWORD` from `.env`, not with the value the db
+container was created with (which only matters for a root password rotation, see "Credential leak").
 
 Admin API calls below use `/api/v1/admin/...` (docs/api-contract.md); every mutation needs a `reason`, and cookie
 sessions also need `X-CSRF-Token`. The admin UI does the same through buttons.
@@ -88,14 +92,20 @@ dc stop sideload-app                                           # no writes durin
 sudo bash -c '
   set -euo pipefail
   . /opt/sideload/backup.sh          # functions only (plain_dump decrypts with BACKUP_PASSPHRASE from .env)
-  load_env
+  load_env                           # also MYSQL_ROOT_PASSWORD, which db_root uses
   f=/opt/sideload/backups/sideload-YYYYMMDD-HHMMSS.sql.gz        # or .sql.gz.enc, or a -predeploy- one
   (cd /opt/sideload/backups && sha256sum -c "$(basename "$f").sha256")
-  printf "DROP DATABASE ipahub; CREATE DATABASE ipahub CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n" \
-    | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot"
-  plain_dump "$f" | compose exec -T db sh -c "export MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\"; exec mysql -uroot ipahub"
+  printf "DROP DATABASE ipahub; CREATE DATABASE ipahub CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;\n" | db_root mysql
+  plain_dump "$f" | db_root mysql ipahub
 '
 ```
+
+   An encrypted backup made before the last `BACKUP_PASSPHRASE` rotation decrypts with `BACKUP_PASSPHRASE_PREVIOUS`
+   (tried automatically when it is in `.env`). One from before an earlier rotation needs its passphrase from the
+   password manager: in the block above, right after `load_env` (which would overwrite anything set before it), add
+   `IFS= read -r -s -p "passphrase: " BACKUP_PASSPHRASE_PREVIOUS; export BACKUP_PASSPHRASE_PREVIOUS` (hidden input,
+   never on the command line), and check the file first with
+   `sudo /opt/sideload/restore-drill.sh --passphrase-stdin sideload-YYYYMMDD-HHMMSS.sql.gz.enc` (it asks for it).
 
    Then bring the schema and the image together (the app never migrates on start). The app's own database user keeps
    its grant on `ipahub.*`.
@@ -113,7 +123,8 @@ sudo bash -c '
 
 4. After the restore: everything ingested since the backup is fetched again by the normal schedule (sources keep their
    upstream URLs; conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the
-   catalog has caught up. RPO is 24 h (daily backup) plus any deploy-time backups.
+   catalog has caught up. RPO is 24 h (daily backup) plus any deploy-time backups. There is no point-in-time
+   recovery between two dumps: MySQL runs without a binary log ([deploy.md, Database settings](deploy.md#database-settings)).
 5. If the data directory itself is unusable: `dc stop db`, move `/var/lib/sideload-mysql` aside (do not delete it),
    `sudo install -d -m 700 /var/lib/sideload-mysql`, `dc up -d db` (a fresh init with the passwords from `.env`), then
    step 3 without the DROP.
@@ -136,11 +147,35 @@ In order, stopping when there is room again:
    `.keys.tar.gz[.enc]` (+ `.sha256`) companion (`backup.sh` retention: 7 daily + 4 weekly, pre-deploy dumps: newest
    10 and anything younger than 48 h). Make sure an off-site copy exists first if `RCLONE_REMOTE` is set.
 3. Publication generations beyond the newest few under `/opt/sideload/data/publications/generations/` (never the one
-   in `/opt/sideload/data/publications/current`); lower `Publication:KeepGenerations`.
-4. Source snapshots under `/opt/sideload/data/snapshots/` are caches of upstream documents: they are refetched as needed.
-   Lower `Storage:SnapshotsPerSource`.
+   in `/opt/sideload/data/publications/current`, and not a generation you may still want to roll back to). Deleting
+   them by hand frees the space at once. How many the app keeps (`Publication:KeepGenerations`, default 10) is set as
+   described below the list.
+4. Source snapshots under `/opt/sideload/data/snapshots/` are caches of upstream documents: they are refetched as needed,
+   so old ones can be deleted by hand. How many the app keeps per source is `Storage:SnapshotsPerSource` (default 5).
 5. Pause discovery/ingestion of new sources (disable them in the admin UI) until there is room.
-6. Logs: `sudo journalctl --vacuum-size=200M` and the rotated `/var/log/sideload-*.log.*` files.
+6. MySQL binary log files left from before the binary log was switched off
+   ([deploy.md, Database settings](deploy.md#database-settings)); MySQL no longer removes them itself. Only when
+   `sudo ls -l /var/lib/sideload-mysql/ | grep binlog` lists any, and only with the database stopped:
+
+   ```bash
+   printf "SELECT @@log_bin;\n" | dbsql              # must print 0: the binary log is off
+   dc stop sideload-app db
+   sudo sh -c 'rm -f /var/lib/sideload-mysql/binlog.[0-9]* /var/lib/sideload-mysql/binlog.index'
+   dc start db && dc start sideload-app             # start, not up: the containers stay as they are
+   ```
+7. Logs: delete the rotated `/var/log/sideload-*.log.*` files. Container logs are already capped (json-file,
+   10 MB x 3). Do not vacuum the systemd journal: it is the whole server's, holding the other projects' and the
+   system's history, and Sideload writes nothing there. Report its size (`journalctl --disk-usage`) to the owner instead.
+
+Lowering `Publication:KeepGenerations` or `Storage:SnapshotsPerSource` so that less is kept from now on:
+
+- **Today** both are configuration values (`src/IPAHub.Host/appsettings.json`), read at start-up, and
+  `deploy/compose.yml` does not set them. A row with that key in admin UI -> Settings is stored but nothing reads it:
+  do not use it for these two. Change the value in `appsettings.json` in the repository and deploy, or keep deleting
+  by hand as in steps 3 and 4.
+- **Once a release lists them in admin UI -> Settings** (runtime settings, read at each publication and fetch), lower
+  them there instead (with a reason; audited); no deploy is needed. Check the Settings page of the running version
+  (`/api/v1/status` names it) before relying on this.
 
 Never delete `/opt/sideload/data/keys`: it is the Data Protection key ring (TOTP secrets, sign-in cookies).
 
@@ -287,9 +322,9 @@ Rotate the leaked secret, then look for misuse (audit log, `/var/log/auth.log`, 
 | `DEPLOY_SSH_KEY` | Shared with the other projects: tell the owner. New key pair, add the public key to `~ubuntu/.ssh/authorized_keys`, remove the old one, update the secret in every repository that uses it. |
 | `TUNNEL_TOKEN` | Cloudflare -> Tunnels -> sideload -> refresh/rotate the token; update the secret (`pwsh scripts/Set-TunnelToken.ps1`); redeploy. |
 | `MYSQL_PASSWORD` | `printf "ALTER USER 'ipahub'@'%%' IDENTIFIED BY '<new>';\n" \| dbsql`, update the secret (letters and digits), redeploy. |
-| `MYSQL_ROOT_PASSWORD` | `dc exec db sh -c 'mysql -uroot -p'` (type the old one), `ALTER USER 'root'@'%' IDENTIFIED BY '<new>'; ALTER USER 'root'@'localhost' IDENTIFIED BY '<new>';`, update the secret, redeploy. |
+| `MYSQL_ROOT_PASSWORD` | In one sitting, so the daily 03:30 UTC backup does not fall in between: 1. `dc exec db sh -c 'mysql -uroot -p'` (type the old one), `ALTER USER 'root'@'%' IDENTIFIED BY '<new>'; ALTER USER 'root'@'localhost' IDENTIFIED BY '<new>';` 2. update the secret (letters and digits). 3. Redeploy: the deploy job writes the new value into `.env`; `backup.sh` signs in with `.env`'s value, so the pre-deploy backup works, and `setup.sh`'s `compose up -d db` then recreates the db container with the new value in its environment (no data change). 4. Check: `dc exec -T db printenv MYSQL_ROOT_PASSWORD \| sudo sh -c '. /opt/sideload/.env; read -r v; [ "$v" = "$MYSQL_ROOT_PASSWORD" ] && echo same \|\| echo differs'` says `same` (no value is printed). If it says `differs` (the deploy stopped before "start db"), run `dc up -d --no-deps db` once `.env` holds the new value, wait for `healthy`, and deploy again. |
 | `ADMIN_INITIAL_PASSWORD` | Only used on the first start: change the owner's password in the admin UI and replace the secret. |
-| `BACKUP_PASSPHRASE` | New secret, redeploy; new backups use it. Old encrypted backups stay readable only with the old one: keep it in the password manager until they age out. |
+| `BACKUP_PASSPHRASE` | Set the old value as the secret `BACKUP_PASSPHRASE_PREVIOUS` (`gh secret set BACKUP_PASSPHRASE_PREVIOUS`, value from the password manager on the prompt), then the new `BACKUP_PASSPHRASE`, and redeploy. New backups use the new one; restores, `restore-drill.sh` and `restore_keys` try the previous one when the new one does not decrypt a file, so older backups stay restorable until they age out (about a month). Keep every old passphrase in the password manager (also off-site copies may outlive the server's retention); a backup from before an earlier rotation is decrypted as in "Database failure / restore". If the old passphrase itself leaked, the backups made with it are exposed: delete them (and their off-site copies) once newer ones exist. |
 | Admin password / API key | Admin UI: reset the password, revoke the key (`POST /admin/apikeys/{id}/revoke`), check `/admin/audit`. |
 | `GITHUB_TOKEN` | Short-lived per job; nothing to rotate. |
 
