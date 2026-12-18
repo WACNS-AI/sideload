@@ -1,17 +1,16 @@
 using Dapper;
-using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Storage;
 using IPAHub.IntegrationTests.Infrastructure;
-using Microsoft.Extensions.Options;
 
 namespace IPAHub.IntegrationTests.Storage;
 
 /// <summary>
 /// The storage queries against MySQL: source revocation for /g/{previous}/ decided by the sources a generation was
-/// built with (not by Sources.UpdatedAt, which every fetch moves), and the rollback pin that pruning keeps.
+/// built with (not by Sources.UpdatedAt, which every fetch moves). Pruning reads no pin from the database: the pinned
+/// generation is always the current one when it runs (see PublicationPruneTests).
 /// One database for the class; each test uses its own rows.
 /// </summary>
-public sealed class StorageRevocationAndPinTests(MySqlFixture db) : IClassFixture<MySqlFixture>
+public sealed class StorageRevocationTests(MySqlFixture db) : IClassFixture<MySqlFixture>
 {
     private static readonly DateTime T = new(2026, 12, 10, 8, 0, 0, DateTimeKind.Utc);
 
@@ -87,63 +86,5 @@ public sealed class StorageRevocationAndPinTests(MySqlFixture db) : IClassFixtur
         var info = await lookup.GetAsync(generation, [source], CancellationToken.None);
         Assert.Equal(new DateTimeOffset(takedownAt), info.LatestRevocationAt);
         Assert.False(info.SourceRevoked);
-    }
-
-    [MySqlFact]
-    public async Task The_pin_names_its_publication_generation_and_pruning_keeps_it()
-    {
-        var pins = new MySqlPinnedGenerationSource(db.Db);
-        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
-            await c.ExecuteAsync("DELETE FROM SystemSettings WHERE `Key` = @key", new { key = MySqlPublicationControl.PinKey });
-        Assert.Null(pins.PinnedGeneration());
-
-        var root = Path.Combine(Path.GetTempPath(), "ipahub-pin-" + Guid.NewGuid().ToString("N")[..8]);
-        try
-        {
-            var store = new FilePublicationStore(Options.Create(new StorageOptions { Root = root, RollbackAnchorHours = 0 }), TimeProvider.System, pins);
-            var gens = Enumerable.Range(0, 4).Select(i => $"2026121{i}T080000-r{i}-{Guid.NewGuid().ToString("N")[..6]}").ToList();
-            foreach (var g in gens)
-            {
-                using (var staging = store.Begin(g))
-                {
-                    staging.WriteFile("repo.json", s => s.Write("{}"u8));
-                    staging.Seal();
-                }
-
-                store.Activate(g);
-                await InsertPublicationAsync(g, T);
-            }
-
-            long pinnedId;
-            await using (var c = await db.Db.OpenAsync(CancellationToken.None))
-                pinnedId = await c.ExecuteScalarAsync<long>("SELECT Id FROM Publications WHERE Generation = @g", new { g = gens[0] });
-            var control = new MySqlPublicationControl(db.Db, store);
-            await control.SetPinAsync(new IPAHub.Application.Publication.PublicationPin(pinnedId, DateTimeOffset.UtcNow, "test"), CancellationToken.None);
-            Assert.Equal(gens[0], pins.PinnedGeneration());
-
-            Assert.Equal(1, store.Prune(keep: 1)); // gens[3] current, gens[2] replaced, gens[0] pinned; gens[1] goes
-            Assert.Equal([gens[3], gens[2], gens[0]], store.ListGenerations());
-
-            // A hand-edited pin that is not a publication id pins nothing.
-            await using (var c = await db.Db.OpenAsync(CancellationToken.None))
-                await c.ExecuteAsync("UPDATE SystemSettings SET Value = 'abc' WHERE `Key` = @key", new { key = MySqlPublicationControl.PinKey });
-            Assert.Null(pins.PinnedGeneration());
-            Assert.Equal(1, store.Prune(keep: 1));
-            Assert.Equal([gens[3], gens[2]], store.ListGenerations());
-        }
-        finally
-        {
-            await using (var c = await db.Db.OpenAsync(CancellationToken.None))
-                await c.ExecuteAsync("DELETE FROM SystemSettings WHERE `Key` = @key", new { key = MySqlPublicationControl.PinKey });
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
-    }
-
-    [MySqlFact]
-    public void A_store_built_from_database_options_reads_the_pin()
-    {
-        var source = MySqlPinnedGenerationSource.TryCreate(new IPAHub.Infrastructure.Persistence.DatabaseOptions { ConnectionString = db.ConnectionString });
-        Assert.NotNull(source);
-        Assert.Null(source.PinnedGeneration()); // no pin row in this test's scope
     }
 }

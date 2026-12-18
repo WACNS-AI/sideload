@@ -3,7 +3,6 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using IPAHub.Application.Ports;
-using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.Storage;
@@ -16,15 +15,24 @@ public sealed class StorageOptions
     /// <summary>Raw source snapshots kept per source (newest first).</summary>
     public int SnapshotsPerSource { get; set; } = 5;
     /// <summary>Upper bound on the bytes all sealed publication generations take together (files and their .gz/.br
-    /// siblings). <see cref="FilePublicationStore.Prune"/> deletes the oldest generations beyond it, never the current or
-    /// the pinned one. 0 or less: no size bound. Default 2 GiB.</summary>
+    /// siblings). <see cref="FilePublicationStore.Prune"/> deletes the oldest generations beyond it, never the current
+    /// one. 0 or less: no size bound. Default 2 GiB.</summary>
     public long MaxPublicationBytes { get; set; } = DefaultMaxPublicationBytes;
-    /// <summary>Besides the newest generations, <see cref="FilePublicationStore.Prune"/> keeps the first generation of each
-    /// UTC hour for this many hours, so a rollback can reach back past a burst of republishes (within the size bound).
-    /// 0: no hourly rollback points.</summary>
+    /// <summary>Rollback points <see cref="FilePublicationStore.Prune"/> keeps besides the newest generations (within the
+    /// size bound): every generation built in the last <see cref="RecentRollbackWindow"/>, and the first generation of
+    /// each UTC hour for this many hours, so a rollback can reach the last good generation past a burst of republishes.
+    /// 0: neither.</summary>
     public int RollbackAnchorHours { get; set; } = 24;
 
     public const long DefaultMaxPublicationBytes = 2L * 1024 * 1024 * 1024;
+
+    /// <summary>With <see cref="RollbackAnchorHours"/> above 0, every generation built this recently is kept (within the
+    /// size bound): a bad export noticed within this window can be rolled back to the generation just before it.</summary>
+    public static readonly TimeSpan RecentRollbackWindow = TimeSpan.FromHours(1);
+
+    /// <summary>A staging directory older than this is a build that crashed; <see cref="FilePublicationStore.Prune"/>
+    /// removes it.</summary>
+    public static readonly TimeSpan AbandonedStagingAge = TimeSpan.FromHours(1);
 }
 
 /// <summary>
@@ -45,7 +53,6 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
     private readonly TimeProvider _clock;
     private readonly long _maxBytes;
     private readonly int _anchorHours;
-    private readonly IPinnedGenerationSource? _pins;
     private readonly Lock _lock = new();
     private (DateTime Stamp, string? Generation) _cached;
     private (DateTime Stamp, GenerationSwitch? Switch) _cachedSwitch;
@@ -56,17 +63,16 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeGeneration();
 
-    /// <summary>The store over <see cref="StorageOptions.Root"/>. With a database configured, pruning also keeps the
-    /// generation the rollback pin holds (<see cref="MySqlPinnedGenerationSource"/>).</summary>
-    public FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock = null, IOptions<DatabaseOptions>? database = null)
-        : this(options, clock, MySqlPinnedGenerationSource.TryCreate(database?.Value))
-    {
-    }
+    /// <summary>Name of the file in a staging directory that records when the build started (UTC, round-trip format), so
+    /// an abandoned build is recognised by the store's clock on every filesystem. It starts with a dot, which
+    /// <see cref="SafePath"/> never allows, so it cannot clash with a published file; <see cref="IPublicationStaging.Seal"/>
+    /// removes it before the generation is sealed.</summary>
+    internal const string StagingStartedFile = ".started";
 
-    internal FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock, IPinnedGenerationSource? pins)
+    /// <summary>The store over <see cref="StorageOptions.Root"/>.</summary>
+    public FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock = null)
     {
         _clock = clock ?? TimeProvider.System;
-        _pins = pins;
         _maxBytes = options.Value.MaxPublicationBytes;
         _anchorHours = Math.Max(0, options.Value.RollbackAnchorHours);
         _root = Path.GetFullPath(Path.Combine(options.Value.Root, "publications"));
@@ -84,6 +90,7 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
         var dir = Path.Combine(_staging, generation);
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, StagingStartedFile), _clock.GetUtcNow().UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
         return new Staging(this, generation, dir);
     }
 
@@ -176,51 +183,65 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
     /// <summary>
     /// Deletes generations nobody needs any more and returns how many were deleted. Kept:
     /// <list type="bullet">
-    /// <item>the current generation and the one the rollback pin holds: never deleted, not even over the size bound;</item>
+    /// <item>the current generation: never deleted, not even over the size bound;</item>
     /// <item>the newest <paramref name="keep"/> (at least 1), the generation the last switch replaced (served for a grace
-    /// window and the nearest rollback target), and the first generation of each of the last
-    /// <see cref="StorageOptions.RollbackAnchorHours"/> UTC hours (rollback points that survive a burst of republishes);</item>
+    /// window and the nearest rollback target), and, with <see cref="StorageOptions.RollbackAnchorHours"/> above 0, every
+    /// generation built in the last <see cref="StorageOptions.RecentRollbackWindow"/> and the first generation of each of
+    /// the last <see cref="StorageOptions.RollbackAnchorHours"/> UTC hours (rollback points that survive a burst of
+    /// republishes);</item>
     /// </list>
     /// then, while all generations together exceed <see cref="StorageOptions.MaxPublicationBytes"/>, the oldest of the
-    /// kept ones other than current and pinned (the replaced generation last). When the pin cannot be read, nothing is
-    /// deleted. Staging directories abandoned for over an hour (a crash mid-build) are removed too.
+    /// kept ones other than the current (the replaced generation last), so the size bound may delete generations among
+    /// the newest <paramref name="keep"/>.
+    /// The rollback pin needs no lookup here: the only caller (PublicationService) prunes after a publication, under the
+    /// publication lock, and a publication only proceeds once the pin is released or already holds nothing but the
+    /// current generation; a rollback pins the generation it makes current under the same lock.
+    /// Staging directories abandoned for over <see cref="StorageOptions.AbandonedStagingAge"/> (a crash mid-build) are
+    /// removed too.
     /// </summary>
     public int Prune(int keep)
     {
         var removed = PruneGenerations(keep);
 
-        // Abandoned staging directories (crash mid-build) older than an hour.
+        var cutoff = _clock.GetUtcNow().UtcDateTime - StorageOptions.AbandonedStagingAge;
         foreach (var dir in Directory.EnumerateDirectories(_staging))
-            if (Directory.GetCreationTimeUtc(dir) < DateTime.UtcNow.AddHours(-1))
-                try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+            if (StagingStarted(dir) < cutoff)
+                try { Directory.Delete(dir, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
         return removed;
     }
 
-    private int PruneGenerations(int keep)
+    /// <summary>When the build in a staging directory started: the time <see cref="Begin"/> recorded in it, else (a
+    /// directory without a readable record) its last write time.</summary>
+    internal static DateTime StagingStarted(string dir)
     {
-        string? pinned;
         try
         {
-            pinned = _pins?.PinnedGeneration();
+            var marker = Path.Combine(dir, StagingStartedFile);
+            if (File.Exists(marker) && DateTime.TryParse(File.ReadAllText(marker).Trim(), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
+                return DateTime.SpecifyKind(at, DateTimeKind.Utc);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Without the pin the generation it holds cannot be told apart from the rest: keep everything this time.
-            return 0;
+            // Unreadable: fall back to the directory's own time.
         }
 
+        return Directory.GetLastWriteTimeUtc(dir);
+    }
+
+    private int PruneGenerations(int keep)
+    {
         var all = ListGenerations(); // newest first
         var current = CurrentGeneration();
         var previous = LastSwitch()?.Previous;
-        var untouchable = new HashSet<string>(StringComparer.Ordinal);
-        if (current is not null) untouchable.Add(current);
-        if (pinned is not null) untouchable.Add(pinned);
 
-        var kept = new HashSet<string>(untouchable, StringComparer.Ordinal);
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+        if (current is not null) kept.Add(current);
         foreach (var gen in all.Take(Math.Max(1, keep))) kept.Add(gen);
         if (previous is not null) kept.Add(previous);
-        foreach (var gen in RollbackAnchors(all)) kept.Add(gen);
+        foreach (var gen in RollbackPoints(all)) kept.Add(gen);
 
         var removed = 0;
         var remaining = new List<string>(all.Count);
@@ -235,7 +256,7 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
         var sizes = remaining.ToDictionary(g => g, GenerationBytes, StringComparer.Ordinal);
         var total = sizes.Values.Sum();
         // Oldest first; the generation the last switch replaced is still served for its grace window, so it goes last.
-        foreach (var gen in remaining.Where(g => !untouchable.Contains(g))
+        foreach (var gen in remaining.Where(g => g != current)
                      .OrderBy(g => g == previous ? 1 : 0).ThenBy(g => g, StringComparer.Ordinal))
         {
             if (total <= _maxBytes) break;
@@ -245,6 +266,15 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
         }
 
         return removed;
+    }
+
+    /// <summary>Rollback points (none when <see cref="StorageOptions.RollbackAnchorHours"/> is 0): every generation built
+    /// in the last <see cref="StorageOptions.RecentRollbackWindow"/>, and the hourly anchors.</summary>
+    private IEnumerable<string> RollbackPoints(IReadOnlyList<string> generations)
+    {
+        if (_anchorHours == 0) return [];
+        var recentSince = _clock.GetUtcNow().UtcDateTime - StorageOptions.RecentRollbackWindow;
+        return generations.Where(g => GenerationTime(g) >= recentSince).Concat(RollbackAnchors(generations));
     }
 
     /// <summary>The first (oldest) generation of each of the last <see cref="StorageOptions.RollbackAnchorHours"/> UTC
@@ -358,6 +388,7 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
             if (_sealed) return;
             var target = Path.Combine(store._generations, generation);
             if (Directory.Exists(target)) throw new InvalidOperationException($"Generation {generation} already exists.");
+            File.Delete(Path.Combine(dir, StagingStartedFile)); // build bookkeeping, not part of the generation
             Directory.Move(dir, target);
             _sealed = true;
         }
