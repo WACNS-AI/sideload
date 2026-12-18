@@ -188,6 +188,19 @@ public sealed class PublicationServiceTests
     }
 
     [Fact]
+    public async Task A_fresh_install_publishes_once_even_with_a_clean_empty_catalog()
+    {
+        using var h = new PublicationHarness();
+        // Nothing published yet: the gate asks for the first publication although the catalog never turned dirty.
+        Assert.Equal(PublishGate.PublishNow, await h.Service.CheckGateAsync(CancellationToken.None));
+        var first = await h.Service.PublishAsync(CancellationToken.None);
+        Assert.True(first.Published, first.Error);
+        Assert.NotNull(h.Store.ResolveCurrent("repo.json"));
+        // Afterwards the normal dirty-catalog rule applies.
+        Assert.Equal(PublishGate.Open, await h.Service.CheckGateAsync(CancellationToken.None));
+    }
+
+    [Fact]
     public async Task A_pin_on_a_publication_that_is_no_longer_current_is_dropped_without_a_rebuild()
     {
         using var h = new PublicationHarness();

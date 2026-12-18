@@ -373,6 +373,14 @@ public sealed class PublicationService(
             if (rebuild) return PublishGate.PublishNow;
         }
 
+        // Nothing has ever been published (a fresh install with an empty catalog never turns dirty): publish once, so
+        // /repo.json and the other editions answer with a valid empty repository instead of 503.
+        if (current is null && store.CurrentGeneration() is null)
+        {
+            log.LogInformation("No publication exists yet; queuing the first one");
+            return PublishGate.PublishNow;
+        }
+
         if (current is not null && store.CurrentGeneration() != current.Generation)
         {
             log.LogWarning("The current generation {Generation} is not live on disk; queuing a publication", current.Generation);
