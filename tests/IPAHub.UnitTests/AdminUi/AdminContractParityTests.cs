@@ -140,7 +140,9 @@ public partial class AdminContractParityTests
         Assert.Contains("'/admin/catalog/unmerge'", AdminUiFiles.Read("js/pages/catalog.js"), StringComparison.Ordinal);
         Assert.Contains("'/admin/catalog/apps/' + id", AdminUiFiles.Read("js/pages/catalog.js"), StringComparison.Ordinal);
         Assert.Contains("password: v.password, code:", AdminUiFiles.Read("js/pages/mfa.js"), StringComparison.Ordinal);
-        Assert.Contains("expectedVersion: 0", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
+        // Settings: the registry routes (PUT save, POST reset) replaced PATCH /admin/settings and its "expectedVersion: 0" create.
+        Assert.Contains("IH.api('PUT', C.settings.save,", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
+        Assert.DoesNotContain("'PATCH'", AdminUiFiles.Read("js/pages/settings.js"), StringComparison.Ordinal);
         Assert.Contains("settingsJson", AdminUiFiles.Read("js/pages/sources.js"), StringComparison.Ordinal);
         // Server-side filters: the list pages pass their filters as query parameters instead of filtering loaded rows.
         Assert.DoesNotContain("filter:", AdminUiFiles.Read("js/pages/audit.js"), StringComparison.Ordinal);

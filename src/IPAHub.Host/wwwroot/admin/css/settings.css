@@ -1,0 +1,87 @@
+/* Admin settings page (settings.html): collapsible groups, one row per setting, the restart banner. Colors come from
+   the shared tokens (tokens.css, admin.css) so light and dark themes both work. */
+
+.ih-settings-search { align-items: center; }
+.ih-settings-search-status { margin: 0; flex: 1 1 12rem; align-self: flex-end; }
+.ih-settings-search-status:empty { display: none; }
+
+.ih-settings-restart .btn { margin-top: .25rem; }
+
+.ih-settings-group {
+  background: var(--ih-surface);
+  border: 1px solid var(--ih-border);
+  border-radius: var(--ih-radius);
+  margin-bottom: .75rem;
+}
+.ih-settings-group-title { font-size: 1rem; font-weight: 650; margin: 0; }
+.ih-settings-toggle {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  padding: .75rem 1rem;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ih-radius);
+  color: var(--ih-text);
+  font: inherit;
+  text-align: left;
+}
+.ih-settings-toggle:hover { background: var(--ih-surface-2); }
+.ih-settings-toggle:focus-visible { outline: none; box-shadow: var(--ih-focus); }
+.ih-settings-chevron { transition: transform .15s ease; }
+.ih-settings-toggle[aria-expanded="true"] .ih-settings-chevron { transform: rotate(90deg); }
+.ih-settings-toggle[aria-expanded="true"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.ih-settings-count {
+  margin-left: auto;
+  color: var(--ih-text-muted);
+  font-size: .8125rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ih-settings-panel { border-top: 1px solid var(--ih-border); }
+
+.ih-setting {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  padding: .9rem 1rem;
+  border-bottom: 1px solid var(--ih-border);
+  min-width: 0;
+}
+.ih-setting:last-child { border-bottom: 0; }
+.ih-setting[hidden] { display: none; }
+.ih-setting-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .6rem; }
+.ih-setting-label { font-size: 1rem; font-weight: 650; margin: 0; }
+.ih-setting-label label { margin: 0; cursor: pointer; }
+.ih-setting-key { font-size: .8125rem; color: var(--ih-text-muted); background: transparent; overflow-wrap: anywhere; }
+.ih-setting-badges { display: inline-flex; flex-wrap: wrap; gap: .3rem; }
+.ih-setting-badges [hidden] { display: none; }
+.ih-setting-desc, .ih-setting-secret { margin: 0; max-width: 60rem; }
+.ih-setting-desc { color: var(--ih-text-muted); }
+
+.ih-setting-edit { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.ih-setting-input { width: auto; min-width: 12rem; max-width: 100%; flex: 0 1 28rem; }
+.ih-setting-number { flex-basis: 12rem; }
+.ih-setting-duration { display: inline-flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.ih-setting-hint { white-space: nowrap; }
+.ih-setting-switch { margin: 0; display: inline-flex; align-items: center; gap: .5rem; min-height: 0; }
+.ih-setting-switch .form-check-input { width: 2.5em; height: 1.35em; margin: 0; float: none; }
+.ih-setting-switch-state { font-weight: 600; min-width: 2rem; }
+.ih-setting-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+.ih-setting-current-label { color: var(--ih-text-muted); font-weight: 600; font-size: .875rem; }
+.ih-setting-value { overflow-wrap: anywhere; color: var(--ih-text); }
+.ih-setting .invalid-feedback { margin: 0; }
+
+.ih-setting-meta { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin: 0; font-size: .8125rem; }
+.ih-setting-meta-item { display: flex; gap: .35rem; min-width: 0; }
+.ih-setting-meta dt { font-weight: 600; color: var(--ih-text-muted); }
+.ih-setting-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 575.98px) {
+  .ih-setting-input, .ih-setting-number { flex: 1 1 100%; min-width: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ih-settings-chevron { transition: none; }
+}
