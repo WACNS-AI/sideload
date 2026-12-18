@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Tests of the deploy scripts' logic, without Docker, a server or a database:
 #   bash scripts/test-deploy.sh
-# Covers: image tag validation, .env editing and --install-env, subnet overlap, MySQL image upgrades/downgrades, the
-# heal cron filter, backup retention (7 daily + 4 weekly, pre-deploy dumps apart), the BackupHistory SQL guard, backup
-# encryption round trip, the key ring backup and restore, setup.sh main() end to end against a stubbed Docker (order of
-# backup, database recreation, migration and .env update; every failure path), and the CI host-key helper.
+# Covers: image tag validation, .env editing and --install-env, subnet overlap, MySQL image upgrades/downgrades (a
+# refused change puts MYSQL_IMAGE back; the digest pin alone is not a change), the heal cron filter, backup retention
+# (7 daily + 4 weekly, pre-deploy dumps apart), the BackupHistory SQL guard, backup encryption round trip and passphrase
+# rotation (BACKUP_PASSPHRASE_PREVIOUS, drill --passphrase-stdin), the root password from .env on stdin (db_root), the
+# key ring backup and restore, setup.sh main() end to end against a stubbed Docker (order of backup, database
+# recreation, migration and .env update; every failure path), and the CI host-key helper.
 # CI runs it (ci.yml, deploy.yml).
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-pass=0
-fail=0
-ok() { pass=$((pass + 1)); }
-bad() { fail=$((fail + 1)); printf 'FAIL: %s\n' "$*"; }
+tmp=$(mktemp -d)
+trap '[[ -n "${KEEP_TMP:-}" ]] || rm -rf "$tmp"' EXIT
+# Results go to files, not variables: many checks run inside ( ... ) subshells, whose variables die with them (a
+# failure there once printed FAIL and still ended in PASS).
+: > "$tmp/passed"
+: > "$tmp/failed"
+ok() { echo . >> "$tmp/passed"; }
+bad() { echo . >> "$tmp/failed"; printf 'FAIL: %s\n' "$*"; }
 check() { # check <description> <command...>: the command must succeed (in a subshell: die exits)
   local d=$1; shift
   if ( "$@" ) >/dev/null 2>&1; then ok; else bad "$d"; fi
@@ -24,9 +30,6 @@ refute() { # refute <description> <command...>: the command must fail
 equal() { # equal <description> <expected> <actual>
   if [[ "$2" == "$3" ]]; then ok; else bad "$1"; printf '  expected: %s\n  actual:   %s\n' "$2" "$3"; fi
 }
-
-tmp=$(mktemp -d)
-trap '[[ -n "${KEEP_TMP:-}" ]] || rm -rf "$tmp"' EXIT
 
 # The deploy scripts are libraries when sourced: main() does not run.
 # shellcheck source=deploy/backup.sh
@@ -258,6 +261,74 @@ else
   echo "   skipped: openssl not installed"
 fi
 
+echo "== db_root: the root password from .env, on stdin, never on a command line"
+(
+  # "compose exec -T db sh -c <script> <program> <args>" runs the script for real in a local sh; a fake mysql prints
+  # the password it got and the stdin left for it.
+  mkdir -p "$tmp/fakebin"
+  printf '#!/bin/sh\necho "pwd=$MYSQL_PWD args=$*"\ncat\n' > "$tmp/fakebin/mysql"
+  chmod +x "$tmp/fakebin/mysql"
+  PATH="$tmp/fakebin:$PATH"
+  # The real db_sql (an earlier section replaced it with a stub).
+  # shellcheck source=deploy/backup.sh
+  . "$REPO/deploy/backup.sh"
+  set +e
+  compose() { [[ "$1 $2 $3" == "exec -T db" ]] || return 9; shift 3; printf '%s\n' "$*" >> "$tmp/dbroot-args"; "$@"; }
+  export MYSQL_ROOT_PASSWORD='fromDotEnv0123456789'
+  out=$(printf 'SELECT 1;\nSELECT 2;\n' | db_sql)
+  equal "the program gets the password and the rest of stdin" \
+    "pwd=fromDotEnv0123456789 args=-uroot -N -B --default-character-set=utf8mb4 ipahub|SELECT 1;|SELECT 2;" "$(paste -sd'|' <<< "$out")"
+  refute "the password is not in the compose arguments" grep -q fromDotEnv0123456789 "$tmp/dbroot-args"
+  refute "only mysql and mysqldump" db_root sh -c 'echo x'
+  unset MYSQL_ROOT_PASSWORD
+  refute "no password from .env: refused, nothing run" bash -c ". '$REPO/deploy/backup.sh'; compose() { echo ran; }; echo 'SELECT 1;' | db_sql"
+)
+
+echo "== BACKUP_PASSPHRASE rotation: older backups stay restorable"
+if command -v openssl >/dev/null; then
+  printf -- '-- MySQL dump\nINSERT INTO t VALUES (1);\n-- Dump completed on 2026-12-17\n' | gzip > "$tmp/rot.sql.gz"
+  (export BACKUP_PASSPHRASE='old-passphrase-0123456789'; encrypt_stream < "$tmp/rot.sql.gz" > "$tmp/old.sql.gz.enc")
+  (export BACKUP_PASSPHRASE='new-passphrase-0123456789'; encrypt_stream < "$tmp/rot.sql.gz" > "$tmp/new.sql.gz.enc")
+  want=$(gzip -dc "$tmp/rot.sql.gz")
+  equal "old backup, previous passphrase kept: restorable" "$want" \
+    "$(BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' plain_dump "$tmp/old.sql.gz.enc")"
+  equal "new backup with both set: the current passphrase" "$want" \
+    "$(BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' plain_dump "$tmp/new.sql.gz.enc")"
+  refute "old backup without the previous passphrase: not restorable" bash -c \
+    ". '$REPO/deploy/backup.sh'; BACKUP_PASSPHRASE='new-passphrase-0123456789' plain_dump '$tmp/old.sql.gz.enc' | grep -q 'Dump completed'"
+  refute "neither passphrase fits: refused" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='x-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='y-passphrase-0123456789'; plain_dump '$tmp/old.sql.gz.enc' >/dev/null"
+  equal "the passphrase is chosen, not printed elsewhere" "old-passphrase-0123456789" \
+    "$(BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' passphrase_for "$tmp/old.sql.gz.enc")"
+  # Encryption turned off (no current passphrase), PREVIOUS kept: the older encrypted backups still restore
+  # (.github/workflows/deploy.yml accepts PREVIOUS alone).
+  equal "previous passphrase alone restores an old backup" "$want" \
+    "$(unset BACKUP_PASSPHRASE; BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789' plain_dump "$tmp/old.sql.gz.enc")"
+  check "previous passphrase alone: dump_complete" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE; export BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789'; dump_complete '$tmp/old.sql.gz.enc'"
+
+  # dump_complete is the restore runbook's gate before DROP DATABASE: a passphrase typed wrong, a wrong file or a
+  # truncated dump must fail it, even where passphrase_for hands back its only candidate untested.
+  check "dump_complete: current passphrase, complete dump" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789'; dump_complete '$tmp/new.sql.gz.enc'"
+  check "dump_complete: old backup, typed previous passphrase right" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-0123456789'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: old backup, typed previous passphrase mistyped" bash -c \
+    ". '$REPO/deploy/backup.sh'; export BACKUP_PASSPHRASE='new-passphrase-0123456789' BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-012345678x'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: the only candidate is wrong" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE; export BACKUP_PASSPHRASE_PREVIOUS='old-passphrase-012345678x'; dump_complete '$tmp/old.sql.gz.enc'"
+  refute "dump_complete: encrypted file, no passphrase at all" bash -c \
+    ". '$REPO/deploy/backup.sh'; unset BACKUP_PASSPHRASE BACKUP_PASSPHRASE_PREVIOUS; dump_complete '$tmp/old.sql.gz.enc'"
+  printf -- '-- MySQL dump\nINSERT INTO t VALUES (1);\n' | gzip > "$tmp/truncated.sql.gz"
+  refute "dump_complete: plain dump without its last line" bash -c \
+    ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/truncated.sql.gz'"
+  head -c 20 "$tmp/rot.sql.gz" > "$tmp/cut.sql.gz"
+  refute "dump_complete: plain dump cut short" bash -c ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/cut.sql.gz'"
+  check "dump_complete: plain complete dump" bash -c ". '$REPO/deploy/backup.sh'; dump_complete '$tmp/rot.sql.gz'"
+else
+  echo "   skipped: openssl not installed"
+fi
+
 echo "== backup, key ring and restore drill, end to end with Docker stubbed"
 # Runs backup_main, restore_keys and drill_main for real (traps, files, checksums, encryption, retention, history rows)
 # against a fake "docker compose exec" / "docker" that print a small dump and answer the sanity queries.
@@ -273,9 +344,15 @@ printf '<key id="1"/>\n' > "$sim/data/keys/key-1.xml"
   BACKUP_DIR="$sim/backups" BACKUP_LOG="$sim/backup.log" DRILL_LOG="$sim/drill.log" KEYS_DIR="$sim/data/keys"
   DATA_OWNER="$(command id -u):$(command id -g)"
   export BACKUP_PASSPHRASE='sim-passphrase-0123456789'
+  # The root password as load_env reads it from .env (the db container's own environment may hold an older one).
+  export MYSQL_ROOT_PASSWORD='simRootPassword0123'
   : > "$sim/history"
   compose() { # the only Docker access backup.sh has: mysqldump prints a dump, mysql reads SQL
-    if [[ "$*" == *mysqldump* ]]; then printf -- '-- MySQL dump\nCREATE TABLE t (i INT);\n-- Dump completed on now\n'
+    local pw
+    IFS= read -r pw || pw=""
+    printf '%s\n' "$pw" >> "$sim/root-pw-lines"
+    printf '%s\n' "$*" >> "$sim/compose-args"
+    if [[ "$*" == *mysqldump* ]]; then cat >/dev/null; printf -- '-- MySQL dump\nCREATE TABLE t (i INT);\n-- Dump completed on now\n'
     else cat >/dev/null; fi
   }
   db_sql() { local sql; sql=$(cat); printf '%s\n' "$sql" >> "$sim/history"; [[ "$sql" == SELECT* ]] && echo 1; return 0; }
@@ -300,6 +377,14 @@ printf '<key id="1"/>\n' > "$sim/data/keys/key-1.xml"
   echo "drill_exit=$?" >> "$sim/result"
   ( drill_main ) > /dev/null 2>&1 # newest backup: the pre-deploy one
   echo "drill_newest_exit=$?" >> "$sim/result"
+  # The passphrase was rotated twice since this backup: .env (load_env runs inside drill_main and wins over anything set
+  # before) holds neither; --passphrase-stdin supplies it.
+  load_env() { BACKUP_PASSPHRASE='rotated-passphrase-0123456789'; BACKUP_PASSPHRASE_PREVIOUS='between-passphrase-0123456789'; export BACKUP_PASSPHRASE BACKUP_PASSPHRASE_PREVIOUS; }
+  ( drill_main "$made" ) < /dev/null > /dev/null 2>&1
+  echo "drill_rotated_exit=$?" >> "$sim/result"
+  ( printf 'sim-passphrase-0123456789\n' | drill_main --passphrase-stdin "$made" ) > /dev/null 2>&1
+  echo "drill_rotated_stdin_exit=$?" >> "$sim/result"
+  load_env() { :; }
   drill_sql() { case "$1" in *table_name=\'Publications\'*) echo 0 ;; *information_schema*) echo 1 ;; *) echo 3 ;; esac; }
   ( drill_main "$made" ) > /dev/null 2>&1
   echo "drill_missing_table_exit=$?" >> "$sim/result"
@@ -315,6 +400,9 @@ made=$(find "$sim/backups" -maxdepth 1 -name 'sideload-*.sql.gz.enc' ! -name '*p
 predeploy=$(find "$sim/backups" -maxdepth 1 -name 'sideload-*-predeploy-sha-1a2b3c4d5e6f.sql.gz.enc' -printf '%f\n')
 keys="${made%.sql.gz.enc}.keys.tar.gz.enc"
 equal "backup exit code" "backup_exit=0" "$(grep '^backup_exit' "$sim/result")"
+equal "root password from .env reaches the container on stdin, every call" "simRootPassword0123" "$(sort -u "$sim/root-pw-lines")"
+refute "root password never in a command line" grep -q 'simRootPassword0123' "$sim/compose-args"
+check "mysqldump runs through db_root" grep -q '^exec -T db sh -c .*read -r MYSQL_PWD.* mysqldump .*--single-transaction.* ipahub$' "$sim/compose-args"
 check "one encrypted dump written" test -n "$made"
 check "checksum file verifies" bash -c "cd '$sim/backups' && sha256sum -c --status '$made.sha256'"
 refute "no partial file left" bash -c "ls -A '$sim/backups' | grep -q partial"
@@ -341,6 +429,8 @@ check "drill log has the result" grep -q 'result: Passed' "$sim/drill.log"
 check "drill log has row counts" grep -q 'Sources=3' "$sim/drill.log"
 check "drill checked the key archive" grep -q "key ring archive ok: $keys" "$sim/drill.log"
 equal "drill of the newest backup" "drill_newest_exit=0" "$(grep '^drill_newest_exit' "$sim/result")"
+equal "drill of a backup older than two passphrase rotations fails without the old passphrase" "drill_rotated_exit=1" "$(grep '^drill_rotated_exit' "$sim/result")"
+equal "drill with --passphrase-stdin restores it" "drill_rotated_stdin_exit=0" "$(grep '^drill_rotated_stdin_exit' "$sim/result")"
 check "the newest backup is the pre-deploy one" grep -q "RestoreStatus = 'Passed' WHERE StorageKey = '$predeploy'" "$sim/history"
 equal "missing table fails the drill" "drill_missing_table_exit=1" "$(grep missing_table "$sim/result")"
 check "failed drill recorded Failed" grep -q "RestoreStatus = 'Failed' WHERE StorageKey = '$made'" "$sim/history"
@@ -447,6 +537,22 @@ equal "MYSQL_IMAGE dropped from .env after an 8.4 upgrade: refused" "1" "$rc"
 refute "downgrade: no backup, db untouched, no migration" grep -qE 'backup|up -d db|compose run' "$tmp/deploy-downgrade/calls"
 check "downgrade: says why" grep -q 'refusing to change the database image from mysql:8.4.3 to mysql:8.0.44' "$tmp/deploy-downgrade/out"
 equal "downgrade: .env keeps the running tag" "$OLD" "$(env_tag downgrade)"
+equal "downgrade: MYSQL_IMAGE in .env set back to the running image (a later dc up -d db cannot downgrade)" "mysql:8.4.3" \
+  "$(env_get "$tmp/deploy-downgrade/.env" MYSQL_IMAGE)"
+rc=$(SIM_ENV="${base_env}MYSQL_IMAGE='mysql:8.0.44'
+" SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.4.3 deploy_sim lowered)
+equal "MYSQL_IMAGE lowered by mistake: refused" "1" "$rc"
+equal "lowered: MYSQL_IMAGE back to the running image" "mysql:8.4.3" "$(env_get "$tmp/deploy-lowered/.env" MYSQL_IMAGE)"
+equal "lowered: one MYSQL_IMAGE line" "1" "$(grep -c '^MYSQL_IMAGE=' "$tmp/deploy-lowered/.env")"
+check "lowered: the other values stay" grep -qx "MYSQL_PASSWORD='p'" "$tmp/deploy-lowered/.env"
+rc=$(SIM_ENV=$base_env SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.0.44 deploy_sim pinned)
+equal "an unpinned 8.0.44 container and the pinned default: a normal deploy" "0" "$rc"
+equal "pinned: MYSQL_IMAGE not written" "" "$(env_get "$tmp/deploy-pinned/.env" MYSQL_IMAGE)"
+rc=$(SIM_ENV=$base_env SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.0.44 SIM_DB_STATE=exited deploy_sim pinned-stopped)
+equal "stopped db, same version, only the digest pin differs: started, then backed up" "0" "$rc"
+check "pinned-stopped: started before the backup" before pinned-stopped "compose up -d db" "backup --predeploy $NEW"
+check "same_mysql_version ignores the digest" same_mysql_version mysql:8.0.44 "$DEFAULT_MYSQL_IMAGE"
+refute "same_mysql_version compares versions" same_mysql_version mysql:8.0.44 mysql:8.0.45
 
 rc=$(SIM_ENV="${base_env}MYSQL_IMAGE='mysql:8.4.3'
 " SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.0.44 deploy_sim upgrade)
@@ -456,6 +562,8 @@ rc=$(SIM_ENV="${base_env}MYSQL_IMAGE='mysql:8.4.3'
 " SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.0.44 SIM_DB_STATE=exited deploy_sim upgrade-stopped)
 equal "MySQL upgrade with the db container stopped: refused (no backup possible first)" "1" "$rc"
 refute "MySQL upgrade with the db stopped: db untouched" has upgrade-stopped "compose up -d db"
+equal "MySQL upgrade with the db stopped: MYSQL_IMAGE back to the running image" "mysql:8.0.44" \
+  "$(env_get "$tmp/deploy-upgrade-stopped/.env" MYSQL_IMAGE)"
 rc=$(SIM_ENV="${base_env}MYSQL_IMAGE='mysql:latest'
 " SIM_PREV=$OLD SIM_DB_IMAGE=mysql:8.0.44 deploy_sim badimage)
 equal "MYSQL_IMAGE without an exact version: refused" "1" "$rc"
@@ -494,6 +602,8 @@ equal "same-second tie: the daily wins when it is written later" "sideload-20261
   "$(bash -c ". '$REPO/deploy/restore-drill.sh'; BACKUP_DIR='$tie'; newest_backup")"
 rm -rf "$tie"
 
+pass=$(wc -l < "$tmp/passed" | tr -d ' ')
+fail=$(wc -l < "$tmp/failed" | tr -d ' ')
 if (( fail > 0 )); then
   echo "test-deploy: FAILED ($fail failed, $pass passed)"
   exit 1

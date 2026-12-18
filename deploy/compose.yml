@@ -55,10 +55,13 @@ x-app: &app
 
 services:
   db:
-    # Pinned to an exact 8.0 patch (the same one the owner's other project documents). To move forward, set the
-    # GitHub variable MYSQL_IMAGE (e.g. mysql:8.4.7): the deploy writes it into .env, and setup.sh backs the database
-    # up before the container is recreated and refuses any downgrade (a data directory never goes back).
-    image: ${MYSQL_IMAGE:-mysql:8.0.44}
+    # Pinned to an exact 8.0 patch (the same one the owner's other project documents) and by digest: mysql:8.0.44,
+    # multi-arch index (linux/amd64 + linux/arm64), resolved with the Docker Hub registry API on 2026-12-18. Bump the tag
+    # and the digest together, and DEFAULT_MYSQL_IMAGE in deploy/setup.sh with them (scripts/test-deploy.sh checks).
+    # To move forward, set the GitHub variable MYSQL_IMAGE (e.g. mysql:8.4.7@sha256:<digest>): the deploy writes it into
+    # .env, and setup.sh backs the database up before the container is recreated and refuses any downgrade (a data
+    # directory never goes back).
+    image: ${MYSQL_IMAGE:-mysql:8.0.44@sha256:9c3380eac945af0736031b200027f581925927c81e010056214a4bd6b6693714}
     restart: unless-stopped
     logging: *logging
     command:
@@ -68,6 +71,11 @@ services:
       - --max-connections=60
       - --performance-schema=OFF
       - --skip-name-resolve
+      # No binary log. MySQL 8 turns it on by default (row format, full row images, 30 days kept): every ingestion
+      # upsert would be logged in full into /var/lib/sideload-mysql, tens of GB on the shared disk, for nothing. There
+      # is no replica, and recovery relies on the daily and pre-deploy mysqldump backups (RPO 24 h), not on
+      # point-in-time replay (docs/deploy.md, "Database settings").
+      - --skip-log-bin
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD is required}
       MYSQL_DATABASE: ipahub
@@ -122,8 +130,10 @@ services:
     networks: [sideload]
 
   cloudflared:
-    # Pinned release; override with CLOUDFLARED_TAG in .env (a GitHub variable) to move to a newer one.
-    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2026.10.4}
+    # Pinned release and digest: cloudflare/cloudflared:2026.10.4, multi-arch index (linux/amd64 + linux/arm64),
+    # resolved with the Docker Hub registry API on 2026-12-18. Bump both together. Override with the GitHub variable
+    # CLOUDFLARED_TAG (written into .env), as "2026.11.0" or, pinned, "2026.11.0@sha256:<digest>".
+    image: cloudflare/cloudflared:${CLOUDFLARED_TAG:-2026.10.4@sha256:c6c7ae1d5dfdcb094ad344ed68ccffc26635c9c6be80965664c33baf064b0515}
     restart: unless-stopped
     logging: *logging
     command: tunnel --no-autoupdate run

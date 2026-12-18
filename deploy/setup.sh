@@ -6,7 +6,8 @@
 # The registry login on stdin is optional (a public image needs none). By hand: sudo /opt/sideload/setup.sh sha-<commit>
 #
 # Steps: check the tag and the machine -> temporary registry login -> folders -> network check -> pull (the new tag is
-# used by this run only; .env keeps the running tag) -> database image check (never a downgrade) -> backup of an
+# used by this run only; .env keeps the running tag) -> database image check (never a downgrade; a refused change puts
+# MYSQL_IMAGE in .env back to the running image) -> backup of an
 # existing database, taken from the running db container before it is recreated -> start db -> migrations (the
 # "migrate" one-off) -> IMAGE_TAG into .env -> start everything -> wait for the app's health (5 min; on failure, also
 # when "compose up" itself fails, the previous image is started again) -> cron jobs -> old sideload images -> check
@@ -31,7 +32,8 @@ NETWORK=sideload
 IMAGE_REPO=ghcr.io/wacns-ai/sideload
 # The MySQL database and user inside the db container (internal names, unchanged by the product rename).
 DB_NAME=ipahub
-DEFAULT_MYSQL_IMAGE=mysql:8.0.44
+# The same string as the default in compose.yml (tag and digest; scripts/test-deploy.sh checks).
+DEFAULT_MYSQL_IMAGE=mysql:8.0.44@sha256:9c3380eac945af0736031b200027f581925927c81e010056214a4bd6b6693714
 KEEP_IMAGES=3
 HEALTH_TIMEOUT=300
 KINGSHOT_HEALTH_URL=https://kingshot.wacns.com/healthz
@@ -162,6 +164,24 @@ mysql_version() {
 # valid_mysql_image <image>: the official image at an exact version, optionally pinned by digest.
 valid_mysql_image() { [[ "${1:-}" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]]; }
 
+# same_mysql_version <image> <image>: true when both name the same mysql:X.Y.Z, whatever their digests. A container
+# created from "mysql:8.0.44" and the pinned "mysql:8.0.44@sha256:..." run the same server on the same data directory.
+same_mysql_version() {
+  local a b
+  a=$(mysql_version "$1") || return 1
+  b=$(mysql_version "$2") || return 1
+  [[ "$a" == "$b" ]]
+}
+
+# restore_mysql_image <running image>: after a refused database image change, put MYSQL_IMAGE in .env back to the image
+# the db container runs. The deploy job had already written the refused value; left there, a later "dc up -d db" (a
+# runbook step) would recreate the database on it, and MySQL cannot start on a data directory of a newer version.
+restore_mysql_image() {
+  valid_mysql_image "$1" || return 0
+  env_set "$DIR/.env" MYSQL_IMAGE "$1"
+  log "MYSQL_IMAGE in .env set back to $1, the image the db container runs"
+}
+
 # mysql_change_ok <running image> <wanted image>: true when the wanted version is the same or newer. MySQL upgrades
 # its data directory in place and cannot start on one written by a newer version, so a downgrade is never allowed.
 mysql_change_ok() {
@@ -280,7 +300,7 @@ predeploy_backup() {
   case "$rc" in
     0) ;;
     3) log "backup kept locally; the off-site copy failed (see /var/log/sideload-backup.log)" ;;
-    *) die "backup failed (exit $rc): not migrating. The running app and .env are unchanged." ;;
+    *) die "backup failed (exit $rc): not migrating. The running app is unchanged and .env still names its image (IMAGE_TAG); the deploy job's other values are already in .env." ;;
   esac
 }
 
@@ -336,8 +356,10 @@ $conflicts"
     db_state=$(health_of "$db_id")
   fi
   if [[ -n "$db_image" && "$db_image" != "$want_db" ]]; then
-    mysql_change_ok "$db_image" "$want_db" \
-      || die "refusing to change the database image from $db_image to $want_db: MySQL cannot go back to an older version (set the GitHub variable MYSQL_IMAGE to $db_image or newer)"
+    if ! mysql_change_ok "$db_image" "$want_db"; then
+      restore_mysql_image "$db_image"
+      die "refusing to change the database image from $db_image to $want_db: MySQL cannot go back to an older version (set the GitHub variable MYSQL_IMAGE to $db_image or newer)"
+    fi
     log "database image changes: $db_image -> $want_db (after the backup)"
   fi
 
@@ -346,8 +368,10 @@ $conflicts"
     # The backup comes from the db container as it runs now, before it is recreated on a new image (an upgrade
     # rewrites the data directory) and before the migrations.
     if [[ "$db_state" != healthy ]]; then
-      [[ -z "$db_image" || "$db_image" == "$want_db" ]] \
-        || die "the db container is $db_state and its image would change ($db_image -> $want_db). Start it on its current image first (dc start db), then deploy again, so a backup is taken before the upgrade."
+      if [[ -n "$db_image" && "$db_image" != "$want_db" ]] && ! same_mysql_version "$db_image" "$want_db"; then
+        restore_mysql_image "$db_image"
+        die "the db container is $db_state and its image would change ($db_image -> $want_db). Start it on its current image first (dc start db), then deploy again, so a backup is taken before the upgrade."
+      fi
       [[ -n "$db_image" ]] || log "!! no db container yet for the existing data in $MYSQL_DIR: starting it on $want_db"
       compose up -d db
       wait_healthy db 300 || { compose logs --tail 60 db >&2 || true; die "database did not become healthy"; }

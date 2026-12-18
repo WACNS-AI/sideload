@@ -4,7 +4,7 @@
 #   sudo /opt/sideload/backup.sh
 #   sudo /opt/sideload/backup.sh --predeploy sha-<commit>
 #
-#   mysqldump --single-transaction (through "docker compose -p sideload exec -T db") | gzip
+#   mysqldump --single-transaction (through "docker compose -p sideload exec -T db"; the root password from .env) | gzip
 #     [| openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256, when BACKUP_PASSPHRASE is set in .env]
 #   -> /opt/sideload/backups/sideload-YYYYMMDD-HHMMSS.sql.gz[.enc]                       (daily / by hand)
 #      /opt/sideload/backups/sideload-YYYYMMDD-HHMMSS-predeploy-sha-<commit>.sql.gz[.enc] (before a migration)
@@ -23,6 +23,8 @@
 # Log: /var/log/sideload-backup.log.
 # Exit: 0 ok; 3 local backup ok but the off-site copy failed; anything else = no usable backup was made.
 #
+# Restoring a backup older than the last BACKUP_PASSPHRASE rotation: BACKUP_PASSPHRASE_PREVIOUS in .env is tried after
+# BACKUP_PASSPHRASE (passphrase_for).
 # Decrypt by hand:  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -pass env:BACKUP_PASSPHRASE \
 #                     -in sideload-....sql.gz.enc | gunzip > dump.sql
 set -euo pipefail
@@ -84,12 +86,24 @@ retention_victims() {
   done < <(LC_ALL=C sort -r) # every name starts with sideload-YYYYMMDD-HHMMSS: newest first
 }
 
-# db_sql: SQL on stdin, run as root in the application database inside the db container; bare tab-separated values out.
-# The root password never leaves the container (it is read there from the container's own environment).
-db_sql() {
+# db_root <program> [args...]: runs the mysql client program (mysql or mysqldump) as root inside the db container, with
+# stdin passed through. The root password is MYSQL_ROOT_PASSWORD of this shell (load_env: the value in .env), not the
+# db container's own environment: the container keeps the value it was created with, so after a root password
+# rotation (ALTER USER, new secret, redeploy) it would still hold the old one until the container is recreated
+# (docs/runbooks.md, "Credential leak"). The password goes in as the first line of stdin, read by the container's shell
+# (byte by byte, so the rest of stdin stays for the program) into MYSQL_PWD: never on a command line, where "ps" on
+# the shared server would show it.
+db_root() {
+  [[ -n "${MYSQL_ROOT_PASSWORD:-}" ]] || die "MYSQL_ROOT_PASSWORD is not set (load_env reads it from $DIR/.env)"
+  local program=$1; shift
+  [[ "$program" == mysql || "$program" == mysqldump ]] || die "db_root: not a mysql client program: $program"
   # shellcheck disable=SC2016 # expanded inside the container
-  compose exec -T db sh -c 'export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysql -uroot -N -B --default-character-set=utf8mb4 "$0"' "$DB_NAME"
+  { printf '%s\n' "$MYSQL_ROOT_PASSWORD"; cat; } \
+    | compose exec -T db sh -c 'IFS= read -r MYSQL_PWD || exit 1; export MYSQL_PWD; exec "$0" -uroot "$@"' "$program" "$@"
 }
+
+# db_sql: SQL on stdin, run as root in the application database inside the db container; bare tab-separated values out.
+db_sql() { db_root mysql -N -B --default-character-set=utf8mb4 "$DB_NAME"; }
 
 # Only script-generated values that match these patterns are ever written into SQL text (the mysql client has no
 # parameter binding); record_history refuses anything else before it builds the statement.
@@ -135,12 +149,30 @@ decrypt_stream() {
 # maybe_encrypt: encrypt_stream when BACKUP_PASSPHRASE is set, otherwise a plain copy.
 maybe_encrypt() { if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then encrypt_stream; else cat; fi; }
 
+# passphrase_for <file>: the passphrase that decrypts an .enc backup file. Candidates: BACKUP_PASSPHRASE (the current
+# one, used for every new backup), then BACKUP_PASSPHRASE_PREVIOUS (the one before the last rotation, kept in .env so
+# backups made before it stay restorable until they age out; docs/runbooks.md, "Credential leak"). With one candidate
+# it is used as is; with two, each is tried on the whole file (decrypts and decompresses) and the first that works wins.
+passphrase_for() {
+  local file=$1 p
+  local -a candidates=()
+  [[ -n "${BACKUP_PASSPHRASE:-}" ]] && candidates+=("$BACKUP_PASSPHRASE")
+  [[ -n "${BACKUP_PASSPHRASE_PREVIOUS:-}" && "${BACKUP_PASSPHRASE_PREVIOUS}" != "${BACKUP_PASSPHRASE:-}" ]] \
+    && candidates+=("$BACKUP_PASSPHRASE_PREVIOUS")
+  (( ${#candidates[@]} > 0 )) || die "$file is encrypted but BACKUP_PASSPHRASE is not set"
+  if (( ${#candidates[@]} == 1 )); then printf '%s' "${candidates[0]}"; return 0; fi
+  for p in "${candidates[@]}"; do
+    if BACKUP_PASSPHRASE=$p decrypt_stream < "$file" 2>/dev/null | gzip -t 2>/dev/null; then printf '%s' "$p"; return 0; fi
+  done
+  die "$file does not decrypt with BACKUP_PASSPHRASE or BACKUP_PASSPHRASE_PREVIOUS"
+}
+
 # decrypted <file>: the gzip bytes of a backup file (decrypted when it ends in .enc).
 decrypted() {
-  local file=$1
+  local file=$1 p
   if [[ "$file" == *.enc ]]; then
-    [[ -n "${BACKUP_PASSPHRASE:-}" ]] || die "$file is encrypted but BACKUP_PASSPHRASE is not set"
-    decrypt_stream < "$file"
+    p=$(passphrase_for "$file") || return 1
+    BACKUP_PASSPHRASE=$p decrypt_stream < "$file"
   else
     cat "$file"
   fi
@@ -148,13 +180,16 @@ decrypted() {
 
 # dump_to <file>: the database, gzipped (and encrypted when BACKUP_PASSPHRASE is set), written to <file>.
 dump_to() {
-  # shellcheck disable=SC2016 # expanded inside the container, where MYSQL_ROOT_PASSWORD is the container's own
-  local dump='export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"; exec mysqldump -uroot --single-transaction --quick --routines --triggers --events --no-tablespaces --hex-blob --set-gtid-purged=OFF --default-character-set=utf8mb4 "$0"'
-  compose exec -T db sh -c "$dump" "$DB_NAME" | gzip -6 | maybe_encrypt > "$1"
+  db_root mysqldump --single-transaction --quick --routines --triggers --events --no-tablespaces --hex-blob \
+    --set-gtid-purged=OFF --default-character-set=utf8mb4 "$DB_NAME" < /dev/null | gzip -6 | maybe_encrypt > "$1"
 }
 
 # plain_dump <file>: the SQL text of a backup file (decrypted when it ends in .enc).
 plain_dump() { decrypted "$1" | gzip -dc; }
+
+# dump_complete <file>: whether a backup file decrypts (with a passphrase passphrase_for accepts), decompresses and ends
+# like a complete mysqldump ("-- Dump completed"). A restore checks it before it drops anything (docs/runbooks.md).
+dump_complete() { [[ "$(plain_dump "$1" | tail -c 512)" == *"-- Dump completed"* ]]; }
 
 # archive_keys <file>: the key ring folder as a tar.gz (encrypted when BACKUP_PASSPHRASE is set), written to <file>.
 archive_keys() {
@@ -235,7 +270,7 @@ backup_main() {
 
   dump_to "$tmp" || fail "mysqldump/gzip/openssl pipeline failed" "dump failed"
   # A complete mysqldump ends with "-- Dump completed"; checking it also proves the file decrypts and decompresses.
-  [[ "$(plain_dump "$tmp" | tail -c 512)" == *"-- Dump completed"* ]] || fail "the dump is incomplete or unreadable" "verify failed"
+  dump_complete "$tmp" || fail "the dump is incomplete or unreadable" "verify failed"
 
   if [[ -d "$KEYS_DIR" && -n "$(ls -A "$KEYS_DIR")" ]]; then
     archive_keys "$ktmp" || fail "archiving the key ring failed" "keys failed"

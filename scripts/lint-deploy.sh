@@ -7,7 +7,10 @@
 #   restarts those in every project), no migration on app start, the migration one-off without a health check
 # - no server-wide prune, no other project's folder, no compose call without "-p sideload", no published port
 # - no leftover pre-rename server path or image name
-# - workflows never echo a secret; every action pinned to a full commit SHA; every Dockerfile base image by digest
+# - workflows never echo a secret; every action pinned to a full commit SHA; every Dockerfile base image, the default
+#   MySQL and cloudflared images of compose.yml and the workflows' service images by digest
+# - MySQL runs without a binary log (--skip-log-bin, docs/deploy.md "Database settings")
+# - both workflows run the vulnerable-package gate before anything is built or deployed
 # - no public IPv4 address (the server's address is a secret) in deploy files, workflows or docs
 set -uo pipefail
 
@@ -115,6 +118,26 @@ fi
 if grep -nE '^[[:blank:]]*FROM[[:blank:]]' Dockerfile | grep -vE '@sha256:[0-9a-f]{64}'; then
   problem "a Dockerfile base image not pinned by digest"
 fi
+# compose.yml: every image except the app's own (a sha- tag that setup.sh checks) carries a digest, also in its default.
+if grep -nE '^[[:blank:]]*image:' deploy/compose.yml | grep -v 'ghcr.io/wacns-ai/sideload:' | grep -vE '@sha256:[0-9a-f]{64}\}?[[:blank:]]*$'; then
+  problem "a compose.yml image (or its default) not pinned by digest"
+fi
+mysql_default=$(sed -n 's/^DEFAULT_MYSQL_IMAGE=//p' deploy/setup.sh)
+[[ "$mysql_default" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$ ]] || problem "DEFAULT_MYSQL_IMAGE in deploy/setup.sh must be mysql:X.Y.Z@sha256:<digest>"
+grep -qF -- "\${MYSQL_IMAGE:-$mysql_default}" deploy/compose.yml || problem "compose.yml's MySQL default is not DEFAULT_MYSQL_IMAGE of deploy/setup.sh"
+if code_lines "${workflows[@]}" | grep -E '^[^:]+:[0-9]+:[[:blank:]]+image:[[:blank:]]*mysql' | grep -vE '@sha256:[0-9a-f]{64}'; then
+  problem "a workflow service image not pinned by digest"
+fi
+
+echo "== database settings"
+# MySQL 8 enables the binary log by default (30 days kept); there is no replica, so it would only fill the shared disk.
+grep -qE '^[[:blank:]]+- --skip-log-bin[[:blank:]]*$' deploy/compose.yml || problem "compose.yml: the db command must include --skip-log-bin"
+grep -qF -- '--skip-log-bin' deploy/restore-drill.sh || problem "restore-drill.sh: the throwaway MySQL must run with --skip-log-bin"
+
+echo "== vulnerable-package gate"
+for wf in .github/workflows/ci.yml .github/workflows/deploy.yml; do
+  code_lines "$wf" | grep -qE 'run:[[:blank:]]+bash scripts/ci/vulnerable-packages\.sh' || problem "$wf does not run scripts/ci/vulnerable-packages.sh"
+done
 
 echo "== no public IPv4 addresses"
 docs=(deploy/* "${workflows[@]}" README.md docs/*.md docs/adr/*.md)
