@@ -45,6 +45,16 @@ public sealed class ExportRulesTests
     [InlineData("Delta", "delta", null, "Delta")]
     [InlineData("Delta", "delta", "  ", "Delta")]
     [InlineData("Delta", "delta", "Delta –", "Delta")]
+    [InlineData("Delta", "delta", "Delta ()", "Delta")]
+    [InlineData("YouTube", "modified:youtube", "youtube", "YouTube")] // case alone adds nothing
+    [InlineData("YouTube", "modified:youtube", "  YouTube  ", "YouTube")]
+    // Symbols are part of a mod's name: it must never be shown as the stock app.
+    [InlineData("YouTube", "modified:youtube", "YouTube++", "YouTube (YouTube++)")]
+    [InlineData("Spotify", "modified:spotify", "Spotify+", "Spotify (Spotify+)")]
+    [InlineData("YouTube", "modified:youtube", "YouTube - ++", "YouTube (YouTube - ++)")] // a symbol-only hint keeps the label whole
+    [InlineData("YouTube", "modified:youtube", "YouTube++ – beta", "YouTube (YouTube++ – beta)")]
+    [InlineData("Delta", "delta:mod", "Delta's Mod", "Delta (Delta's Mod)")] // the name must be followed by a separator
+    [InlineData("Delta", "delta:beta", "Delta(Beta)", "Delta (Beta)")]
     public void Display_name_appends_only_the_part_of_the_label_that_differs_from_the_name(string name, string key, string? label, string expected) =>
         Assert.Equal(expected, ExportJson.DisplayName(App(name, key, label)));
 
@@ -65,6 +75,21 @@ public sealed class ExportRulesTests
             VariantHint = hint,
             Versions = [new ParsedVersion("1.0", null, null, "https://dl.example.com/d.ipa", null, null, null, null)],
         };
+    }
+
+    [Fact]
+    public void A_symbol_suffixed_mod_and_the_stock_app_get_different_names_in_every_format()
+    {
+        var stock = App("YouTube", "youtube", "YouTube", id: 1);
+        var mod = App("YouTube", "modified:youtube", "YouTube++", id: 2);
+        foreach (var exporter in new ICatalogExporter[] { new AltStoreFullExporter(), new ESignExporter(), new ScarletExporter(), new KSignExporter() })
+        {
+            using var ms = new MemoryStream();
+            exporter.Write(ms, [stock, mod], ExportFixtures.Identity, new CatalogSnapshot(1, Day, [stock, mod], []));
+            var json = System.Text.Encoding.UTF8.GetString(ms.ToArray());
+            Assert.Contains("\"name\":\"YouTube (YouTube++)\"", json, StringComparison.Ordinal);
+            Assert.Contains("\"name\":\"YouTube\"", json, StringComparison.Ordinal);
+        }
     }
 
     // ------------------------------------------------------------------ streaming
@@ -157,6 +182,49 @@ public sealed class ExportRulesTests
 
         // Without an allowlist nothing is restricted.
         Assert.Equal(3, new ExportFilter { Key = "all" }.Apply(snapshot).Single(a => a.Name == "Mixed").Versions.Count);
+    }
+
+    [Fact]
+    public void Source_allowlist_judges_recency_on_the_remaining_builds_not_on_the_listing_update_time()
+    {
+        var now = Day.AddDays(30);
+        // Source 1 has a build from yesterday; source 2 only an old build without a release date, first seen 20 days ago.
+        // The listing as a whole was updated yesterday, by source 1.
+        var shared = App("Shared", "shared", null, [V(2, "2.0", now.AddDays(-1), 1), V(1, "1.0", null, 2, firstSeen: now.AddDays(-20))], id: 1, [1, 2])
+            with { UpdatedAt = now.AddDays(-1) };
+        // Source 2's own listing: a build from 5 days ago.
+        var fresh = App("Fresh", "fresh", null, [V(10, "1.0", now.AddDays(-5), 2)], id: 2, [2]) with { UpdatedAt = now.AddDays(-5) };
+        // Source 2's build with no known date at all (a snapshot without first-seen dates), on a listing updated today.
+        var undated = App("Undated", "undated", null, [V(20, "1.0", null, 1), V(21, "0.9", null, 2)], id: 3, [1, 2]) with { UpdatedAt = now };
+        var snapshot = new CatalogSnapshot(1, now, [shared, fresh, undated], []);
+
+        var recent = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, UpdatedWithinDays = 7 }.Apply(snapshot);
+        Assert.Equal(["Fresh"], recent.Select(a => a.Name)); // Shared's remaining build is 20 days old; Undated's is unknown
+
+        var top = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, Limit = 2 }.Apply(snapshot);
+        Assert.Equal(["Fresh", "Shared"], top.Select(a => a.Name)); // unknown recency ranks last
+
+        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(shared with { Versions = [shared.Versions[1]] }, sourceRestricted: true));
+        Assert.Null(ExportFilter.Recency(undated, sourceRestricted: true));
+    }
+
+    [Fact]
+    public void Recency_uses_the_first_seen_date_of_an_undated_latest_build_and_falls_back_to_the_update_time_only_when_unknown()
+    {
+        var now = Day.AddDays(30);
+        // Latest build has no release date and was first seen 20 days ago; the application was touched today.
+        var seenEarlier = App("Seen", "seen", null, [V(1, "1.0", null, 1, firstSeen: now.AddDays(-20))], id: 1) with { UpdatedAt = now };
+        // No known date at all: the listing-wide update time is the only evidence left.
+        var unknown = App("Unknown", "unknown", null, [V(2, "1.0", null, 1)], id: 2) with { UpdatedAt = now.AddDays(-2) };
+        var released = App("Released", "released", null, [V(3, "1.0", now.AddDays(-1), 1)], id: 3) with { UpdatedAt = now.AddDays(-40) };
+        var snapshot = new CatalogSnapshot(1, now, [seenEarlier, unknown, released], []);
+
+        var recent = new ExportFilter { Key = "recent", UpdatedWithinDays = 7 }.Apply(snapshot);
+        Assert.Equal(["Released", "Unknown"], recent.Select(a => a.Name));
+
+        var top = new ExportFilter { Key = "top", Limit = 2 }.Apply(snapshot);
+        Assert.Equal(["Released", "Unknown"], top.Select(a => a.Name));
+        Assert.Equal(now.AddDays(-20), ExportFilter.Recency(seenEarlier, sourceRestricted: false));
     }
 
     // ------------------------------------------------------------------ version cap

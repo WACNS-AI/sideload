@@ -235,35 +235,65 @@ public static class ExportJson
     public static string DateOnly(DateTimeOffset d) => d.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// Name shown in installers: the app name, plus in parentheses the part of the variant label that differs from it,
-    /// so distinct mods are distinguishable without doubling the name. Ingestion labels a variant with its own name
-    /// ("Delta") or its name and hint ("Delta – beta"): the first adds nothing ("Delta"), the second adds its hint
-    /// ("Delta (beta)"). A label that does not start with the app name (a mod listed under another name, or under a
-    /// merge target) is appended whole ("YouTube (uYou+)").
+    /// Name shown in installers: the app name, plus in parentheses what the variant label adds to it, so distinct mods
+    /// are distinguishable without doubling the name. Ingestion labels a variant with its own name ("Delta") or its name
+    /// and hint ("Delta – beta"): the first adds nothing ("Delta"), the second adds its hint ("Delta (beta)"). Only a
+    /// label that is the name itself (ignoring case and surrounding or repeated whitespace) adds
+    /// nothing: symbols are part of a mod's name, so "YouTube++" stays "YouTube (YouTube++)" and is never shown as the
+    /// stock "YouTube". The name is dropped from the label only when a separator or bracket follows it, and a hint made
+    /// only of symbols keeps the label whole. A label that does not start with the app name (a mod listed under another
+    /// name, or under a merge target) is appended whole ("YouTube (uYou+)").
     /// </summary>
     public static string DisplayName(ExportApp app)
     {
-        var label = app.VariantLabel?.Trim();
-        if (string.IsNullOrEmpty(label) || app.VariantKey == "default") return app.Name;
-        var nameKey = TextNormalizer.NameKey(app.Name);
-        if (TextNormalizer.NameKey(label) == nameKey) return app.Name;
+        var label = Comparable(app.VariantLabel);
+        if (label.Length == 0 || app.VariantKey == "default") return app.Name;
+        var name = Comparable(app.Name);
+        if (string.Equals(label, name, StringComparison.OrdinalIgnoreCase)) return app.Name;
 
-        var name = app.Name.Trim();
         if (name.Length > 0 && label.Length > name.Length && label.StartsWith(name, StringComparison.OrdinalIgnoreCase)
-            && !char.IsLetterOrDigit(label[name.Length]))
+            && (LabelSeparators.Contains(label[name.Length]) || label[name.Length] is '(' or '['))
         {
             // "Delta – beta" → "beta": drop the name and the separator between them.
             var rest = label[name.Length..].TrimStart(LabelSeparators).Trim();
             if (rest.Length >= 2 && ((rest[0] == '(' && rest[^1] == ')' && rest.Count(c => c is '(' or ')') == 2)
                                      || (rest[0] == '[' && rest[^1] == ']' && rest.Count(c => c is '[' or ']') == 2)))
                 rest = rest[1..^1].Trim();
-            return TextNormalizer.NameKey(rest).Length == 0 ? app.Name : $"{app.Name} ({rest})";
+            // "Delta –" or "Delta ()": a dangling separator or empty brackets add nothing.
+            if (rest.Trim(EmptyHint).Length == 0) return app.Name;
+            // "YouTube - ++": a hint of symbols alone means nothing without the name, so the label is kept whole.
+            return rest.Any(char.IsLetterOrDigit) ? $"{app.Name} ({rest})" : $"{app.Name} ({label})";
         }
 
         return $"{app.Name} ({label})";
     }
 
+    /// <summary>The text in a comparable form: trimmed, whitespace runs collapsed to one space. Case is kept;
+    /// comparisons ignore it. Ingestion already stores names and labels in one Unicode form (<c>TextNormalizer.Clean</c>).</summary>
+    private static string Comparable(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        var sb = new System.Text.StringBuilder(value.Length);
+        var space = false;
+        foreach (var ch in value)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                space = sb.Length > 0;
+                continue;
+            }
+
+            if (space) sb.Append(' ');
+            space = false;
+            sb.Append(ch);
+        }
+
+        return sb.ToString();
+    }
+
     private static readonly char[] LabelSeparators = [' ', '\u2013', '\u2014', '-', ':', '|', '/', ',', '.', '\u00b7'];
+
+    private static readonly char[] EmptyHint = [.. LabelSeparators, '(', ')', '[', ']'];
 
     /// <summary>Bytes a <see cref="Utf8JsonWriter"/> may hold before <see cref="FlushIfLarge"/> hands them to the output.</summary>
     public const int FlushThreshold = 64 * 1024;

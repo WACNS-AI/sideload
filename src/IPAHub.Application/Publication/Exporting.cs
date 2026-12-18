@@ -17,12 +17,13 @@ public sealed record ExportFilter
     /// Source allowlist: a listing keeps only the versions whose published link comes from one of these sources
     /// (<see cref="ExportVersion.SourceId"/>), and is left out when none remain, so every download URL in the output
     /// comes from an allowed source. The newest remaining version becomes the listing's latest, and the
-    /// <see cref="UpdatedWithinDays"/> and <see cref="Limit"/> recency checks use it. The snapshot holds one link per
+    /// <see cref="UpdatedWithinDays"/> and <see cref="Limit"/> recency checks judge the listing on the remaining versions
+    /// alone (<see cref="Recency"/>), never on the listing-wide update time that other sources move. The snapshot holds one link per
     /// version (the reader's preferred one), so a version whose preferred link is from another source is left out even
     /// when an allowed source lists it too.
     /// </summary>
     public IReadOnlySet<long>? SourceIds { get; init; }
-    /// <summary>Maximum listings (most recently updated first). Null means no cap.</summary>
+    /// <summary>Maximum listings (most recently updated first, by <see cref="Recency"/>). Null means no cap.</summary>
     public int? Limit { get; init; }
     /// <summary>Maximum versions per listing in the output, newest first. Null keeps all. Versions with a known date
     /// (<see cref="ExportVersion.KnownDate"/>) fill the slots first, so a format that requires dates does not lose a
@@ -32,6 +33,7 @@ public sealed record ExportFilter
     public IReadOnlyList<ExportApp> Apply(CatalogSnapshot snapshot)
     {
         IEnumerable<ExportApp> q = snapshot.Apps;
+        var restricted = SourceIds is { Count: > 0 };
         if (SourceIds is { Count: > 0 } srcs) q = q.Select(a => RestrictToSources(a, srcs)).OfType<ExportApp>();
         if (Categories is { Count: > 0 } cats) q = q.Where(a => cats.Contains(a.Category));
         if (Modifications is { Count: > 0 } mods) q = q.Where(a => mods.Contains(a.Modification));
@@ -39,12 +41,13 @@ public sealed record ExportFilter
         if (UpdatedWithinDays is { } days)
         {
             var since = snapshot.GeneratedAt.AddDays(-days);
-            q = q.Where(a => (a.Latest.ReleaseDate ?? a.UpdatedAt) >= since);
+            q = q.Where(a => Recency(a, restricted) is { } r && r >= since);
         }
 
         if (MinScore is { } min) q = q.Where(a => a.QualityScore is { } s && s >= min);
 
-        q = q.OrderByDescending(a => a.Latest.ReleaseDate ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId);
+        // Unknown recency (an allowlisted listing whose remaining builds have no known date) sorts last.
+        q = q.OrderByDescending(a => Recency(a, restricted) ?? DateTimeOffset.MinValue).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId);
         if (Limit is { } limit) q = q.Take(limit);
         var list = q.ToList();
         if (MaxVersionsPerApp is { } maxV)
@@ -53,6 +56,17 @@ public sealed record ExportFilter
         // Deterministic order for output (spec §11): by name, then id.
         return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).ToList();
     }
+
+    /// <summary>
+    /// When the listing was last updated, for <see cref="UpdatedWithinDays"/> and <see cref="Limit"/>. Without a source
+    /// allowlist: the known date (<see cref="ExportVersion.KnownDate"/>: release date, else first seen) of its latest
+    /// version, else <see cref="ExportApp.UpdatedAt"/>. With an allowlist (<paramref name="sourceRestricted"/>) the
+    /// listing is judged on its remaining versions alone: the newest known date among them. It never falls back to
+    /// <see cref="ExportApp.UpdatedAt"/>, which moves with any source's activity, so a listing whose remaining builds have
+    /// no known date has unknown recency (null): it is not "updated within" any window and ranks last for the limit.
+    /// </summary>
+    public static DateTimeOffset? Recency(ExportApp app, bool sourceRestricted) =>
+        sourceRestricted ? app.Versions.Max(v => v.KnownDate) : app.Latest.KnownDate ?? app.UpdatedAt;
 
     /// <summary>The listing with only the versions linked from <paramref name="sources"/>, or null when none are.</summary>
     private static ExportApp? RestrictToSources(ExportApp app, IReadOnlySet<long> sources)
