@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using IPAHub.Application.Ports;
+using IPAHub.Infrastructure.Persistence;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.Storage;
@@ -14,6 +15,16 @@ public sealed class StorageOptions
     public string Root { get; set; } = "data";
     /// <summary>Raw source snapshots kept per source (newest first).</summary>
     public int SnapshotsPerSource { get; set; } = 5;
+    /// <summary>Upper bound on the bytes all sealed publication generations take together (files and their .gz/.br
+    /// siblings). <see cref="FilePublicationStore.Prune"/> deletes the oldest generations beyond it, never the current or
+    /// the pinned one. 0 or less: no size bound. Default 2 GiB.</summary>
+    public long MaxPublicationBytes { get; set; } = DefaultMaxPublicationBytes;
+    /// <summary>Besides the newest generations, <see cref="FilePublicationStore.Prune"/> keeps the first generation of each
+    /// UTC hour for this many hours, so a rollback can reach back past a burst of republishes (within the size bound).
+    /// 0: no hourly rollback points.</summary>
+    public int RollbackAnchorHours { get; set; } = 24;
+
+    public const long DefaultMaxPublicationBytes = 2L * 1024 * 1024 * 1024;
 }
 
 /// <summary>
@@ -32,6 +43,9 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
     private readonly string _pointer;
     private readonly string _previous;
     private readonly TimeProvider _clock;
+    private readonly long _maxBytes;
+    private readonly int _anchorHours;
+    private readonly IPinnedGenerationSource? _pins;
     private readonly Lock _lock = new();
     private (DateTime Stamp, string? Generation) _cached;
     private (DateTime Stamp, GenerationSwitch? Switch) _cachedSwitch;
@@ -42,9 +56,19 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeGeneration();
 
-    public FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock = null)
+    /// <summary>The store over <see cref="StorageOptions.Root"/>. With a database configured, pruning also keeps the
+    /// generation the rollback pin holds (<see cref="MySqlPinnedGenerationSource"/>).</summary>
+    public FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock = null, IOptions<DatabaseOptions>? database = null)
+        : this(options, clock, MySqlPinnedGenerationSource.TryCreate(database?.Value))
+    {
+    }
+
+    internal FilePublicationStore(IOptions<StorageOptions> options, TimeProvider? clock, IPinnedGenerationSource? pins)
     {
         _clock = clock ?? TimeProvider.System;
+        _pins = pins;
+        _maxBytes = options.Value.MaxPublicationBytes;
+        _anchorHours = Math.Max(0, options.Value.RollbackAnchorHours);
         _root = Path.GetFullPath(Path.Combine(options.Value.Root, "publications"));
         _staging = Path.Combine(_root, "staging");
         _generations = Path.Combine(_root, "generations");
@@ -149,23 +173,21 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
         Directory.EnumerateDirectories(_generations).Select(Path.GetFileName).Where(n => n is not null).Select(n => n!)
             .OrderByDescending(n => n, StringComparer.Ordinal).ToList();
 
+    /// <summary>
+    /// Deletes generations nobody needs any more and returns how many were deleted. Kept:
+    /// <list type="bullet">
+    /// <item>the current generation and the one the rollback pin holds: never deleted, not even over the size bound;</item>
+    /// <item>the newest <paramref name="keep"/> (at least 1), the generation the last switch replaced (served for a grace
+    /// window and the nearest rollback target), and the first generation of each of the last
+    /// <see cref="StorageOptions.RollbackAnchorHours"/> UTC hours (rollback points that survive a burst of republishes);</item>
+    /// </list>
+    /// then, while all generations together exceed <see cref="StorageOptions.MaxPublicationBytes"/>, the oldest of the
+    /// kept ones other than current and pinned (the replaced generation last). When the pin cannot be read, nothing is
+    /// deleted. Staging directories abandoned for over an hour (a crash mid-build) are removed too.
+    /// </summary>
     public int Prune(int keep)
     {
-        var current = CurrentGeneration();
-        var removed = 0;
-        foreach (var gen in ListGenerations().Skip(Math.Max(1, keep)))
-        {
-            if (gen == current) continue;
-            try
-            {
-                Directory.Delete(Path.Combine(_generations, gen), recursive: true);
-                removed++;
-            }
-            catch (IOException)
-            {
-                // A file may be open by a reader; the next prune retries.
-            }
-        }
+        var removed = PruneGenerations(keep);
 
         // Abandoned staging directories (crash mid-build) older than an hour.
         foreach (var dir in Directory.EnumerateDirectories(_staging))
@@ -173,6 +195,116 @@ public sealed partial class FilePublicationStore : IPublicationStore, IGeneratio
                 try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
 
         return removed;
+    }
+
+    private int PruneGenerations(int keep)
+    {
+        string? pinned;
+        try
+        {
+            pinned = _pins?.PinnedGeneration();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Without the pin the generation it holds cannot be told apart from the rest: keep everything this time.
+            return 0;
+        }
+
+        var all = ListGenerations(); // newest first
+        var current = CurrentGeneration();
+        var previous = LastSwitch()?.Previous;
+        var untouchable = new HashSet<string>(StringComparer.Ordinal);
+        if (current is not null) untouchable.Add(current);
+        if (pinned is not null) untouchable.Add(pinned);
+
+        var kept = new HashSet<string>(untouchable, StringComparer.Ordinal);
+        foreach (var gen in all.Take(Math.Max(1, keep))) kept.Add(gen);
+        if (previous is not null) kept.Add(previous);
+        foreach (var gen in RollbackAnchors(all)) kept.Add(gen);
+
+        var removed = 0;
+        var remaining = new List<string>(all.Count);
+        foreach (var gen in all)
+        {
+            if (kept.Contains(gen)) remaining.Add(gen);
+            else if (TryDeleteGeneration(gen)) removed++;
+            else remaining.Add(gen);
+        }
+
+        if (_maxBytes <= 0) return removed;
+        var sizes = remaining.ToDictionary(g => g, GenerationBytes, StringComparer.Ordinal);
+        var total = sizes.Values.Sum();
+        // Oldest first; the generation the last switch replaced is still served for its grace window, so it goes last.
+        foreach (var gen in remaining.Where(g => !untouchable.Contains(g))
+                     .OrderBy(g => g == previous ? 1 : 0).ThenBy(g => g, StringComparer.Ordinal))
+        {
+            if (total <= _maxBytes) break;
+            if (!TryDeleteGeneration(gen)) continue;
+            total -= sizes[gen];
+            removed++;
+        }
+
+        return removed;
+    }
+
+    /// <summary>The first (oldest) generation of each of the last <see cref="StorageOptions.RollbackAnchorHours"/> UTC
+    /// hours, the current hour included. A generation's hour comes from its name (yyyyMMddTHHmmss-…), else from its
+    /// directory's last write time.</summary>
+    private IEnumerable<string> RollbackAnchors(IReadOnlyList<string> generations)
+    {
+        if (_anchorHours == 0) yield break;
+        var now = _clock.GetUtcNow().UtcDateTime;
+        var thisHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, DateTimeKind.Utc);
+        var oldestAnchor = thisHour.AddHours(-(_anchorHours - 1));
+        var seen = new HashSet<DateTime>();
+        foreach (var gen in generations.Select(g => (Name: g, At: GenerationTime(g)))
+                     .Where(g => g.At >= oldestAnchor).OrderBy(g => g.At).ThenBy(g => g.Name, StringComparer.Ordinal))
+        {
+            var hour = new DateTime(gen.At.Year, gen.At.Month, gen.At.Day, gen.At.Hour, 0, 0, DateTimeKind.Utc);
+            if (seen.Add(hour)) yield return gen.Name;
+        }
+    }
+
+    /// <summary>When a generation was built: the timestamp its name starts with (PublicationService names generations
+    /// yyyyMMddTHHmmss-r{revision}-{random}), else its directory's last write time.</summary>
+    internal DateTime GenerationTime(string generation)
+    {
+        if (generation.Length >= 15 && DateTime.TryParseExact(generation[..15], "yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var at))
+            return DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        return Directory.GetLastWriteTimeUtc(Path.Combine(_generations, generation));
+    }
+
+    /// <summary>Bytes a sealed generation takes on disk: every file in it, the .gz and .br siblings included.</summary>
+    internal long GenerationBytes(string generation)
+    {
+        var dir = Path.Combine(_generations, generation);
+        try
+        {
+            return new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    private bool TryDeleteGeneration(string generation)
+    {
+        try
+        {
+            Directory.Delete(Path.Combine(_generations, generation), recursive: true);
+            return true;
+        }
+        catch (IOException)
+        {
+            // A file may be open by a reader; the next prune retries.
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static void Guard(string generation)

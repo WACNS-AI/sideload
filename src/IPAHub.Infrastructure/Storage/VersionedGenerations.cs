@@ -1,7 +1,9 @@
 using IPAHub.Contracts.Admin;
 using System.Collections.Concurrent;
 using Dapper;
+using System.Text.Json;
 using IPAHub.Application.Ports;
+using IPAHub.Application.Publication;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Persistence;
@@ -19,22 +21,38 @@ public interface IGenerationSwitchLog
     GenerationSwitch? LastSwitch();
 }
 
-/// <summary>When a generation was built, and the latest moderation decision that removed listings from publication.</summary>
+/// <summary>When a generation was built, and the decisions since that take listings out of publication.</summary>
 /// <param name="CreatedAt">Publications.CreatedAt of the generation; null when no publication row has that generation.</param>
-/// <param name="LatestRevocationAt">Latest unreversed takedown or exclusion of a listing, or latest change of a source that
-/// is now revoked, restricted, quarantined, blocked, disabled or retired; null when there is none.</param>
-public sealed record GenerationRevocationInfo(DateTimeOffset? CreatedAt, DateTimeOffset? LatestRevocationAt);
+/// <param name="LatestRevocationAt">Latest unreversed takedown or exclusion of a listing. Only when the generation's sources
+/// are unknown (<see cref="IGenerationRevocationLookup.GetAsync(string, CancellationToken)"/>) does it also include the
+/// latest change of a source that is now revoked, restricted, quarantined, blocked, disabled or retired; null when there
+/// is none.</param>
+/// <param name="SourceRevoked">A source the generation was built with is gone or no longer publishable
+/// (<see cref="PublicationPolicy.SourceIsPublishable"/>); only set by
+/// <see cref="IGenerationRevocationLookup.GetAsync(string, IReadOnlyCollection{long}, CancellationToken)"/>.</param>
+public sealed record GenerationRevocationInfo(DateTimeOffset? CreatedAt, DateTimeOffset? LatestRevocationAt, bool SourceRevoked = false);
 
 public interface IGenerationRevocationLookup
 {
+    /// <summary>For a generation whose sources are unknown: every later change of a now-revoked source counts as a
+    /// revocation (conservative).</summary>
     Task<GenerationRevocationInfo> GetAsync(string generation, CancellationToken ct);
+
+    /// <summary>For a generation built with <paramref name="sourceIds"/> (its sources.json): source revocation is decided
+    /// by those sources' state now, not by when they last changed, so an ordinary fetch of a revoked source is not a
+    /// new revocation. Without an override, falls back to the conservative <see cref="GetAsync(string, CancellationToken)"/>.</summary>
+    Task<GenerationRevocationInfo> GetAsync(string generation, IReadOnlyCollection<long> sourceIds, CancellationToken ct) => GetAsync(generation, ct);
 }
 
 /// <summary>
-/// Reads <see cref="GenerationRevocationInfo"/> in one parameterized query. Two kinds of decision remove listings:
-/// listing moderation (ModerationActions; a restore/include sets ReversedAt) and source-level revocation (rights
-/// revoked or restricted, quarantine, block, disable, retire), which records no moderation row; for those the source's
-/// UpdatedAt is used, which is conservative: any later change of such a source also counts.
+/// Reads <see cref="GenerationRevocationInfo"/> with parameterized queries. Two kinds of decision remove listings:
+/// listing moderation (ModerationActions; a restore/include sets ReversedAt, so the action time is the real revocation
+/// time) and source-level revocation (rights revoked or restricted, quarantine, block, disable, retire), which records no
+/// moderation row and no revocation time. Sources.UpdatedAt is not one: every fetch sets it. So when the sources a
+/// generation was built with are known, a generation is revoked by a source exactly when one of them is gone or no longer
+/// publishable now (the rule rollback applies, <see cref="MySqlPublicationControl.RevokedSinceAsync"/>): a source revoked
+/// before the build is not in it, one revoked after is. Only for a generation without a readable sources.json is the
+/// revoked sources' UpdatedAt used, conservatively.
 /// </summary>
 public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocationLookup
 {
@@ -45,11 +63,25 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
     private static readonly string[] RevokedTrust = [nameof(TrustState.Quarantined), nameof(TrustState.Blocked)];
     private static readonly string[] RevokedStatus = [nameof(SourceStatus.Disabled), nameof(SourceStatus.Quarantined), nameof(SourceStatus.Retired)];
 
+    private const int IdsPerQuery = 500;
+
     private sealed class Row
     {
         public DateTime? CreatedAt { get; set; }
         public DateTime? LatestModerationAt { get; set; }
         public DateTime? LatestSourceRevocationAt { get; set; }
+    }
+
+    private sealed class SourceRow
+    {
+        public long Id { get; set; }
+        public string Status { get; set; } = "";
+        public string TrustState { get; set; } = "";
+        public string RightsState { get; set; } = "";
+
+        public bool Publishable =>
+            Enum.TryParse<SourceStatus>(Status, out var status) && Enum.TryParse<TrustState>(TrustState, out var trust)
+            && Enum.TryParse<RightsState>(RightsState, out var rights) && PublicationPolicy.SourceIsPublishable(status, trust, rights);
     }
 
     public async Task<GenerationRevocationInfo> GetAsync(string generation, CancellationToken ct)
@@ -70,6 +102,23 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
         return new GenerationRevocationInfo(Utc(row.CreatedAt), latest);
     }
 
+    public async Task<GenerationRevocationInfo> GetAsync(string generation, IReadOnlyCollection<long> sourceIds, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        var row = await c.QuerySingleAsync<Row>(new CommandDefinition("""
+            SELECT (SELECT p.CreatedAt FROM Publications p WHERE p.Generation = @generation) AS CreatedAt,
+                   (SELECT MAX(m.At) FROM ModerationActions m WHERE m.Action IN @actions AND m.ReversedAt IS NULL) AS LatestModerationAt
+            """, new { generation, actions = RevokingActions.ToArray() }, cancellationToken: ct));
+
+        var publishable = new HashSet<long>();
+        foreach (var chunk in sourceIds.Distinct().Chunk(IdsPerQuery))
+            foreach (var source in await c.QueryAsync<SourceRow>(new CommandDefinition(
+                         "SELECT Id, Status, TrustState, RightsState FROM Sources WHERE Id IN @ids", new { ids = chunk }, cancellationToken: ct)))
+                if (source.Publishable) publishable.Add(source.Id);
+        var revoked = sourceIds.Any(id => !publishable.Contains(id));
+        return new GenerationRevocationInfo(Utc(row.CreatedAt), Utc(row.LatestModerationAt), revoked);
+    }
+
     private static DateTimeOffset? Utc(DateTime? d) => d is { } v ? new DateTimeOffset(DateTime.SpecifyKind(v, DateTimeKind.Utc)) : null;
 }
 
@@ -85,8 +134,9 @@ public sealed record VersionedAccess(bool Allowed, TimeSpan MaxAge)
 /// <list type="bullet">
 /// <item>the current generation (the same bytes /repo*.json serves);</item>
 /// <item>the generation it replaced, for <see cref="Grace"/> after the switch, so a client that read an older
-/// manifest.json can finish fetching, and only if it was built after the latest revocation (listing takedown or
-/// exclusion, or a source revoked, quarantined, blocked, disabled or retired).</item>
+/// manifest.json can finish fetching, and only if it was built after the latest listing takedown or exclusion and none
+/// of the sources it was built with (its sources.json) has since been revoked, quarantined, blocked, disabled, retired
+/// or deleted.</item>
 /// </list>
 /// Everything else, and anything that cannot be checked (no switch record, no publication row, database error), is
 /// refused. Older generations stay on disk for rollback (<see cref="IPublicationStore.Prune"/>) but are not served.
@@ -132,7 +182,7 @@ public sealed class VersionedGenerationPolicy(
             return VersionedAccess.Denied;
         }
 
-        if (info.CreatedAt is not { } created) return VersionedAccess.Denied;
+        if (info.CreatedAt is not { } created || info.SourceRevoked) return VersionedAccess.Denied;
         // A generation started at or before a takedown may contain the listing; only one built afterwards is safe.
         if (info.LatestRevocationAt is { } revoked && created <= revoked) return VersionedAccess.Denied;
         return new VersionedAccess(true, remaining);
@@ -142,9 +192,43 @@ public sealed class VersionedGenerationPolicy(
     {
         var now = clock.GetUtcNow();
         if (_lookups.TryGetValue(generation, out var hit) && hit.Expires > now) return hit.Info;
-        var info = await revocations!.GetAsync(generation, ct);
+        // The sources the generation was built with decide source-level revocation exactly; without them (no readable
+        // sources.json) the lookup falls back to the conservative time-based rule.
+        var sources = GenerationSources.Read(store, generation);
+        var info = sources is null ? await revocations!.GetAsync(generation, ct) : await revocations!.GetAsync(generation, sources, ct);
         if (_lookups.Count > 16) _lookups.Clear(); // only the previous generation is ever looked up
         _lookups[generation] = (now + LookupTtl, info);
         return info;
+    }
+}
+
+/// <summary>The source ids in a generation's <see cref="PublicationService.SourcesFile"/>: the sources that were publishable
+/// when it was built.</summary>
+internal static class GenerationSources
+{
+    /// <summary>The ids, or null when the file is missing or not a sources file.</summary>
+    public static List<long>? Read(IPublicationStore store, string generation)
+    {
+        var path = store.Resolve(generation, PublicationService.SourcesFile);
+        if (path is null) return null;
+        try
+        {
+            using var input = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(input);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("sources", out var sources)
+                || sources.ValueKind != JsonValueKind.Array) return null;
+            var ids = new List<long>(sources.GetArrayLength());
+            foreach (var s in sources.EnumerateArray())
+            {
+                if (s.ValueKind != JsonValueKind.Object || !s.TryGetProperty("id", out var id) || !id.TryGetInt64(out var value)) return null;
+                ids.Add(value);
+            }
+
+            return ids;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 }
