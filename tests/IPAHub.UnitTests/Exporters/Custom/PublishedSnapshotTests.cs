@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.Custom;
@@ -84,6 +86,32 @@ public sealed class PublishedSnapshotTests : IDisposable
             Options.Create(new PublicationOptions { BaseUrl = "https://hub.example.com" }), Options.Create(new CustomRepoOptions()), _clock,
             NullLogger<CustomExportService>.Instance);
         return (service, cache);
+    }
+
+    /// <summary>Opens the stored snapshot file like the host's PublishedSnapshotFiles, counting opens.</summary>
+    private sealed class Files(FilePublicationStore store) : IPublishedSnapshotFiles
+    {
+        public int Opens;
+        public Action<string>? BeforeOpen { get; set; }
+
+        public Stream? Open(string generation)
+        {
+            BeforeOpen?.Invoke(generation);
+            var path = store.Resolve(generation, PublishedCatalogSnapshot.RelativePath);
+            if (path is null) return null;
+            Interlocked.Increment(ref Opens);
+            return File.OpenRead(path);
+        }
+    }
+
+    private (CustomExportService Service, CatalogSnapshotCache Cache, Files Files) StreamingService(int maxHeldListings)
+    {
+        var files = new Files(_store);
+        var cache = new CatalogSnapshotCache(_live, _live, _clock, NullLogger<CatalogSnapshotCache>.Instance, null, files, maxHeldListings);
+        var service = new CustomExportService(cache, _store, [new AltStoreExporter(), new ScarletExporter()],
+            Options.Create(new PublicationOptions { BaseUrl = "https://hub.example.com" }), Options.Create(new CustomRepoOptions()), _clock,
+            NullLogger<CustomExportService>.Instance);
+        return (service, cache, files);
     }
 
     private static CustomRepoQuery Q(string installer, string query = "") =>
@@ -193,6 +221,147 @@ public sealed class PublishedSnapshotTests : IDisposable
         var next = await service.GetAsync(Q("altstore"), CancellationToken.None);
         Assert.Equal(["Published"], Names(next));
         Assert.Null(cache.CachedRevision);
+        Assert.Equal(1, _live.Loads);
+    }
+
+    [Fact]
+    public void The_snapshot_is_written_one_listing_per_line_after_a_header()
+    {
+        using var ms = new MemoryStream();
+        PublishedCatalogSnapshot.Write(ms, ExportFixtures.Snapshot());
+        var lines = Encoding.UTF8.GetString(ms.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(ExportFixtures.Apps.Count + 1, lines.Length);
+        var header = JsonNode.Parse(lines[0])!;
+        Assert.Equal(PublishedCatalogSnapshot.Format, header["Format"]!.GetValue<string>());
+        Assert.Equal(ExportFixtures.Apps.Count, header["Listings"]!.GetValue<int>());
+        Assert.All(lines.Skip(1), l => Assert.NotNull(JsonNode.Parse(l)!["App"]));
+    }
+
+    [Fact]
+    public async Task A_format_1_document_from_an_older_generation_is_still_read()
+    {
+        using var ms = new MemoryStream();
+        PublishedCatalogSnapshot.Write(ms, ExportFixtures.Snapshot());
+        var lines = Encoding.UTF8.GetString(ms.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).ToList();
+        var v1 = new JsonObject
+        {
+            ["Format"] = PublishedCatalogSnapshot.FormatV1,
+            ["Snapshot"] = new JsonObject
+            {
+                ["CatalogRevision"] = lines[0]["CatalogRevision"]!.DeepClone(),
+                ["GeneratedAt"] = lines[0]["GeneratedAt"]!.DeepClone(),
+                ["Apps"] = new JsonArray(lines.Skip(1).Select(l => l["App"]!.DeepClone()).ToArray()),
+                ["Sources"] = new JsonArray(),
+            },
+        };
+
+        var copy = await PublishedCatalogSnapshot.ReadAsync(new MemoryStream(Encoding.UTF8.GetBytes(v1.ToJsonString())), CancellationToken.None);
+        Assert.Equal(7, copy.CatalogRevision);
+        Assert.Equal(ExportFixtures.Apps.Select(a => a.ListingId), copy.Apps.Select(a => a.ListingId));
+
+        await using var reader = await PublishedCatalogSnapshot.OpenAsync(new MemoryStream(Encoding.UTF8.GetBytes(v1.ToJsonString())), CancellationToken.None);
+        Assert.False(reader.Streams); // read whole, so never re-read per build
+    }
+
+    [Fact]
+    public async Task A_truncated_or_altered_snapshot_is_rejected()
+    {
+        using var ms = new MemoryStream();
+        PublishedCatalogSnapshot.Write(ms, ExportFixtures.Snapshot());
+        var lines = Encoding.UTF8.GetString(ms.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+        var truncated = string.Join('\n', lines[..^1]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => PublishedCatalogSnapshot.ReadAsync(new MemoryStream(Encoding.UTF8.GetBytes(truncated)), CancellationToken.None));
+
+        var extra = string.Join('\n', lines.Append(lines[1]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => PublishedCatalogSnapshot.ReadAsync(new MemoryStream(Encoding.UTF8.GetBytes(extra)), CancellationToken.None));
+
+        var twoHeaders = string.Join('\n', lines.Prepend(lines[0]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => PublishedCatalogSnapshot.ReadAsync(new MemoryStream(Encoding.UTF8.GetBytes(twoHeaders)), CancellationToken.None));
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => PublishedCatalogSnapshot.ReadAsync(new MemoryStream(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_catalog_larger_than_the_budget_is_streamed_per_build_not_held()
+    {
+        // Review finding: the builder deserialized and pinned a whole extra catalog per generation.
+        var apps = Enumerable.Range(1, 40).Select(i => App(i, $"App {i:00}", ExportFixtures.Now.AddHours(-i))).ToList();
+        Publish("g1", new CatalogSnapshot(5, ExportFixtures.Now, apps, []));
+        var (service, cache, files) = StreamingService(maxHeldListings: 10);
+        using var _ = service;
+        using var __ = cache;
+
+        var top = await service.GetAsync(Q("altstore", "limit=3"), CancellationToken.None);
+        Assert.Equal(["App 01", "App 02", "App 03"], Names(top));
+        var all = await service.GetAsync(Q("scarlet"), CancellationToken.None);
+        Assert.Equal(40, all.Entries);
+        Assert.Equal(0, cache.HeldPublishedListings);
+        Assert.Equal(2, cache.StreamedReads);
+        Assert.Equal(1, cache.PublishedLoads);
+        Assert.Equal(3, files.Opens); // the header once, then one read per build
+        Assert.Equal(0, _live.Loads);
+
+        // The same filters on a held catalog give the same bytes.
+        var (heldService, heldCache, _) = StreamingService(maxHeldListings: 1000);
+        using var ___ = heldService;
+        using var ____ = heldCache;
+        Assert.Equal(top.Body, (await heldService.GetAsync(Q("altstore", "limit=3"), CancellationToken.None)).Body);
+        Assert.Equal(all.Body, (await heldService.GetAsync(Q("scarlet"), CancellationToken.None)).Body);
+        Assert.Equal(40, heldCache.HeldPublishedListings);
+        Assert.Equal(0, heldCache.StreamedReads);
+    }
+
+    [Fact]
+    public async Task The_previous_generation_is_released_before_the_next_one_is_read()
+    {
+        Publish("g1", new CatalogSnapshot(5, ExportFixtures.Now, [App(1, "One")], []));
+        var (service, cache, files) = StreamingService(maxHeldListings: 1000);
+        using var _ = service;
+        using var __ = cache;
+        var previous = await HeldSnapshotAsync(cache, "g1");
+
+        _clock.Advance(TimeSpan.FromMinutes(1));
+        Publish("g2", new CatalogSnapshot(6, _clock.GetUtcNow(), [App(1, "One"), App(2, "Two")], []));
+        bool? previousAliveDuringLoad = null;
+        files.BeforeOpen = g =>
+        {
+            if (g != "g2") return;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            previousAliveDuringLoad = previous.IsAlive;
+        };
+
+        var next = await service.GetAsync(Q("altstore"), CancellationToken.None);
+        Assert.Equal(["One", "Two"], Names(next));
+        Assert.Equal(false, previousAliveDuringLoad);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static async Task<WeakReference> HeldSnapshotAsync(CatalogSnapshotCache cache, string generation)
+    {
+        var lease = await cache.GetForGenerationAsync(generation, CancellationToken.None);
+        Assert.False(lease.Streamed);
+        return new WeakReference(lease.Snapshot);
+    }
+
+    [Fact]
+    public async Task An_unreadable_stored_snapshot_falls_back_to_the_live_catalog()
+    {
+        using (var staging = _store.Begin("broken"))
+        {
+            staging.WriteFile("repo.json", s => s.Write("{}"u8));
+            staging.WriteFile(PublishedCatalogSnapshot.RelativePath, s => s.Write("{\"Format\":\"ipahub-catalog-snapshot/2\",\"CatalogRevision\":1,\"GeneratedAt\":\"2026-12-01T00:00:00+00:00\",\"Listings\":2}\n"u8));
+            staging.Seal();
+        }
+
+        _store.Activate("broken");
+        _live.Apps = [App(1, "Live")];
+        var (service, cache, _) = StreamingService(maxHeldListings: 1000);
+        using var _s = service;
+        using var _c = cache;
+        Assert.Equal(["Live"], Names(await service.GetAsync(Q("altstore"), CancellationToken.None)));
         Assert.Equal(1, _live.Loads);
     }
 }

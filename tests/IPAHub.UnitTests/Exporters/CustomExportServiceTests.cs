@@ -103,7 +103,7 @@ public sealed class CustomExportServiceTests : IDisposable
         Assert.Equal(CustomExportStatus.Ok, e.Status);
         var root = Json(e);
         Assert.Equal(["Delta", "Pixel Quest"], root.GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("name").GetString()).ToList());
-        Assert.Equal("https://hub.example.com/custom/feather.json?categories=emulators,games&limit=1000", root.GetProperty("sourceURL").GetString());
+        Assert.Equal("https://hub.example.com/custom/feather/categories=emulators,games;limit=1000.json", root.GetProperty("sourceURL").GetString());
         Assert.StartsWith("com.ipahub.repo.custom.feather.", root.GetProperty("identifier").GetString(), StringComparison.Ordinal);
         Assert.Equal("IPAHub (custom)", root.GetProperty("name").GetString());
         Assert.Equal(2, e.Entries);
@@ -213,6 +213,60 @@ public sealed class CustomExportServiceTests : IDisposable
         {
             var e = await _service.GetAsync(Q(installer), CancellationToken.None);
             Assert.Equal(JsonValueKind.Object, Json(e).ValueKind);
+        }
+    }
+
+    /// <summary>AltStore's and SideStore's URL.normalized(): host and path, lowercased, without scheme, query or fragment.</summary>
+    private static string AltStoreSourceId(string url)
+    {
+        var u = new Uri(url);
+        return (u.Host + Uri.UnescapeDataString(u.AbsolutePath)).TrimEnd('/').ToLowerInvariant();
+    }
+
+    [Theory]
+    [InlineData("altstore")]
+    [InlineData("sidestore")]
+    public async Task Custom_sources_with_different_filters_keep_distinct_identities_in_altstore_and_sidestore(string installer)
+    {
+        // Review finding: every custom URL was {base}/custom/{installer}.json?{query}; both apps drop the query when they
+        // derive a source's identity, so a second custom repository collided with the first.
+        var queries = new[] { "", "categories=games", "categories=apps", "categories=apps,games", "limit=5", "minScore=72.5", "sources=1,2",
+            "updatedWithin=30", "verified=true", "categories=developer-tools&limit=3&minScore=10&sources=3&updatedWithin=7&verified=true" };
+        var ids = new List<string>();
+        foreach (var q in queries)
+        {
+            var root = Json(await _service.GetAsync(Q(installer, q), CancellationToken.None));
+            var sourceUrl = root.GetProperty("sourceURL").GetString()!;
+            Assert.DoesNotContain('?', sourceUrl);
+            ids.Add(AltStoreSourceId(sourceUrl));
+
+            // The URL written into the document serves the same filter.
+            var segment = new Uri(sourceUrl).AbsolutePath.Split('/')[^1];
+            var reparsed = CustomRepoQueryParser.ParsePath(installer, Uri.UnescapeDataString(segment[..^".json".Length]));
+            Assert.True(reparsed.IsValid);
+            Assert.Equal(Q(installer, q).CacheKey, reparsed.Query!.CacheKey);
+        }
+
+        Assert.Equal(ids.Count, ids.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task A_streamed_catalog_gives_the_same_output_as_a_held_one()
+    {
+        var snapshot = new CatalogSnapshot(7, ExportFixtures.Now, ExportFixtures.Apps, []);
+        var held = new SnapshotLease(snapshot, true);
+        var streamed = new SnapshotLease(snapshot with { Apps = [] }, true, ct => held.ReadListingsAsync(ct));
+        Assert.True(streamed.Streamed);
+        foreach (var q in new[] { "", "limit=1", "limit=2", "categories=games,emulators", "verified=true", "minScore=70", "sources=2", "updatedWithin=30" })
+        {
+            var filter = Q("altstore", q).ToFilter();
+            var expected = filter.Apply(snapshot);
+            foreach (var chunk in new[] { 1, 2, 3, 1000 })
+            {
+                var actual = await StreamingFilter.ApplyAsync(filter, streamed.Snapshot, streamed.ReadListingsAsync(CancellationToken.None),
+                    CancellationToken.None, chunk);
+                Assert.Equal(expected.Select(a => a.ListingId), actual.Select(a => a.ListingId));
+            }
         }
     }
 

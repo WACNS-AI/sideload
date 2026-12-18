@@ -8,8 +8,11 @@ using Microsoft.Net.Http.Headers;
 namespace IPAHub.Host.Api;
 
 /// <summary>
-/// GET /custom/{installer}.json?categories=&amp;limit=&amp;updatedWithin=&amp;minScore=&amp;sources=&amp;verified= (spec §11).
-/// The query is validated first (400 problem details with per-parameter errors, 404 for an unknown installer); the
+/// GET /custom/{installer}.json?categories=&amp;limit=&amp;updatedWithin=&amp;minScore=&amp;sources=&amp;verified= and the
+/// same filters in the path, GET /custom/{installer}/categories=games;limit=100.json (spec §11). The path form is the
+/// canonical URL (written as sourceURL and sent in a Link rel="canonical" header): AltStore and SideStore identify a
+/// source by its URL without the query string, so only the path form keeps two custom repositories apart there.
+/// The filters are validated first (400 problem details with per-parameter errors, 404 for an unknown installer); the
 /// output comes from <see cref="CustomExportService"/>. ETag covers generation, canonical query and content, so a
 /// matching If-None-Match gets 304. Rate-limited with the <c>custom-repo</c> policy.
 /// </summary>
@@ -22,6 +25,7 @@ public static partial class CustomRepoEndpoints
         services.AddOptions<CustomRepoOptions>().BindConfiguration(CustomRepoOptions.Section);
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<IPublishedSnapshotSource, FilePublishedSnapshotSource>();
+        services.TryAddSingleton<IPublishedSnapshotFiles, PublishedSnapshotFiles>();
         services.TryAddSingleton<CatalogSnapshotCache>();
         services.TryAddSingleton<CustomExportService>();
         return services;
@@ -29,15 +33,32 @@ public static partial class CustomRepoEndpoints
 
     static partial void MapCore(IEndpointRouteBuilder app)
     {
-        app.MapMethods("/custom/{installer}.json", [HttpMethods.Get, HttpMethods.Head], HandleAsync)
+        app.MapMethods("/custom/{installer}.json", [HttpMethods.Get, HttpMethods.Head], HandleQueryAsync)
             .RequireRateLimiting(RateLimits.CustomRepo)
             .WithSummary("Installer-specific repository filtered by category, freshness, score, sources and verification.");
+        app.MapMethods("/custom/{installer}/{filters}.json", [HttpMethods.Get, HttpMethods.Head], HandlePathAsync)
+            .RequireRateLimiting(RateLimits.CustomRepo)
+            .WithSummary("The same repository with its filters in the path (name=value pairs separated by ';'), the canonical URL.");
     }
 
-    private static async Task<IResult> HandleAsync(string installer, HttpContext ctx, [FromServices] CustomExportService service,
+    private static Task<IResult> HandleQueryAsync(string installer, HttpContext ctx, [FromServices] CustomExportService service,
+        CancellationToken ct) =>
+        HandleAsync(CustomRepoQueryParser.Parse(installer, ctx.Request.Query), ctx, service, ct);
+
+    private static Task<IResult> HandlePathAsync(string installer, string filters, HttpContext ctx, [FromServices] CustomExportService service,
         CancellationToken ct)
     {
-        var parsed = CustomRepoQueryParser.Parse(installer, ctx.Request.Query);
+        // The path names every filter; a query string on top would make two URLs with one identity serve different output.
+        if (ctx.Request.Query.Count > 0)
+            return Task.FromResult(Results.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["query"] = ["This URL has its filters in the path; remove the query string."],
+            }, title: "Invalid custom repository filter", statusCode: StatusCodes.Status400BadRequest));
+        return HandleAsync(CustomRepoQueryParser.ParsePath(installer, filters), ctx, service, ct);
+    }
+
+    private static async Task<IResult> HandleAsync(CustomRepoParseResult parsed, HttpContext ctx, CustomExportService service, CancellationToken ct)
+    {
         if (parsed.UnknownInstaller)
             return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Unknown installer",
                 detail: parsed.Errors.TryGetValue("installer", out var msg) ? msg[0] : null);
@@ -56,6 +77,7 @@ public static partial class CustomRepoEndpoints
         ctx.Response.Headers.CacheControl = "public, max-age=" + (int)service.MaxAge.TotalSeconds;
         ctx.Response.Headers.AccessControlAllowOrigin = "*";
         ctx.Response.Headers["X-Generation"] = export.Generation;
+        ctx.Response.Headers.Link = "<" + service.SourceUrl(parsed.Query!) + ">; rel=\"canonical\"";
 
         var ifNoneMatch = ctx.Request.GetTypedHeaders().IfNoneMatch;
         if (ifNoneMatch.Any(t => t.Equals(EntityTagHeaderValue.Any) || t.Compare(etag, useStrongComparison: false)))

@@ -158,7 +158,19 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         var all = JsonDocument.Parse(await client.GetStringAsync("/custom/esign.json?limit=1000")).RootElement;
         var ours = all.GetProperty("apps").EnumerateArray().Where(a => a.GetProperty("bundleIdentifier").GetString()!.StartsWith($"com.{prefix}.", StringComparison.Ordinal)).ToList();
         Assert.Equal(3, ours.Count);
-        Assert.Equal("https://hub.test/custom/esign.json?limit=1000", all.GetProperty("sourceURL").GetString());
+
+        Assert.Equal("https://hub.test/custom/esign/limit=1000.json", all.GetProperty("sourceURL").GetString());
+
+        // The path form is the canonical URL: same output and ETag as the query form, and both name it.
+        var byQuery = await client.GetAsync("/custom/altstore.json?verified=false&categories=games,apps");
+        var byPath = await client.GetAsync("/custom/altstore/categories=apps,games;limit=1000.json");
+        Assert.Equal(HttpStatusCode.OK, byPath.StatusCode);
+        Assert.Equal(byQuery.Headers.ETag, byPath.Headers.ETag);
+        Assert.Equal(await byQuery.Content.ReadAsByteArrayAsync(), await byPath.Content.ReadAsByteArrayAsync());
+        const string canonical = "https://hub.test/custom/altstore/categories=apps,games;limit=1000.json";
+        Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byQuery.Headers.GetValues("Link")));
+        Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byPath.Headers.GetValues("Link")));
+        Assert.Equal(canonical, JsonDocument.Parse(await byPath.Content.ReadAsStringAsync()).RootElement.GetProperty("sourceURL").GetString());
 
         var games = JsonDocument.Parse(await client.GetStringAsync("/custom/scarlet.json?categories=games")).RootElement;
         Assert.Contains(games.GetProperty("Games").EnumerateArray(), a => a.GetProperty("bundleID").GetString() == $"com.{prefix}.app1");

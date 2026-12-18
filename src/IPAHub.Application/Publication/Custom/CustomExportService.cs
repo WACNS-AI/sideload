@@ -35,7 +35,7 @@ public sealed record CustomExport(CustomExportStatus Status, string? Generation,
 }
 
 /// <summary>
-/// Builds /custom/{installer}.json (spec §11) from the catalog snapshot the current generation was published from
+/// Builds /custom/{installer}/{filters}.json and /custom/{installer}.json?{filters} (spec §11) from the catalog snapshot the current generation was published from
 /// (<see cref="CatalogSnapshotCache.GetForGenerationAsync"/>), with the same filter semantics as the static editions
 /// (<see cref="ExportFilter.Apply"/>), and keeps the output in a bounded in-memory cache keyed by (current publication
 /// generation, canonical query). A new publication or a rollback therefore starts a fresh cache generation, and the
@@ -106,12 +106,15 @@ public sealed class CustomExportService : IDisposable
             throw new InvalidOperationException($"No exporter is registered for installer '{query.Installer}'.");
 
         var started = _clock.GetTimestamp();
-        var (snapshot, published) = await _snapshots.GetForGenerationAsync(generation, ct);
+        var lease = await _snapshots.GetForGenerationAsync(generation, ct);
+        var (snapshot, published) = (lease.Snapshot, lease.Published);
         var now = _clock.GetUtcNow();
         // The generation's own snapshot is used as published, so "updatedWithin" is relative to the publication time and
         // agrees with the static files of the same X-Generation. The live fallback is relative to the time of this build.
         var view = published ? snapshot : snapshot with { GeneratedAt = now };
-        var apps = query.ToFilter().Apply(view);
+        var filter = query.ToFilter();
+        // A catalog too large to hold is read from the stored file one listing at a time, holding at most one output.
+        var apps = lease.Streamed ? await StreamingFilter.ApplyAsync(filter, view, lease.ReadListingsAsync(ct), ct) : filter.Apply(view);
         var identity = Identity(query);
         var sourceUrl = SourceUrl(query);
 
@@ -128,18 +131,28 @@ public sealed class CustomExportService : IDisposable
         var etag = "\"" + Convert.ToHexStringLower(tag)[..32] + "\"";
         Interlocked.Increment(ref _builtCount);
         _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} from the {Origin} catalog (revision {Revision}): {Listings} listings, {Bytes} bytes, {Ms} ms",
-            query.Installer, query.CanonicalQuery, generation, published ? "published" : "live", snapshot.CatalogRevision, apps.Count, body.Length,
+            query.Installer, query.CanonicalQuery, generation, published ? lease.Streamed ? "published (streamed)" : "published" : "live",
+            snapshot.CatalogRevision, apps.Count, body.Length,
             (int)_clock.GetElapsedTime(started).TotalMilliseconds);
         return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
     }
 
-    /// <summary>The URL this output is served from: {base}/custom/{installer}.json?{canonical query}.</summary>
-    public string SourceUrl(CustomRepoQuery query) =>
-        _publication.Value.BaseUrl.TrimEnd('/') + "/custom/" + query.Installer + ".json?" + query.CanonicalQuery;
+    /// <summary>
+    /// The canonical URL of this output, with the filters in the path: {base}/custom/{installer}/{canonical path}.json
+    /// (<see cref="CustomRepoQuery.CanonicalPath"/>). AltStore and SideStore derive a source's identity from its URL
+    /// without the query string, so two custom repositories that differed only in the query collided there; the path
+    /// form gives every filter its own identity. The query form keeps working and names this URL as well.
+    /// </summary>
+    public string SourceUrl(CustomRepoQuery query) => SourceUrl(_publication.Value.BaseUrl, query);
+
+    /// <inheritdoc cref="SourceUrl(CustomRepoQuery)"/>
+    public static string SourceUrl(string baseUrl, CustomRepoQuery query) =>
+        baseUrl.TrimEnd('/') + "/custom/" + query.Installer + "/" + query.CanonicalPath + ".json";
 
     /// <summary>
-    /// Same repository identity as the static files, but with a distinct identifier per canonical query so installers
-    /// that key sources by identifier can hold the custom source next to the static one.
+    /// Same repository identity as the static files, but with a distinct identifier per canonical query, for installers
+    /// that key sources by identifier. AltStore and SideStore ignore it and key sources by URL, which
+    /// <see cref="SourceUrl(CustomRepoQuery)"/> keeps distinct per filter.
     /// </summary>
     public RepositoryIdentity Identity(CustomRepoQuery query)
     {

@@ -7,9 +7,9 @@ using Microsoft.Extensions.Primitives;
 namespace IPAHub.Application.Publication.Custom;
 
 /// <summary>
-/// A validated /custom/{installer}.json request (spec §11). Equivalent requests have the same
-/// <see cref="CanonicalQuery"/>: lists are sorted and de-duplicated, defaults are written out (limit) or dropped
-/// (verified=false), and numbers use invariant formatting.
+/// A validated custom repository request (spec §11), from /custom/{installer}.json?{query} or
+/// /custom/{installer}/{path}.json. Equivalent requests have the same <see cref="CanonicalQuery"/>: lists are sorted and
+/// de-duplicated, defaults are written out (limit) or dropped (verified=false), and numbers use invariant formatting.
 /// </summary>
 public sealed record CustomRepoQuery
 {
@@ -42,6 +42,14 @@ public sealed record CustomRepoQuery
         }
     }
 
+    /// <summary>
+    /// The canonical query as one path segment: the same name=value pairs separated by
+    /// <see cref="CustomRepoQueryParser.PathSeparator"/>, e.g. "categories=apps,games;limit=1000". It uses only letters,
+    /// digits and "-.,=;", which need no percent-encoding, and stays distinct per filter when lowercased (AltStore and
+    /// SideStore lowercase host and path when they derive a source's identity).
+    /// </summary>
+    public string CanonicalPath => CanonicalQuery.Replace('&', CustomRepoQueryParser.PathSeparator);
+
     /// <summary>Cache key independent of how the request was spelled.</summary>
     public string CacheKey => Installer + "?" + CanonicalQuery;
 
@@ -63,12 +71,57 @@ public sealed record CustomRepoParseResult(CustomRepoQuery? Query, bool UnknownI
     public bool IsValid => Query is not null;
 }
 
-/// <summary>Parses and validates the custom builder's query string. Unknown or repeated parameters are errors.</summary>
+/// <summary>
+/// Parses and validates the custom builder's filters, from a query string (<see cref="Parse"/>) or a path segment
+/// (<see cref="ParsePath"/>). Unknown or repeated parameters are errors. The error list is bounded whatever the input:
+/// each message appears once per key, at most <see cref="MaxUnknownListed"/> unknown names get their own key (the rest
+/// are counted under "parameters"), and unknown categories are reported in one message.
+/// </summary>
 public static class CustomRepoQueryParser
 {
     private const int MaxValueLength = 1024;
 
+    /// <summary>Separates name=value pairs in the path form.</summary>
+    public const char PathSeparator = ';';
+
+    /// <summary>Unknown parameter names reported individually; further ones are only counted.</summary>
+    public const int MaxUnknownListed = 3;
+
+    /// <summary>Unknown category slugs named in the categories error.</summary>
+    public const int MaxCategoriesListed = 3;
+
     public static IReadOnlyList<string> KnownParameters { get; } = ["categories", "limit", "updatedWithin", "minScore", "sources", "verified"];
+
+    /// <summary>
+    /// Parses the path form: <paramref name="filters"/> is the segment before ".json" in /custom/{installer}/{filters}.json,
+    /// name=value pairs separated by <see cref="PathSeparator"/>, with the same names, values and rules as the query form.
+    /// </summary>
+    public static CustomRepoParseResult ParsePath(string installer, string? filters)
+    {
+        var pairs = new List<KeyValuePair<string, StringValues>>();
+        var malformed = false;
+        foreach (var part in (filters ?? "").Split(PathSeparator))
+        {
+            var eq = part.IndexOf('=', StringComparison.Ordinal);
+            if (eq <= 0)
+            {
+                malformed = true;
+                continue;
+            }
+
+            pairs.Add(new KeyValuePair<string, StringValues>(part[..eq], part[(eq + 1)..]));
+        }
+
+        // Same name twice is "specify once", as in the query form.
+        var grouped = pairs.GroupBy(p => p.Key, StringComparer.Ordinal)
+            .Select(g => new KeyValuePair<string, StringValues>(g.Key, new StringValues(g.SelectMany(p => p.Value.ToArray()).ToArray())));
+        var result = Parse(installer, grouped);
+        if (!malformed || result.UnknownInstaller) return result;
+
+        var errors = result.Errors.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal);
+        errors["filters"] = [$"Write the filters as name=value pairs separated by '{PathSeparator}', e.g. categories=games{PathSeparator}limit=100."];
+        return new CustomRepoParseResult(null, false, errors);
+    }
 
     public static CustomRepoParseResult Parse(string installer, IEnumerable<KeyValuePair<string, StringValues>> query)
     {
@@ -76,8 +129,11 @@ public static class CustomRepoQueryParser
         void Error(string key, string message)
         {
             if (!errors.TryGetValue(key, out var list)) errors[key] = list = [];
-            list.Add(message);
+            if (!list.Contains(message, StringComparer.Ordinal)) list.Add(message);
         }
+
+        var unknownListed = new HashSet<string>(StringComparer.Ordinal);
+        var unknownMore = 0;
 
         var key = installer?.Trim().ToLowerInvariant() ?? "";
         if (!InstallerKeys.All.Contains(key, StringComparer.Ordinal))
@@ -92,7 +148,14 @@ public static class CustomRepoQueryParser
             var name = KnownParameters.FirstOrDefault(p => string.Equals(p, rawName, StringComparison.OrdinalIgnoreCase));
             if (name is null)
             {
-                Error(Safe(rawName), $"Unknown parameter. Supported: {string.Join(", ", KnownParameters)}.");
+                var safe = Safe(rawName);
+                if (unknownListed.Contains(safe)) continue;
+                if (unknownListed.Count < MaxUnknownListed && !KnownParameters.Contains(safe, StringComparer.Ordinal) && safe != "parameters")
+                {
+                    unknownListed.Add(safe);
+                    Error(safe, $"Unknown parameter. Supported: {string.Join(", ", KnownParameters)}.");
+                }
+                else unknownMore++;
                 continue;
             }
 
@@ -118,14 +181,32 @@ public static class CustomRepoQueryParser
             values[name] = v;
         }
 
+        if (unknownMore > 0)
+            Error("parameters", $"{unknownMore} more unknown parameter{(unknownMore == 1 ? "" : "s")} not listed. Supported: {string.Join(", ", KnownParameters)}.");
+
         HashSet<AppCategory>? categories = null;
         if (values.TryGetValue("categories", out var cats))
         {
             categories = [];
+            var unknown = new List<string>();
+            var unknownCount = 0;
             foreach (var slug in cats.Split(',', StringSplitOptions.TrimEntries))
             {
-                if (Classifier.TryParseSlug(slug, out var c)) categories.Add(c);
-                else Error("categories", $"Unknown category '{Safe(slug)}'. Supported: {string.Join(", ", Enum.GetValues<AppCategory>().Select(Classifier.Slug))}.");
+                if (Classifier.TryParseSlug(slug, out var c))
+                {
+                    categories.Add(c);
+                    continue;
+                }
+
+                if (unknown.Count < MaxCategoriesListed) unknown.Add("'" + Safe(slug) + "'");
+                unknownCount++;
+            }
+
+            if (unknownCount > 0)
+            {
+                var more = unknownCount - unknown.Count;
+                Error("categories", $"Unknown categor{(unknownCount == 1 ? "y" : "ies")} {string.Join(", ", unknown)}{(more > 0 ? $" and {more} more" : "")}. " +
+                    $"Supported: {string.Join(", ", Enum.GetValues<AppCategory>().Select(Classifier.Slug))}.");
             }
         }
 
