@@ -45,11 +45,37 @@
       <div class="ih-page-head">
         <h1>Notifications</h1>
         <div class="ih-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-channel" hidden><i data-lucide="plus"></i> Add channel</button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
         </div>
       </div>
-      <p class="ih-page-lead">Configured notification channels. Channel secrets are stored outside the database; only their reference names are shown.</p>
-      <div id="channel-list"></div>
+      <p class="ih-page-lead">Telegram chats and Discord channels that receive incident alerts. A channel&rsquo;s secret (Telegram bot token or Discord webhook URL) is stored encrypted and is never shown again after it is saved: you can only replace it. Channels set up earlier through server configuration show their configuration reference read-only.</p>
+      <div id="channel-note"></div>
+      <section class="ih-section" aria-labelledby="h-channels">
+        <h2 id="h-channels">Channels</h2>
+        <div id="channel-list"></div>
+      </section>
+      <section class="ih-section" aria-labelledby="h-setup">
+        <h2 id="h-setup">Where to get the details</h2>
+        <details class="ih-details" id="help-telegram">
+          <summary>Telegram: bot token and chat id</summary>
+          <ol>
+            <li>In Telegram, open a chat with <strong>@BotFather</strong> (the official bot with the blue check mark) and send <code>/newbot</code>. Choose a display name and a user name that ends in &ldquo;bot&rdquo;.</li>
+            <li>BotFather answers with the bot token, which looks like <code>123456789:AAH&hellip;</code> (digits, a colon, then about 35 letters, digits, <code>-</code> and <code>_</code>). This is the channel&rsquo;s secret. Anyone who has it can send messages as your bot, so paste it only into the secret field here and nowhere else.</li>
+            <li>Add the bot to the group that should receive alerts. For a Telegram channel, add the bot as an administrator that is allowed to post messages.</li>
+            <li>The chat id is the destination. A public channel or group can use its user name, for example <code>@sideload_alerts</code>. For a private group, send any message in the group, then open <code>https://api.telegram.org/bot&lt;token&gt;/getUpdates</code> in your browser (with your token in place of <code>&lt;token&gt;</code>) and read the number after <code>&quot;chat&quot;:{&quot;id&quot;:</code>. Group and channel ids are negative, for example <code>-1001234567890</code>. Close that browser tab afterwards: its address contains the token.</li>
+          </ol>
+        </details>
+        <details class="ih-details" id="help-discord">
+          <summary>Discord: webhook URL</summary>
+          <ol>
+            <li>In Discord, open the server settings (you need the &ldquo;Manage Webhooks&rdquo; permission), then <strong>Integrations</strong> &rsaquo; <strong>Webhooks</strong> &rsaquo; <strong>New Webhook</strong>.</li>
+            <li>Name the webhook, choose the text channel that should receive alerts, and save.</li>
+            <li>Select <strong>Copy Webhook URL</strong>. It looks like <code>https://discord.com/api/webhooks/1234567890/&hellip;</code> and is the channel&rsquo;s secret: anyone who has it can post to that Discord channel. Paste it only into the secret field here. Discord channels need no chat id.</li>
+          </ol>
+        </details>
+        <p class="small ih-muted mt-2">After saving a channel, use &ldquo;Send test message&rdquo; to check that the token, chat id or webhook works.</p>
+      </section>
       </div>
     </main>
   </div>

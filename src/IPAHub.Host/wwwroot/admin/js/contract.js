@@ -146,6 +146,43 @@
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
     notificationKinds: Object.freeze(['Telegram', 'Discord']),
 
+    /* Notification channels (src/IPAHub.Contracts/NotificationContracts.cs). The list is admin.read; every write and the
+       test message are Owner only. The secret (Telegram bot token or Discord webhook URL) is write-only: ChannelDto
+       carries hasSecret, secretHint and secretUpdatedAt, never the value. A legacy secretRef is shown read-only.
+       Routes are under apiBase:
+         GET    channels                    -> ChannelDto[]
+         POST   channels                    CreateChannelRequest -> 201 ChannelDto
+         PATCH  channels/{id}               UpdateChannelRequest (secret null = keep) -> ChannelDto
+         DELETE channels/{id}?reason=...    -> 204
+         POST   channels/{id}/test          { reason } -> ChannelTestResultDto { delivered, error } */
+    notificationRoutes: Object.freeze({
+      channels: '/admin/notifications/channels'
+    }),
+    /* NotificationEvents: the event types the server emits and a channel can subscribe to. */
+    notificationEvents: Object.freeze(['incident.opened', 'incident.resolved']),
+    notificationEventHelp: freezeMap({
+      'incident.opened': 'An incident is opened, or an open incident becomes more severe.',
+      'incident.resolved': 'An incident is resolved.'
+    }),
+    /* Client-side shape checks only; the server validates again and is authoritative. */
+    notificationTelegramTokenPattern: '^[0-9]{5,12}:[A-Za-z0-9_-]{30,64}$',
+    notificationTelegramChatPattern: '^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$',
+    notificationDiscordWebhookPattern: '^https://(discord\\.com|discordapp\\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$',
+    notificationSecretMaxLength: 512,
+    /* Short error categories of a failed test message (DeliveryResult.Error); http_NNN and network_* are prefixes. */
+    notificationDeliveryErrorMessages: freezeMap({
+      unsupported_channel_kind: 'This channel kind is not supported.',
+      secret_ref_not_allowed: 'The legacy secret reference is not allowed. Replace the secret.',
+      secret_missing: 'No secret is set for this channel. Replace the secret.',
+      secret_undecryptable: 'The stored secret can no longer be decrypted (for example after the key ring was lost). Replace the secret.',
+      secret_invalid: 'The secret does not have the expected format. Replace the secret.',
+      target_invalid: 'The chat id is not valid. Edit the channel and correct it.',
+      destination_not_allowed: 'The destination is not an allowed Telegram or Discord address.',
+      rate_limited: 'Telegram or Discord is rate limiting this channel. Try again in a minute.',
+      timeout: 'Telegram or Discord did not answer in time.',
+      channel_disabled: 'The channel is disabled.'
+    }),
+
     /* LoginErrors: LoginResponse.Error (sent with 401; a successful sign-in is 200 with success true). */
     loginErrors: Object.freeze(['invalid_credentials', 'mfa_required', 'invalid_code']),
     loginErrorMessages: freezeMap({
