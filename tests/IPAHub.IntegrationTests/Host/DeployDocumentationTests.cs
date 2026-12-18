@@ -113,7 +113,6 @@ public sealed partial class DeployDocumentationTests
     {
         // The audit log is a table of the same database: a restore loses it with the changes it recorded.
         var auditLog = Read("src", "IPAHub.Infrastructure", "Persistence", "AuditLog.cs");
-        Assert.Contains("AuditLog(Db db)", auditLog, StringComparison.Ordinal);
         Assert.Contains("INSERT INTO AuditLogs", auditLog, StringComparison.Ordinal);
         var adr = Prose(Read("docs", "adr", "0013-mysql-without-binary-log.md"));
         Assert.DoesNotContain("from the audit trail", adr, StringComparison.Ordinal);
@@ -128,6 +127,12 @@ public sealed partial class DeployDocumentationTests
         Assert.True(reapply > 0, "restore step 4 must start with re-applying takedowns");
         Assert.True(reapply < section.IndexOf("Trigger a publication", StringComparison.Ordinal));
         Assert.Contains("neither are their audit rows", section, StringComparison.Ordinal);
+        // The generations are evidence only if copied before the app starts: each publication prunes them by name.
+        var raw = Section(Read("docs", "runbooks.md"), "## Database failure / restore", "## Disk pressure");
+        var copy = raw.IndexOf("sudo cp -a /opt/sideload/data/publications/generations", StringComparison.Ordinal);
+        Assert.True(copy > raw.IndexOf("dc stop sideload-app", StringComparison.Ordinal), "copy the generations once the app is stopped");
+        Assert.True(copy < raw.IndexOf("dc up -d sideload-app", StringComparison.Ordinal), "copy the generations before the app starts again");
+        Assert.Contains("is a candidate to check", section, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -89,6 +89,7 @@ ls -l /opt/sideload/backups/                                  # newest last
 sudo /opt/sideload/restore-drill.sh sideload-YYYYMMDD-HHMMSS.sql.gz[.enc]   # proves the file loads (result: Passed)
 
 dc stop sideload-app                                           # no writes during the restore
+sudo cp -a /opt/sideload/data/publications/generations "/opt/sideload/generations-before-restore-$(date -u +%Y%m%dT%H%M%SZ)"   # for step 4
 sudo bash -c '
   set -euo pipefail
   . /opt/sideload/backup.sh          # functions only (plain_dump decrypts with BACKUP_PASSPHRASE from .env)
@@ -131,10 +132,12 @@ sudo bash -c '
    from the restored catalog on its own: on its first scheduler tick when the generation live on disk is newer than
    the one the restored database names, otherwise once ingestion marks the catalog changed. Anything taken down after
    the dump is then public again until it is re-applied. Find them outside the
-   database: the operator's own notes and correspondence, and the generations under
-   `/opt/sideload/data/publications/generations/` built after the dump (they survive a restore; an app or source in
-   the dump-time generation but missing from a later one was taken down or excluded). Redo other admin changes made
-   since the dump (moderation, settings, users) by hand the same way.
+   database: the operator's own notes and correspondence, and the copy of the generations taken in step 3
+   (`/opt/sideload/generations-before-restore-*`; the live directory is no help, because every publication prunes it to
+   the newest `Publication:KeepGenerations` by name). An app or source in the generation built just before the dump
+   but missing from a later one is a candidate to check: it was taken down or excluded, or its upstream dropped it.
+   Redo other admin changes made since the dump (moderation, settings, users) by hand the same way. Delete the copy
+   once done.
 
    Everything ingested since the backup is fetched again by the normal schedule (sources keep their upstream URLs;
    conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the catalog has

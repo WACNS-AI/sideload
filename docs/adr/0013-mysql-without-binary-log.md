@@ -26,7 +26,7 @@ The db service runs with `--skip-log-bin` (`deploy/compose.yml`), and so does th
   sources by the normal schedule. Admin changes made after it (takedowns, moderation, settings, users) are lost, and
   so are their audit rows and the reports that asked for them: the audit log and the report form write to the same
   database that is restored. They must be re-applied from records kept outside it (the operator's notes and
-  correspondence, and the publication generations on disk built after the dump). Takedowns come first: the app
+  correspondence, and a copy of the publication generations on disk taken before the app starts again). Takedowns come first: the app
   publishes from the restored catalog on its own, so one made after the dump is public again until it is re-applied
   (docs/runbooks.md, "Database failure / restore", step 4).
 - No replication is possible without turning the log back on.
