@@ -13,6 +13,9 @@ public sealed partial class DeployDocumentationTests
 {
     private static string Read(params string[] parts) => File.ReadAllText(RepoPaths.File(parts)).Replace("\r\n", "\n");
 
+    /// <summary>Prose with every whitespace run collapsed to one space, so a re-wrapped paragraph still matches.</summary>
+    private static string Prose(string text) => Whitespace().Replace(text, " ");
+
     /// <summary>The block of one top-level compose service, up to the next service.</summary>
     private static string ComposeService(string compose, string name)
     {
@@ -41,14 +44,14 @@ public sealed partial class DeployDocumentationTests
         var deploy = Read("docs", "deploy.md");
         Assert.Contains("### Database settings", deploy, StringComparison.Ordinal);
         Assert.Contains("There is no replica", deploy, StringComparison.Ordinal);
-        Assert.Contains("Point-in-time replay is not\n  possible", deploy, StringComparison.Ordinal);
+        Assert.Contains("Point-in-time replay is not possible", Prose(deploy), StringComparison.Ordinal);
         Assert.Contains("daily `mysqldump`", deploy, StringComparison.Ordinal);
 
         // The leftover binlog files need a one-time manual cleanup; MySQL no longer purges them with the log off.
         var runbooks = Read("docs", "runbooks.md");
         Assert.Contains("binlog.index", runbooks, StringComparison.Ordinal);
         Assert.Contains("SELECT @@log_bin;", runbooks, StringComparison.Ordinal);
-        Assert.Contains("no point-in-time\n   recovery", runbooks, StringComparison.Ordinal);
+        Assert.Contains("no point-in-time recovery", Prose(runbooks), StringComparison.Ordinal);
         Assert.True(File.Exists(RepoPaths.File("docs", "adr", "0013-mysql-without-binary-log.md")));
     }
 
@@ -190,6 +193,9 @@ public sealed partial class DeployDocumentationTests
         Assert.NotNull(line);
         return line;
     }
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Whitespace();
 
     [GeneratedRegex(@"\n  [a-z][a-z0-9-]*:\n")]
     private static partial Regex ServiceHeader();

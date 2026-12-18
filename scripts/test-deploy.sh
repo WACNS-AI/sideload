@@ -269,7 +269,9 @@ echo "== db_root: the root password from .env, on stdin, never on a command line
   printf '#!/bin/sh\necho "pwd=$MYSQL_PWD args=$*"\ncat\n' > "$tmp/fakebin/mysql"
   chmod +x "$tmp/fakebin/mysql"
   PATH="$tmp/fakebin:$PATH"
-  . "$REPO/deploy/backup.sh" # the real db_sql (an earlier section replaced it with a stub)
+  # The real db_sql (an earlier section replaced it with a stub).
+  # shellcheck source=deploy/backup.sh
+  . "$REPO/deploy/backup.sh"
   set +e
   compose() { [[ "$1 $2 $3" == "exec -T db" ]] || return 9; shift 3; printf '%s\n' "$*" >> "$tmp/dbroot-args"; "$@"; }
   export MYSQL_ROOT_PASSWORD='fromDotEnv0123456789'

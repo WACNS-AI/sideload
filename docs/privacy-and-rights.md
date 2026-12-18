@@ -74,8 +74,10 @@ accountability. Database backups are kept for up to about a month (7 daily + 4 w
 server's root user (optionally encrypted). Deploy and backup logs on the server rotate weekly and are kept for 8 weeks.
 
 **Your requests.** To access or delete personal data you gave Sideload (for example a contact address in a report),
-send a request through the report form at https://sideload.wacns.com/transparency (kind "Something else"), with a way
-to reach you. Data still present in backups ages out with the backups.
+send a request through the report form at https://sideload.wacns.com/transparency: the form is tied to an app or
+source page, so paste the address of the page your earlier report or submission was about, choose the kind "Something
+else", say what you want accessed or deleted, and give a way to reach you. Data still present in backups ages out with
+the backups.
 
 **Operator:** WACNS. **Contact:** the report form at https://sideload.wacns.com/transparency (no email address).
 

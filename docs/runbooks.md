@@ -329,7 +329,10 @@ Rotate the leaked secret, then look for misuse (audit log, `/var/log/auth.log`, 
 | `GITHUB_TOKEN` | Short-lived per job; nothing to rotate. |
 
 MySQL applies `MYSQL_*` environment values only when the data directory is first created: changing the secret alone
-does nothing (or locks the app out), which is why the `ALTER USER` comes first.
+does not change a password, which is why the `ALTER USER` comes first. A secret that differs from the real password
+breaks things: for `MYSQL_PASSWORD` the app can no longer connect; for `MYSQL_ROOT_PASSWORD` every backup fails
+(`backup.sh` and the SQL helpers sign in with the `.env` value), so the daily backup fails and every deploy stops at
+its pre-deploy backup until the two match again.
 
 ## Emergency takedown
 
