@@ -74,6 +74,11 @@ public sealed class OperationsHostTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Contains("HealthMonitorTask", tasks);
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<NotificationDispatcher>());
 
+        // The worker's queue holds back source fetches and publications at the critical disk mark; one wrapper only.
+        var queue = Assert.IsType<IPAHub.Host.Operations.DiskCriticalJobQueue>(host.Services.GetRequiredService<IPAHub.Application.Ports.IJobQueue>());
+        Assert.IsType<IPAHub.Infrastructure.Persistence.JobQueue>(queue.Inner);
+        Assert.Same(queue, host.Services.GetRequiredService<IPAHub.Application.Ports.IJobQueue>());
+
         // Database outage alerts run on their own hosted service, not as a scheduled task (the scheduler needs MySQL).
         Assert.Contains(host.Services.GetServices<Microsoft.Extensions.Hosting.IHostedService>(), s => s is IPAHub.Host.Operations.DatabaseOutageService);
         var alerter = host.Services.GetRequiredService<DatabaseOutageAlerter>();

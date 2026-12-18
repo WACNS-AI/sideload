@@ -18,7 +18,8 @@ public sealed record RetentionReport(
 /// <summary>
 /// Daily retention (spec §8, §15). Listings absent beyond the grace period become Eligibility 'Absent' (rows are kept,
 /// never deleted); operational history is pruned in batches of <see cref="RetentionOptions.BatchSize"/> rows so no
-/// statement holds locks for long. Audit logs are never pruned.
+/// statement holds locks for long. Audit logs are never pruned. Cancelled recurring jobs (an operator's pause of a source's
+/// fetching or of publication) are kept, see <see cref="FinishedJobSql"/>.
 /// </summary>
 public sealed class RetentionService(
     Db db,
@@ -32,6 +33,21 @@ public sealed class RetentionService(
     private const int MaxBatchesPerTable = 2000;
 
     private readonly RetentionOptions _o = options.Value;
+
+    /// <summary>
+    /// Finished jobs that may be deleted (a constant SQL fragment, no values): Succeeded ones, and Cancelled ones except the
+    /// cancelled recurring work of the scheduler. The scheduler re-enqueues "fetch:{sourceId}" and "publish" in Recurring
+    /// mode, which never re-arms a Cancelled job, and skips a source whose fetch job is Cancelled: an operator's cancel is a
+    /// lasting pause until an operator retries it or an explicit request re-arms it. Deleting the row would end that pause
+    /// silently (the next enqueue finds no row and inserts a fresh job), so those rows stay while their source exists; the
+    /// cancelled fetch job of a deleted source goes. Keys as SchedulerService.FetchKey / SchedulerService.PublishKey.
+    /// </summary>
+    internal const string FinishedJobSql = """
+        (State = 'Succeeded'
+         OR State = 'Cancelled' AND IdempotencyKey <> 'publish'
+            AND (IdempotencyKey NOT LIKE 'fetch:%'
+                 OR NOT EXISTS (SELECT 1 FROM Sources s WHERE s.Id = ScheduledJobs.EntityId)))
+        """;
 
     public async Task<RetentionReport> RunAsync(CancellationToken ct)
     {
@@ -53,8 +69,8 @@ public sealed class RetentionService(
             "DELETE FROM JobExecutions WHERE Id IN @ids",
             now.UtcDateTime.AddDays(-Math.Max(1, _o.JobExecutionDays)), batch, ct);
         var jobs = await DeleteBatchedAsync(
-            "SELECT Id FROM ScheduledJobs WHERE State IN ('Succeeded','Cancelled') AND UpdatedAt < @cutoff ORDER BY Id LIMIT @batch",
-            "DELETE FROM ScheduledJobs WHERE Id IN @ids AND State IN ('Succeeded','Cancelled')",
+            $"SELECT Id FROM ScheduledJobs WHERE {FinishedJobSql} AND UpdatedAt < @cutoff ORDER BY Id LIMIT @batch",
+            $"DELETE FROM ScheduledJobs WHERE Id IN @ids AND {FinishedJobSql}",
             now.UtcDateTime.AddDays(-Math.Max(1, _o.FinishedJobDays)), batch, ct);
         var checks = await DeleteBatchedAsync(
             "SELECT Id FROM DownloadChecks WHERE CheckedAt < @cutoff ORDER BY Id LIMIT @batch",

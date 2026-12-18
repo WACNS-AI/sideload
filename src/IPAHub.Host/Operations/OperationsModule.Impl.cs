@@ -27,6 +27,7 @@ public static partial class OperationsModule
         services.AddOptions<DownloadCheckOptions>().Bind(config.GetSection(DownloadCheckOptions.Section));
         services.AddOptions<RetentionOptions>().Bind(config.GetSection(RetentionOptions.Section));
         services.AddOptions<HealthOptions>().Bind(config.GetSection(HealthOptions.Section));
+        services.AddOptions<SourceFailureAggregationOptions>().Bind(config.GetSection(SourceFailureAggregationOptions.Section));
         services.AddOptions<NotificationOptions>().Bind(config.GetSection(NotificationOptions.Section));
         services.AddOptions<MetricsOptions>().Bind(config.GetSection(MetricsOptions.Section));
         services.AddOptions<DatabaseAlertOptions>().Bind(config.GetSection(DatabaseAlertOptions.Section));
@@ -34,6 +35,9 @@ public static partial class OperationsModule
         // Infrastructure services (registered here because this module owns them).
         services.AddMetrics();
         services.TryAddSingleton<IDiskUsageProbe, DriveDiskUsageProbe>();
+        // At the critical disk mark (95 %) the worker stops claiming source fetches and publications (spec §3); they wait
+        // as Pending jobs. The core registrations run before the modules, so the queue is wrapped here.
+        DiskCriticalJobQueue.Decorate(services);
         services.AddSingleton<OperationsStore>();
         services.AddSingleton<OperationsMetrics>();
         services.AddSingleton<MetricsSampler>();

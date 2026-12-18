@@ -95,6 +95,37 @@ public sealed class DownloadCheckPolicyTests
     [InlineData(LinkState.Expired, LinkState.Blocked, false)]
     public void Publication_changes_only_across_the_publishable_boundary(LinkState before, LinkState after, bool expected) =>
         Assert.Equal(expected, DownloadCheckPolicy.ChangesPublication(before, after));
+
+    /// <summary>Regression: Available → Unavailable stays publishable, so the catalog was never marked dirty although the
+    /// exporter prefers an Available link per version and the exported URL changes when the version has another link.</summary>
+    [Theory]
+    [InlineData(LinkState.Available, LinkState.Unavailable, true)]
+    [InlineData(LinkState.Unknown, LinkState.Available, true)]
+    [InlineData(LinkState.Unavailable, LinkState.Available, true)]
+    [InlineData(LinkState.Available, LinkState.Available, false)]
+    [InlineData(LinkState.Unknown, LinkState.Unavailable, false)]
+    [InlineData(LinkState.Available, LinkState.Expired, false)] // across the boundary: ChangesPublication covers it
+    [InlineData(LinkState.Blocked, LinkState.Available, false)]
+    public void Moves_into_or_out_of_available_may_change_the_exported_link(LinkState before, LinkState after, bool expected) =>
+        Assert.Equal(expected, DownloadCheckPolicy.MayChangeExportedLink(before, after));
+
+    [Fact]
+    public void Links_that_cannot_be_checked_are_parked_for_a_spread_interval()
+    {
+        foreach (var id in Enumerable.Range(1, 3000).Select(i => (long)i))
+        {
+            // Retired links too: a link listed again is exported at once with its frozen state, so it must not wait a week.
+            Assert.InRange(DownloadCheckPolicy.ParkDelay(true, id), TimeSpan.FromHours(24) * 0.9, TimeSpan.FromHours(24) * 1.1);
+            Assert.InRange(DownloadCheckPolicy.ParkDelay(false, id), TimeSpan.FromHours(24) * 0.9, TimeSpan.FromHours(24) * 1.1);
+        }
+
+        Assert.True(Enumerable.Range(1, 100).Select(i => DownloadCheckPolicy.ParkDelay(false, i)).Distinct().Count() > 50);
+        // The integer formula the scan's UPDATE uses: seconds * (9000 + id MOD 2001) DIV 10000.
+        Assert.Equal(86_400L * (9000 + 1234) / 10000, DownloadCheckPolicy.ParkSeconds(86_400, 1234));
+        Assert.Equal(86_400L * (9000 + 5) / 10000, DownloadCheckPolicy.ParkSeconds(86_400, 2006));
+        Assert.Equal(TimeSpan.FromSeconds(DownloadCheckPolicy.ParkSeconds(86_400, 42)), DownloadCheckPolicy.ParkDelay(true, 42));
+        Assert.Equal(DownloadCheckPolicy.Healthy, DownloadCheckPolicy.RetiredRecheck);
+    }
 }
 
 public sealed class DiskPressureTests
@@ -140,8 +171,25 @@ public sealed class DiskPressureTests
         {
             Assert.Equal(IncidentKinds.DiskUsage, c.DedupKey);
             Assert.Equal(used >= 85, c.Title.Contains("paused", StringComparison.Ordinal));
+            // From 95 % source fetching and publication stop too, and the incident says so.
+            Assert.Equal(used >= 95, c.Title.Contains("source fetching, scheduled publication", StringComparison.Ordinal));
+            Assert.Equal(used >= 95, c.Title.Contains("takedowns still publish", StringComparison.Ordinal));
+            Assert.Equal(used >= 95, c.Evidence!.Contains("\"fetchAndPublicationPaused\":true", StringComparison.Ordinal));
         }
     }
+
+    [Theory]
+    [InlineData(94.9, false)]
+    [InlineData(95, true)]
+    [InlineData(99, true)]
+    public void Fetching_and_publication_stop_at_the_critical_mark(double used, bool expected)
+    {
+        var free = (long)Math.Round(10_000 * (100 - used) / 100);
+        Assert.Equal(expected, HealthMonitor.StopsWrites(new DiskUsageSample(10_000, free)));
+    }
+
+    [Fact]
+    public void Unknown_disk_usage_stops_no_writes() => Assert.False(HealthMonitor.StopsWrites(null));
 }
 
 public sealed class IncidentPlannerTests
