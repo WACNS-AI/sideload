@@ -5,6 +5,7 @@ using System.Text.Json;
 using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Publication;
+using IPAHub.Application.Publication.Custom;
 using IPAHub.Domain;
 using IPAHub.Host.Api;
 using IPAHub.IntegrationTests.Infrastructure;
@@ -42,13 +43,23 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         public Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private WebApplicationFactory<Program> Factory(HostFactory host, FakeFetcher fetcher) =>
+    /// <summary>A stored snapshot that cannot be read right now (a sharing violation, a disk hiccup).</summary>
+    private sealed class FailingSnapshotFiles : IPublishedSnapshotFiles
+    {
+        public bool Fail { get; set; } = true;
+        public Stream? Open(string generation) => Fail ? throw new IOException("sharing violation") : null;
+    }
+
+    private WebApplicationFactory<Program> Factory(HostFactory host, FakeFetcher fetcher, IPublishedSnapshotFiles? files = null) =>
         host.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             // The public API module registers and maps the custom repository builder; calling it again is a no-op.
             services.AddCustomRepos();
             services.RemoveAll<ISafeFetcher>();
             services.AddSingleton<ISafeFetcher>(fetcher);
+            if (files is null) return;
+            services.RemoveAll<IPublishedSnapshotFiles>();
+            services.AddSingleton(files);
         }));
 
     private static string Doc(string prefix, int count) => JsonSerializer.Serialize(new
@@ -158,7 +169,19 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         var all = JsonDocument.Parse(await client.GetStringAsync("/custom/esign.json?limit=1000")).RootElement;
         var ours = all.GetProperty("apps").EnumerateArray().Where(a => a.GetProperty("bundleIdentifier").GetString()!.StartsWith($"com.{prefix}.", StringComparison.Ordinal)).ToList();
         Assert.Equal(3, ours.Count);
-        Assert.Equal("https://hub.test/custom/esign.json?limit=1000", all.GetProperty("sourceURL").GetString());
+
+        Assert.Equal("https://hub.test/custom/esign/limit=1000.json", all.GetProperty("sourceURL").GetString());
+
+        // The path form is the canonical URL: same output and ETag as the query form, and both name it.
+        var byQuery = await client.GetAsync("/custom/altstore.json?verified=false&categories=games,apps");
+        var byPath = await client.GetAsync("/custom/altstore/categories=apps,games_limit=1000.json");
+        Assert.Equal(HttpStatusCode.OK, byPath.StatusCode);
+        Assert.Equal(byQuery.Headers.ETag, byPath.Headers.ETag);
+        Assert.Equal(await byQuery.Content.ReadAsByteArrayAsync(), await byPath.Content.ReadAsByteArrayAsync());
+        const string canonical = "https://hub.test/custom/altstore/categories=apps,games_limit=1000.json";
+        Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byQuery.Headers.GetValues("Link")));
+        Assert.Equal($"<{canonical}>; rel=\"canonical\"", Assert.Single(byPath.Headers.GetValues("Link")));
+        Assert.Equal(canonical, JsonDocument.Parse(await byPath.Content.ReadAsStringAsync()).RootElement.GetProperty("sourceURL").GetString());
 
         var games = JsonDocument.Parse(await client.GetStringAsync("/custom/scarlet.json?categories=games")).RootElement;
         Assert.Contains(games.GetProperty("Games").EnumerateArray(), a => a.GetProperty("bundleID").GetString() == $"com.{prefix}.app1");
@@ -173,5 +196,29 @@ public sealed class CustomRepoEndpointTests(MySqlFixture db) : IClassFixture<MyS
         Assert.Equal(HttpStatusCode.OK, head.StatusCode);
         Assert.Equal(etag, head.Headers.ETag);
         Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+    }
+
+    [MySqlFact]
+    public async Task A_snapshot_that_cannot_be_read_right_now_answers_503_with_retry_after_not_other_content()
+    {
+        // Review finding: a transient read error switched the generation to the live catalog for good.
+        var prefix = "cu" + Guid.NewGuid().ToString("N")[..8];
+        var fetcher = new FakeFetcher();
+        var files = new FailingSnapshotFiles();
+        using var host = new HostFactory(db);
+        using var factory = Factory(host, fetcher, files);
+        using var client = factory.CreateClient();
+        await SeedAndPublishAsync(factory.Services, fetcher, prefix);
+
+        var unavailable = await client.GetAsync("/custom/altstore.json?limit=1");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(CustomRepoEndpoints.RetryAfterSeconds), unavailable.Headers.RetryAfter?.Delta);
+        Assert.True(unavailable.Headers.CacheControl?.NoStore);
+        Assert.Null(unavailable.Headers.ETag);
+        Assert.Equal("Temporarily unavailable", (await ProblemAsync(unavailable)).GetProperty("title").GetString());
+
+        // Once the file reads again the same URL is served (the failure was not cached).
+        files.Fail = false;
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/custom/altstore.json?limit=1")).StatusCode);
     }
 }

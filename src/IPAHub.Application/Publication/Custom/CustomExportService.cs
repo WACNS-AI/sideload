@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Publication.Exporters;
 using Microsoft.Extensions.Caching.Memory;
@@ -25,6 +26,9 @@ public enum CustomExportStatus
     Ok,
     /// <summary>Nothing has been published yet; custom repositories follow the published generation.</summary>
     NoPublication,
+    /// <summary>The generation's stored snapshot could not be read just now (an I/O error, not damage). Nothing is
+    /// cached; the next request tries again.</summary>
+    Unavailable,
 }
 
 /// <summary>One built custom repository. <see cref="ETag"/> is strong and derived from the generation, the canonical
@@ -32,10 +36,12 @@ public enum CustomExportStatus
 public sealed record CustomExport(CustomExportStatus Status, string? Generation, byte[] Body, string? ETag, int Entries, DateTimeOffset BuiltAt)
 {
     public static CustomExport NoPublication { get; } = new(CustomExportStatus.NoPublication, null, [], null, 0, default);
+
+    public static CustomExport Unavailable(string generation) => new(CustomExportStatus.Unavailable, generation, [], null, 0, default);
 }
 
 /// <summary>
-/// Builds /custom/{installer}.json (spec §11) from the catalog snapshot the current generation was published from
+/// Builds /custom/{installer}/{filters}.json and /custom/{installer}.json?{filters} (spec §11) from the catalog snapshot the current generation was published from
 /// (<see cref="CatalogSnapshotCache.GetForGenerationAsync"/>), with the same filter semantics as the static editions
 /// (<see cref="ExportFilter.Apply"/>), and keeps the output in a bounded in-memory cache keyed by (current publication
 /// generation, canonical query). A new publication or a rollback therefore starts a fresh cache generation, and the
@@ -87,6 +93,7 @@ public sealed class CustomExportService : IDisposable
         {
             if (_cache.TryGetValue(key, out hit) && hit is not null) return hit;
             var built = await BuildAsync(query, generation, ct);
+            if (built.Status != CustomExportStatus.Ok) return built;
             _cache.Set(key, built, new MemoryCacheEntryOptions
             {
                 Size = built.Body.Length + (key.Length * 2) + 256,
@@ -106,12 +113,11 @@ public sealed class CustomExportService : IDisposable
             throw new InvalidOperationException($"No exporter is registered for installer '{query.Installer}'.");
 
         var started = _clock.GetTimestamp();
-        var (snapshot, published) = await _snapshots.GetForGenerationAsync(generation, ct);
         var now = _clock.GetUtcNow();
-        // The generation's own snapshot is used as published, so "updatedWithin" is relative to the publication time and
-        // agrees with the static files of the same X-Generation. The live fallback is relative to the time of this build.
+        var selected = await SelectAsync(query.ToFilter(), generation, now, ct);
+        if (selected is not var (lease, apps)) return CustomExport.Unavailable(generation);
+        var (snapshot, published) = (lease.Snapshot, lease.Published);
         var view = published ? snapshot : snapshot with { GeneratedAt = now };
-        var apps = query.ToFilter().Apply(view);
         var identity = Identity(query);
         var sourceUrl = SourceUrl(query);
 
@@ -128,18 +134,76 @@ public sealed class CustomExportService : IDisposable
         var etag = "\"" + Convert.ToHexStringLower(tag)[..32] + "\"";
         Interlocked.Increment(ref _builtCount);
         _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} from the {Origin} catalog (revision {Revision}): {Listings} listings, {Bytes} bytes, {Ms} ms",
-            query.Installer, query.CanonicalQuery, generation, published ? "published" : "live", snapshot.CatalogRevision, apps.Count, body.Length,
+            query.Installer, query.CanonicalQuery, generation, published ? lease.Streamed ? "published (streamed)" : "published" : "live",
+            snapshot.CatalogRevision, apps.Count, body.Length,
             (int)_clock.GetElapsedTime(started).TotalMilliseconds);
         return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
     }
 
-    /// <summary>The URL this output is served from: {base}/custom/{installer}.json?{canonical query}.</summary>
-    public string SourceUrl(CustomRepoQuery query) =>
-        _publication.Value.BaseUrl.TrimEnd('/') + "/custom/" + query.Installer + ".json?" + query.CanonicalQuery;
+    /// <summary>Attempts at reading a generation's stored snapshot within one build before it answers
+    /// <see cref="CustomExportStatus.Unavailable"/>.</summary>
+    public const int SnapshotReadAttempts = 2;
+
+    /// <summary>The listings of one output, from the generation's snapshot. The generation's own snapshot is used as
+    /// published, so "updatedWithin" is relative to the publication time and agrees with the static files of the same
+    /// X-Generation; the live fallback is relative to the time of this build. A catalog too large to hold is selected on
+    /// its index and only the kept listings are read from the stored file.
+    /// <para>
+    /// Failures are told apart. Damaged content (<see cref="JsonException"/>, <see cref="InvalidDataException"/>) marks
+    /// the generation unreadable, and this build uses the live catalog directly — never by loading a generation's entry
+    /// again, which could evict a newer generation loaded meanwhile. An <see cref="IOException"/> says nothing about the
+    /// file: the read is retried, and if it still fails this build answers null (served as unavailable, not cached) and
+    /// the generation keeps following its published snapshot.
+    /// </para></summary>
+    private async Task<(SnapshotLease Lease, IReadOnlyList<ExportApp> Apps)?> SelectAsync(ExportFilter filter, string generation, DateTimeOffset now,
+        CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var lease = await _snapshots.GetForGenerationAsync(generation, ct);
+                if (!lease.Published) return (lease, filter.Apply(lease.Snapshot with { GeneratedAt = now }));
+                return (lease, await lease.SelectAsync(filter, ct));
+            }
+            catch (IOException ex) when (!ct.IsCancellationRequested)
+            {
+                if (attempt < SnapshotReadAttempts)
+                {
+                    _log.LogWarning(ex, "Reading the catalog snapshot of generation {Generation} failed; retrying", generation);
+                    continue;
+                }
+
+                _log.LogError(ex, "Reading the catalog snapshot of generation {Generation} failed {Attempts} times; the custom repository is unavailable for now",
+                    generation, attempt);
+                return null;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                if (!_snapshots.MarkUnreadable(generation, ex))
+                    _log.LogWarning(ex, "The catalog snapshot of generation {Generation} is unreadable; this build uses the live catalog", generation);
+                var live = await _snapshots.GetAsync(ct);
+                return (new SnapshotLease(live, false), filter.Apply(live with { GeneratedAt = now }));
+            }
+        }
+    }
 
     /// <summary>
-    /// Same repository identity as the static files, but with a distinct identifier per canonical query so installers
-    /// that key sources by identifier can hold the custom source next to the static one.
+    /// The canonical URL of this output, with the filters in the path: {base}/custom/{installer}/{canonical path}.json
+    /// (<see cref="CustomRepoQuery.CanonicalPath"/>). AltStore and SideStore derive a source's identity from its URL
+    /// without the query string, so two custom repositories that differed only in the query collided there; the path
+    /// form gives every filter its own identity. The query form keeps working and names this URL as well.
+    /// </summary>
+    public string SourceUrl(CustomRepoQuery query) => SourceUrl(_publication.Value.BaseUrl, query);
+
+    /// <inheritdoc cref="SourceUrl(CustomRepoQuery)"/>
+    public static string SourceUrl(string baseUrl, CustomRepoQuery query) =>
+        baseUrl.TrimEnd('/') + "/custom/" + query.Installer + "/" + query.CanonicalPath + ".json";
+
+    /// <summary>
+    /// Same repository identity as the static files, but with a distinct identifier per canonical query, for installers
+    /// that key sources by identifier. AltStore and SideStore ignore it and key sources by URL, which
+    /// <see cref="SourceUrl(CustomRepoQuery)"/> keeps distinct per filter.
     /// </summary>
     public RepositoryIdentity Identity(CustomRepoQuery query)
     {

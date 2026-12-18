@@ -126,6 +126,90 @@ public class CustomRepoQueryTests
         Assert.DoesNotContain(new string('x', 60), message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("feather", "")]
+    [InlineData("altstore", "categories=games,developer-tools,unknown&limit=25&updatedWithin=30&minScore=72.5&sources=7,3&verified=true")]
+    [InlineData("sidestore", "minScore=0.125&categories=apps")]
+    [InlineData("scarlet", "sources=10,2,33&limit=1")]
+    public void The_canonical_path_parses_back_to_the_same_query(string installer, string query)
+    {
+        var q = Valid(installer, query);
+        Assert.Matches("^[A-Za-z0-9.,=_-]+$", q.CanonicalPath); // nothing that needs percent-encoding
+        Assert.DoesNotContain('&', q.CanonicalPath);
+        Assert.DoesNotContain(';', q.CanonicalPath); // RFC 1808 parsers cut a path at ';'
+        var back = CustomRepoQueryParser.ParsePath(installer, q.CanonicalPath);
+        Assert.True(back.IsValid);
+        Assert.Equal(q.CacheKey, back.Query!.CacheKey);
+        // AltStore and SideStore lowercase the path for identity; the lowercased path still means the same filter.
+        Assert.Equal(q.CacheKey, CustomRepoQueryParser.ParsePath(installer, q.CanonicalPath.ToLowerInvariant()).Query!.CacheKey);
+    }
+
+    [Fact]
+    public void Different_filters_have_different_lowercased_paths()
+    {
+        var queries = new[] { "", "limit=999", "categories=games", "categories=apps", "categories=apps,games", "minScore=1", "minScore=1.5", "sources=1",
+            "sources=1,2", "sources=12", "updatedWithin=1", "updatedWithin=10", "verified=true", "categories=games&verified=true" };
+        var paths = queries.Select(q => Valid("altstore", q).CanonicalPath.ToLowerInvariant()).ToList();
+        Assert.Equal(paths.Count, paths.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Theory]
+    [InlineData("limit=5__categories=games", "filters")]
+    [InlineData("limit", "filters")]
+    [InlineData("=5", "filters")]
+    [InlineData("", "filters")]
+    [InlineData("limit=1_limit=2", "limit")]
+    [InlineData("limit=1_LIMIT=2", "limit")]
+    [InlineData("limit=0", "limit")]
+    [InlineData("format=xml", "format")]
+    [InlineData("categories=games,shoes", "categories")]
+    public void Invalid_paths_are_reported_per_parameter(string path, string param)
+    {
+        var r = CustomRepoQueryParser.ParsePath("feather", path);
+        Assert.False(r.IsValid);
+        Assert.False(r.UnknownInstaller);
+        Assert.Contains(param, r.Errors.Keys);
+    }
+
+    [Fact]
+    public void Path_form_reports_an_unknown_installer_separately()
+    {
+        var r = CustomRepoQueryParser.ParsePath("altstore-full", "limit=5");
+        Assert.True(r.UnknownInstaller);
+    }
+
+    [Fact]
+    public void Validation_errors_are_bounded_whatever_the_number_of_unknown_parameters()
+    {
+        // Review finding: one error per unknown parameter turned a small request into a 200+ KB problem document.
+        var query = string.Join('&', Enumerable.Range(0, 2000).Select(i => $"a{i}=")) + "&limit=0";
+        var r = Parse("feather", query);
+        Assert.False(r.IsValid);
+        Assert.Equal(CustomRepoQueryParser.MaxUnknownListed, r.Errors.Keys.Count(k => k.StartsWith('a')));
+        Assert.Contains("1997 more unknown parameters", Assert.Single(r.Errors["parameters"]), StringComparison.Ordinal);
+        Assert.Contains("limit", r.Errors.Keys);
+        Assert.True(System.Text.Json.JsonSerializer.Serialize(r.Errors).Length < 1500);
+    }
+
+    [Fact]
+    public void A_parameter_repeated_in_many_spellings_gives_one_message()
+    {
+        var pairs = Enumerable.Range(0, 500).Select(i => new KeyValuePair<string, StringValues>(i % 2 == 0 ? "limit" : "LIMIT", "1"))
+            .Concat(Enumerable.Range(0, 500).Select(i => new KeyValuePair<string, StringValues>("Limit", new StringValues(["1", "2"]))));
+        var r = CustomRepoQueryParser.Parse("feather", pairs);
+        Assert.Single(r.Errors["limit"]);
+    }
+
+    [Fact]
+    public void Unknown_categories_are_reported_in_one_short_message()
+    {
+        var r = Parse("feather", "categories=" + string.Join(',', Enumerable.Range(0, 200).Select(i => "x" + i)) + ",games");
+        var message = Assert.Single(r.Errors["categories"]);
+        Assert.Contains("'x0', 'x1', 'x2' and 197 more", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("x3", message, StringComparison.Ordinal);
+        Assert.True(message.Length < 250);
+    }
+
     [Fact]
     public void Overlong_values_are_rejected()
     {
