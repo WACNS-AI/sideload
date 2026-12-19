@@ -16,7 +16,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); every request counts against the search budget |
 | GET | /categories | CategoryDto[] | |
 | GET | /tags | TagDto[] | top 200 |
-| GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q` |
+| GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`) |
 | GET | /sources/{id} | SourceDetail | |
 | GET | /sources/{id}/health | SourceHealthDto | last 50 fetches, 7-day availability |
 | GET | /sources/{id}/apps | Page&lt;AppSummary&gt; | the `/apps` filters except `source`; a non-empty `q` counts against the search budget |

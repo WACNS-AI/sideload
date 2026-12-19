@@ -125,6 +125,30 @@ public sealed class PublicCatalogApiTests(MySqlFixture db) : IClassFixture<MySql
     }
 
     [MySqlFact]
+    public async Task Sources_filter_by_trust_and_page_by_entry_count()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var low = await _seed.SourceAsync($"Alpha {t}", RightsState.Permitted, trust: TrustState.PublisherVerified);
+        var high = await _seed.SourceAsync($"Beta {t}", RightsState.Permitted, trust: TrustState.PublisherVerified);
+        var tied = await _seed.SourceAsync($"Gamma {t}", RightsState.Permitted, trust: TrustState.PublisherVerified);
+        await _seed.SourceAsync($"Community {t}", RightsState.Permitted, trust: TrustState.CommunityReviewed);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET EntryCount = 5 WHERE Id IN @ids", new { ids = new[] { high, tied } });
+
+        var filter = $"/api/v1/sources?q={t}&trust=PublisherVerified";
+        var first = await GetAsync<Page<SourceSummary>>(client, filter + "&sort=EntriesDesc&limit=1");
+        Assert.Equal(high, Assert.Single(first.Items).Id);
+        Assert.NotNull(first.NextCursor);
+        var second = await GetAsync<Page<SourceSummary>>(client, filter + "&sort=EntriesDesc&cursor=" + first.NextCursor);
+        Assert.Equal([tied, low], second.Items.Select(s => s.Id));
+        var ascending = await GetAsync<Page<SourceSummary>>(client, filter + "&sort=EntriesAsc");
+        Assert.Equal([low, high, tied], ascending.Items.Select(s => s.Id));
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(filter + "&sort=EntriesAsc&cursor=" + first.NextCursor)).StatusCode);
+    }
+
+    [MySqlFact]
     public async Task Unapproved_quarantined_and_absent_listings_are_hidden()
     {
         using var factory = new HostFactory(db);

@@ -25,6 +25,18 @@
     return el('div', {}, [el('dt', { text: label }), el('dd', {}, [valueNode])]);
   }
 
+  function installerLinks(source) {
+    if (source.entryCount === 0) return null;
+    var query = new URLSearchParams({ sources: String(source.id) });
+    var links = ['altstore', 'sidestore', 'livecontainer', 'feather', 'ksign'].map(function (installer) {
+      return ui.repositoryAddLink(installer, window.location.origin + '/custom/' + installer + '.json?' + query);
+    }).filter(Boolean);
+    return el('details', { cls: 'mt-3' }, [
+      el('summary', { cls: 'fw-semibold', text: 'Add this source’s published apps' }),
+      el('div', { cls: 'd-flex flex-wrap gap-2 mt-2' }, links)
+    ]);
+  }
+
   function renderDetail(d) {
     var s = d.source;
     document.title = s.name + ' · Sources · Sideload';
@@ -46,7 +58,8 @@
         el('div', { cls: 'd-flex flex-wrap gap-2' }, [
           d.website ? ui.externalLink(d.website, 'Website', 'btn btn-outline-primary btn-sm') : null,
           report
-        ])
+        ]),
+        installerLinks(s)
       ])
     );
 

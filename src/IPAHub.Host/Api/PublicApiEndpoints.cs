@@ -96,8 +96,9 @@ public static class PublicApiEndpoints
             .Produces<Page<UpdateDto>>();
 
         // ---------------------------------------------------------------- sources
-        api.MapGet("/sources", (string? status, string? q, string? cursor, string? limit, SourceQueries sources, CancellationToken ct) =>
-                Ok(sources.ListAsync(SourcesQuery.Parse(status, q, cursor, limit), ct)))
+        api.MapGet("/sources", (string? status, string? q, string? cursor, string? limit, string? trust, string? sort,
+                SourceQueries sources, CancellationToken ct) =>
+                Ok(sources.ListAsync(SourcesQuery.Parse(status, q, cursor, limit, trust, sort), ct)))
             .Read("PublicListSources", "Sources", "Approved sources directory.")
             .Produces<Page<SourceSummary>>();
 

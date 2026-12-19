@@ -79,6 +79,11 @@ public sealed class SourceQueries(CatalogQueries catalog)
                 sql.Append(" AND s.Status = @status");
                 p.Add("status", st.ToString());
             }
+            if (q.Trust is { } trust)
+            {
+                sql.Append(" AND s.TrustState = @trust");
+                p.Add("trust", trust.ToString());
+            }
 
             if (q.LikeText is { } like)
             {
@@ -88,16 +93,29 @@ public sealed class SourceQueries(CatalogQueries catalog)
 
             if (q.Cursor is { } cur)
             {
-                sql.Append(" AND (s.Name > @ck OR (s.Name = @ck AND s.Id > @cid))");
-                p.Add("ck", cur.KeyAsString(), System.Data.DbType.String);
+                sql.Append(q.Sort switch
+                {
+                    SourceSort.EntriesDesc => " AND (s.EntryCount < @ck OR (s.EntryCount = @ck AND s.Id > @cid))",
+                    SourceSort.EntriesAsc => " AND (s.EntryCount > @ck OR (s.EntryCount = @ck AND s.Id > @cid))",
+                    _ => " AND (s.Name > @ck OR (s.Name = @ck AND s.Id > @cid))",
+                });
+                if (q.Sort == SourceSort.Name) p.Add("ck", cur.KeyAsString(), System.Data.DbType.String);
+                else p.Add("ck", cur.KeyAsInt64());
                 p.Add("cid", cur.Id);
             }
 
-            sql.Append(" ORDER BY s.Name, s.Id LIMIT @take");
+            sql.Append(q.Sort switch
+            {
+                SourceSort.EntriesDesc => " ORDER BY s.EntryCount DESC, s.Id LIMIT @take",
+                SourceSort.EntriesAsc => " ORDER BY s.EntryCount, s.Id LIMIT @take",
+                _ => " ORDER BY s.Name, s.Id LIMIT @take",
+            });
             var rows = (await c.QueryAsync<Row>(new CommandDefinition(sql.ToString(), p, tx, cancellationToken: ct))).ToList();
             var more = rows.Count > q.Limit;
             if (more) rows.RemoveAt(rows.Count - 1);
-            var next = more ? PageCursor.Of(SourcesQuery.CursorSort, rows[^1].Name, rows[^1].Id).Encode() : null;
+            var next = !more ? null : (q.Sort == SourceSort.Name
+                ? PageCursor.Of(q.CursorSort, rows[^1].Name, rows[^1].Id)
+                : PageCursor.Of(q.CursorSort, rows[^1].EntryCount, rows[^1].Id)).Encode();
             return new Page<SourceSummary>(rows.Select(r => r.ToSummary()).ToList(), next, await CatalogQueries.RevisionAsync(c, tx, ct));
         }, ct);
 
