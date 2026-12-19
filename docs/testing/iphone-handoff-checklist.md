@@ -98,6 +98,11 @@ The site generates the path form because the server code says AltStore and SideS
 without the query string. That statement comes from code comments and has never been reproduced on a device. These
 items are the reproduction. They matter most for AltStore and SideStore; run them for every installer anyway.
 
+Scarlet is a special case. Its feed format has no `sourceURL` and no identifier, and every custom Scarlet feed carries
+the same `META.repoName`, so nothing inside two Scarlet feeds tells them apart except their entries. For Scarlet the
+outcome of D2 to D4 is not known in advance: record it, do not mark a difference from the "Expected" column as a fault
+of the installer.
+
 | # | Step | Expected |
 |---|---|---|
 | D1 | Pick two sources with different apps, ids `a` and `b`. Add `/custom/{key}/limit=1000_sources=a.json` (from the source page of `a`). | Source `a`'s feed is listed in the installer. |
@@ -128,7 +133,7 @@ items are the reproduction. They matter most for AltStore and SideStore; run the
 | X1 | Open `/install`. Look at `#install-esign` and `#install-scarlet`. | No "Add to" link. The URL field and "Copy" are there. |
 | X2 | On a source page and in the builder, choose ESign, then Scarlet, in the installer select. | No Add link on either page. On the source page the block says "{Installer} has no add link. Copy the URL and add it in {Installer}." The URL field and "Copy" stay. |
 | X3 | Copy the URL and add it inside the installer (items C1 to C4). | The feed is added and lists apps. |
-| X4 | Add two source feeds by pasting (items D1 to D5). | Both stay separate. Record what D5 does. |
+| X4 | Add two source feeds by pasting (items D1 to D5). | ESign: both stay separate (the two documents differ in `sourceURL` and `identifier`). Scarlet: not known. A Scarlet feed has no `sourceURL` and no identifier and both feeds carry the same `META.repoName`, so only the pasted URL tells them apart. Record whether both stay listed and how the installer names each. For both installers, record what D5 does. |
 | X5 | Add a feed with zero entries by pasting (items E1 and E2). | Not known. Record the installer's message. |
 | X6 | Copy in an in-app browser (item F3). | As in F3. |
 
@@ -315,7 +320,7 @@ Installed version: ____ · iOS: ____ · Device: ____ · Date: ____ · Tester: __
 | X1 No Add link on `/install` | Not yet run | |
 | X2 No Add link on a source page (with the sentence) and in the builder | Not yet run | |
 | X3 Copy and paste | Not yet run | |
-| X4 Two source feeds stay separate | Not yet run | |
+| X4 Two source feeds: separate or not, and how each is named (outcome not known in advance) | Not yet run | |
 | X5 Feed with zero entries | Not yet run | |
 | X6 Copy in an in-app browser | Not yet run | |
 

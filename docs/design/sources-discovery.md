@@ -55,8 +55,9 @@ builder. No label or sentence makes a safety claim about an app or a source.
 
 ### 3.3 Feed URL form (deliberate change of generated links)
 
-Filtered feed links are generated in the canonical path form the server already serves and names in `sourceURL`:
-`/custom/{installer}/limit=1000_sources=12.json`. The unfiltered link stays `/custom/{installer}.json`.
+Filtered feed links are generated in the canonical path form the server already serves and names as canonical (in
+the `Link: rel="canonical"` header for every format, and in `sourceURL` for every format except Scarlet, which has no
+such field): `/custom/{installer}/limit=1000_sources=12.json`. The unfiltered link stays `/custom/{installer}.json`.
 Every existing route, including the query form shipped in pull requests #1 and #2, keeps answering. The reason is the
 identity collision described in G8. That collision is taken from the server's code comments; it has not been
 reproduced on a device.

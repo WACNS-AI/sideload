@@ -133,8 +133,9 @@ per parameter. Validation runs before any cache or conditional-request handling.
 The output is the same document as the installer's static file, built with the same filter code. It has two
 differences: `sourceURL` is the canonical custom URL, and the identifier is
 `{RepositoryIdentifier}.custom.{installer}.{hash}`, so installers that key sources by identifier can add it next to
-the static file. Equivalent queries (any order, case of names, defaults written or omitted) share one canonical form,
-one cache entry and one ETag.
+the static file. Scarlet's format has neither field (its root holds only `META` and the section arrays), so a Scarlet
+output names no URL and no identifier of its own. Equivalent queries (any order, case of names, defaults written or
+omitted) share one canonical form, one cache entry and one ETag.
 
 How outputs are built and cached:
 
@@ -158,9 +159,12 @@ How outputs are built and cached:
   only when true, and `minScore` has at most 3 decimals (`CustomRepoQuery.CanonicalPath`). It uses only letters,
   digits and `-._,=`, so nothing in it needs percent-encoding.
 - A query string on a path-form URL returns 400 ("This URL has its filters in the path; remove the query string.").
-- Both forms name the canonical path-form URL: in `sourceURL` inside the document and in a `Link: <…>; rel="canonical"`
-  response header.
-- Both forms answer GET and HEAD and share the `custom-repo` rate limit, the cache and the ETag rules below.
+- Both forms name the canonical path-form URL in a `Link: <…>; rel="canonical"` response header, for every format.
+  The formats that have a `sourceURL` field also carry the same URL inside the document. That is every format except
+  Scarlet: `ScarletExporter` writes `META` and the section arrays only, so for Scarlet the header is the only place
+  that names the canonical URL.
+- Both forms answer GET and HEAD and share the `custom-repo` rate limit, the cache and the ETag rules listed above
+  ("How outputs are built and cached").
 
 **What the site generates.** From the Sources discovery release on (`docs/design/sources-discovery.md`), every
 filtered feed link the site builds uses the path form: on the Sources page, a source page, the builder and an app
@@ -172,7 +176,9 @@ or added earlier keep answering.
 two query-form feeds that differ only in their query would share one identity there, while the path form gives every
 filter its own path. This is **not reproduced on a device**. It is taken from the code comments. Nobody has added two
 query-form feeds to AltStore or SideStore on an iPhone and seen them collide, and nobody has confirmed on a device
-that two path-form feeds stay separate. Whether Feather and KSign keep a query string is untested as well. The manual
+that two path-form feeds stay separate. Whether Feather and KSign keep a query string is untested as well. A Scarlet
+document names neither a URL nor an identifier, and every custom Scarlet feed carries the same `META.repoName`, so
+whether Scarlet keeps two feeds apart depends only on how it treats the pasted URL. That is untested too. The manual
 checks are listed in `docs/testing/iphone-handoff-checklist.md`.
 
 ### `X-Entries` header

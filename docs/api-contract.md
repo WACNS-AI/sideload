@@ -157,8 +157,9 @@ Two routes serve the same output, both for GET and HEAD and both under the `cust
 - `/custom/{installer}/{filters}.json`: the path form, with the same names, values and rules as `name=value` pairs
   separated by `_`, e.g. `/custom/sidestore/limit=1000_sources=12.json`. A query string on a path-form URL is a 400.
   The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sources`, `updatedWithin`,
-  `verified`, with `limit` always written and `verified` only when true; it is the URL written as `sourceURL` and sent
-  in the `Link: <…>; rel="canonical"` header of both forms.
+  `verified`, with `limit` always written and `verified` only when true; it is the URL sent in the
+  `Link: <…>; rel="canonical"` header of both forms for every format, and written as `sourceURL` in the formats that
+  have that field (all except Scarlet, whose document has no `sourceURL`).
 
 Answers 200 and 304 carry `X-Entries: <int>` and `Access-Control-Expose-Headers: X-Entries, X-Generation`, next to the
 existing `ETag`, `X-Generation` and `Access-Control-Allow-Origin: *`. `X-Entries` is the number of app entries actually

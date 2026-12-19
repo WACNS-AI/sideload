@@ -59,8 +59,8 @@ logs record method, path, status and duration with a correlation id, without que
 a size-bounded rolling basis (3 files of 10 MB per container) and are overwritten as new entries arrive.
 
 **Browser storage.** The site keeps a few values in the browser's own storage, so that a choice survives a reload or a
-return to a page. They are local to that browser and are never sent to the server. Clearing the site's data in the
-browser removes them.
+return to a page. They stay in that browser: the site sets no cookie for them and does not upload them as stored
+values. Clearing the site's data in the browser removes them.
 
 | Store | Key | What it holds |
 |---|---|---|
@@ -69,6 +69,17 @@ browser removes them.
 | Session storage (ends with the tab) | `ih-sources-return` | the address of the Sources list with its filters, for the back link of a source page |
 | Session storage (ends with the tab) | `ih-sources-view` | the Sources list's filters, the number of loaded rows and the scroll position, restored on return |
 | Session storage (ends with the tab) | `ih-source-selection` | the ids of the sources selected for the Repository Builder |
+
+What these values describe does reach the server as part of the addresses the browser requests when a page uses
+them:
+
+- The installer you chose and the filters of a feed are in the path of that feed's address, for example
+  `/custom/sidestore/limit=1000_sources=12.json`. A page that shows the "Add to installer" block requests that address
+  once on its own, without a tap, to say how many app entries the feed contains. The path is recorded in the request
+  log described above.
+- The sources you selected are in the builder address the selection bar links to, for example
+  `/builder?sources=12,15`, and the Sources filters, including the search text, are in the page and API addresses of
+  the list. These are in the query string, which the request log does not record.
 
 When the browser refuses storage, the site works without these values.
 
