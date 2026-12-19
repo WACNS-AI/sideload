@@ -29,7 +29,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
     private const string Panel = "#source-feed .feed-panel";
     private const string StorageKey = "ih-installer";
     /// <summary>What the block adds to the "empty" line of a feed limited to chosen sources (the source page).</summary>
-    private const string SourceFeedEmptyNote = " A feed carries one link per version, so a version that another source also lists can appear under that source instead.";
+    private const string SourceFeedEmptyNote = " A feed carries one link per version, so a version that another source also lists can appear under that source instead. A source that has been offline for a long time is left out of feeds.";
 
     [LiveFact]
     public async Task Source_page_block_offers_all_seven_installers_and_each_choice_updates_the_feed_url_and_the_links_around_it()

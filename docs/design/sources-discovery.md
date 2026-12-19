@@ -211,7 +211,7 @@ together.
 | Not found | "Source not found" with "All sources" |
 | Feed count loading | "Checking this feed…" |
 | Feed has entries | "This feed contains N app entries." |
-| Feed empty | "This feed is currently empty. Some installers reject an empty feed." A feed limited to chosen sources adds "A feed carries one link per version, so a version that another source also lists can appear under that source instead." Add becomes a secondary button; Copy stays |
+| Feed empty | "This feed is currently empty. Some installers reject an empty feed." A feed limited to chosen sources adds "A feed carries one link per version, so a version that another source also lists can appear under that source instead. A source that has been offline for a long time is left out of feeds." (not when the caller knows the source lists no apps: `emptyNote: false`) Add becomes a secondary button; Copy stays |
 | Feed check fails or is rate-limited | "Could not check this feed right now." Add and Copy stay usable |
 | No publication yet (503) | "No catalog has been published yet." |
 | Health fails | Error with retry in the health panel only; the status block still shows what the detail response gave |
@@ -575,7 +575,7 @@ ui.feeds.dialog(opts)         // { show() }: the same block in a Bootstrap modal
 ui.feeds.quick(opts)          // HTMLElement: compact actions for a row
 ```
 
-`panel`/`dialog` opts: `{ filters, scope, idPrefix, installer?, builderLink? (default true), count? (default true) }`.
+`panel`/`dialog` opts: `{ filters, scope, idPrefix, installer?, builderLink? (default true), count? (default true), emptyNote? (default true) }`.
 `scope` is plain text completing "Adds a feed with …", e.g. `'published apps from Example Repo'`. `idPrefix` must be
 unique on the page. The block (class `feed-panel`) contains, with these hooks:
 
@@ -585,7 +585,7 @@ unique on the page. The block (class `feed-panel`) contains, with these hooks:
 | `select[data-feed-installer]` | all seven installers, the remembered (or `opts.installer`) one selected; changing it calls `remember` and updates the rest |
 | `a[data-feed-add]` | `ui.feeds.addLink(...)`, 44 px high; absent for ESign and Scarlet, where `.feed-no-link` says "{Installer} has no add link. Copy the URL and add it in {Installer}." |
 | `input[data-feed-url]` + `button[data-feed-copy]` | read-only feed URL and Copy (`ui.copy` with the input as fallback) |
-| `[data-feed-count]` | "Checking this feed…", then "This feed contains N app entries." / "This feed is currently empty. Some installers reject an empty feed." / "Could not check this feed right now." / "No catalog has been published yet." One `ui.feeds.info` call when shown and after each installer change |
+| `[data-feed-count]` | "Checking this feed…", then "This feed contains N app entries." / "This feed is currently empty. Some installers reject an empty feed." (plus the source-limited note, see the states table) / "Could not check this feed right now." / "No catalog has been published yet." One `ui.feeds.info` call when shown and after each installer change |
 | `.feed-help` | "Nothing opened? Copy the URL and add it in {Installer}." with a link to `/install#install-{key}` |
 | `.feed-untested` | "Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone." |
 | `a[data-feed-json]` | "Open feed JSON" (new tab, `rel="noopener noreferrer nofollow"`) |

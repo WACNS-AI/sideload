@@ -799,7 +799,17 @@ public sealed class SharedUiBehaviourTests
 
         // The harness panel is limited to one source, so the line also says why such a feed can be empty.
         Assert.Equal("This feed is currently empty. Some installers reject an empty feed. A feed carries one link per version, "
-                     + "so a version that another source also lists can appear under that source instead.", Text("empty"));
+                     + "so a version that another source also lists can appear under that source instead. "
+                     + "A source that has been offline for a long time is left out of feeds.", Text("empty"));
+        // Not for a source the caller knows lists no apps, and not for a feed without a source filter.
+        Assert.Equal("This feed is currently empty. Some installers reject an empty feed.", Text("emptyNoApps"));
+        Assert.Equal("This feed is currently empty. Some installers reject an empty feed.", Text("emptyNoSources"));
+        var note = Panel.Value["emptyNote"]!;
+        Assert.Equal("", Str(note["none"]));
+        Assert.Equal("", Str(note["nul"]));
+        Assert.Equal("", Str(note["category"]));
+        Assert.Equal("", Str(note["invalid"]));
+        Assert.StartsWith(" A feed carries one link per version,", Str(note["source"]), StringComparison.Ordinal);
         Assert.Contains("btn-outline-primary", AddClass("empty"), StringComparison.Ordinal); // no longer the primary action
         Assert.DoesNotMatch(@"\bbtn-primary\b", AddClass("empty")!);
         Assert.Matches(@"\bbtn-primary\b", AddClass("many")!);

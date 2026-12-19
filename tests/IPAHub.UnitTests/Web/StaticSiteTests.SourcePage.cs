@@ -166,7 +166,7 @@ public sealed partial class StaticSiteTests
     public void SourcePage_uses_the_shared_feed_block_labels_and_return_link()
     {
         var js = SourcePage_Js();
-        Assert.Matches(@"ui\.feeds\.panel\(\{ filters: \{ sources: \[id\] \}, scope: 'published apps from ' \+ s\.name, idPrefix: 'sf' \}\)", js);
+        Assert.Matches(@"ui\.feeds\.panel\(\{\s*filters: \{ sources: \[id\] \}, scope: 'published apps from ' \+ s\.name, idPrefix: 'sf',\s*emptyNote: s\.publishedAppCount !== 0[^\n]*\s*\}\)", js);
         Assert.Contains("ui.sourcesState.returnHref()", js, StringComparison.Ordinal);
         Assert.Contains("ui.rightsBadge(s.rights)", js, StringComparison.Ordinal);
         Assert.Contains("ui.labelLegend(", js, StringComparison.Ordinal);
@@ -233,7 +233,9 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotMatch(@"\bel\(", render); // no element of its own around the panel
         Assert.DoesNotMatch(@"\b(return|if|else|switch)\b|\?|&&|\|\|", render);
         Assert.DoesNotMatch(@"d-none|hidden|\.hide\(|toggleClass|addClass", render);
-        Assert.DoesNotMatch(@"(?i)count", render);
+        // The one use of a count is the wording of the block's "empty" line (emptyNote), never whether the block shows.
+        Assert.Equal(1, Regex.Count(render, @"emptyNote: s\.publishedAppCount !== 0"));
+        Assert.DoesNotMatch(@"(?i)count", render.Replace("emptyNote: s.publishedAppCount !== 0", "", StringComparison.Ordinal));
 
         // renderDetail calls it as a plain statement of its body, with nothing conditional before it.
         var detail = SourcePage_Function(code, "renderDetail");

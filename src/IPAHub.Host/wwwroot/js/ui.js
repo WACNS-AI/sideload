@@ -1238,21 +1238,22 @@
   }
 
   /**
-   * The block behind ui.feeds.panel and ui.feeds.dialog: { node, render(), sync(key), setLive(on) }.
-   * render() rebuilds the installer-dependent parts and checks the feed once; a block that is not live (its dialog is
-   * closed) only notes an installer change and renders when it is shown.
+   * Added to the "empty" line of a feed limited to chosen sources: the two export rules that can leave such a feed
+   * empty while the source's page lists apps. A feed carries one link per version (the catalog's preferred one), and
+   * nothing from a source Offline longer than the freshness window. '' for a feed with no source filter. A caller
+   * that knows the source lists no apps passes emptyNote: false to the block, since neither rule is the reason then.
    */
-  /**
-   * Added to the "empty" line of a feed limited to chosen sources. A feed carries one link per version (the catalog's
-   * preferred one), so a source whose versions are all listed by another source too can have an empty feed while its
-   * page lists apps. '' for a feed with no source filter.
-   */
-  var FEED_EMPTY_SOURCES_NOTE = ' A feed carries one link per version, so a version that another source also lists can appear under that source instead.';
+  var FEED_EMPTY_SOURCES_NOTE = ' A feed carries one link per version, so a version that another source also lists can appear under that source instead. A source that has been offline for a long time is left out of feeds.';
   function feedEmptyNote(filters) {
     var sources = feedNormalize(filters).sources;
     return sources && sources.length ? FEED_EMPTY_SOURCES_NOTE : '';
   }
 
+  /**
+   * The block behind ui.feeds.panel and ui.feeds.dialog: { node, render(), sync(key), setLive(on) }.
+   * render() rebuilds the installer-dependent parts and checks the feed once; a block that is not live (its dialog is
+   * closed) only notes an installer change and renders when it is shown.
+   */
   function feedPanelController(opts) {
     opts = opts || {};
     var prefix = String(opts.idPrefix || 'feed');
@@ -1317,7 +1318,7 @@
         pending = null;
         if (info.entries === null) { setCount('unknown', ''); return; } // the count was not sent: say nothing, not zero
         if (info.entries === 0) {
-          setCount('empty', 'This feed is currently empty. Some installers reject an empty feed.' + feedEmptyNote(filters));
+          setCount('empty', 'This feed is currently empty. Some installers reject an empty feed.' + (opts.emptyNote === false ? '' : feedEmptyNote(filters)));
           if (addLink) { addLink.classList.remove('btn-primary'); addLink.classList.add('btn-outline-primary'); }
           return;
         }
@@ -1461,7 +1462,8 @@
     function build() {
       feedDialogsRetire(prefix);
       controller = feedPanelController({
-        filters: opts.filters, scope: opts.scope, idPrefix: prefix, installer: opts.installer, builderLink: opts.builderLink, count: opts.count
+        filters: opts.filters, scope: opts.scope, idPrefix: prefix, installer: opts.installer, builderLink: opts.builderLink, count: opts.count,
+        emptyNote: opts.emptyNote
       });
       var titleId = prefix + '-title';
       modal = el('div', { cls: 'modal fade feed-dialog', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
@@ -1528,7 +1530,7 @@
     var dialog = null;
 
     more.addEventListener('click', function () {
-      dialog = dialog || feedDialog({ filters: opts.filters, scope: opts.scope, idPrefix: prefix + '-dialog' });
+      dialog = dialog || feedDialog({ filters: opts.filters, scope: opts.scope, idPrefix: prefix + '-dialog', emptyNote: opts.emptyNote });
       dialog.show(more);
     });
 

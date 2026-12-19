@@ -171,7 +171,10 @@
   /* ---------- feed block and the publisher's own feed ---------- */
 
   function renderFeed(s) {
-    $('#source-feed-panel').empty().append(ui.feeds.panel({ filters: { sources: [id] }, scope: 'published apps from ' + s.name, idPrefix: 'sf' }));
+    $('#source-feed-panel').empty().append(ui.feeds.panel({
+      filters: { sources: [id] }, scope: 'published apps from ' + s.name, idPrefix: 'sf',
+      emptyNote: s.publishedAppCount !== 0 // a source that lists no apps has an empty feed for that reason alone
+    }));
     ui.busy('#source-feed-panel', false);
   }
 

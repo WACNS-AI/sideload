@@ -115,7 +115,7 @@ of the installer.
 
 | # | Step | Expected |
 |---|---|---|
-| E1 | In the builder choose filters that match nothing (the page then says "This feed is currently empty. Some installers reject an empty feed."). Tap Add, or copy and paste the URL. | Not known per installer. Record the installer's exact message. From reading the Feather and KSign source code, both fail to load a source whose `apps` array is empty (`docs/compatibility.md`, "Feather and KSign"); that reading has not been checked on a device. |
+| E1 | In the builder choose filters that match nothing (the count line then begins "This feed is currently empty. Some installers reject an empty feed."). Tap Add, or copy and paste the URL. | Not known per installer. Record the installer's exact message. From reading the Feather and KSign source code, both fail to load a source whose `apps` array is empty (`docs/compatibility.md`, "Feather and KSign"); that reading has not been checked on a device. |
 | E2 | Change the filters so the feed has entries again and refresh the feed in the installer, if E1 added it. | Record whether the installer picks up the entries or keeps the earlier error. |
 
 ### F. Safari and an in-app browser

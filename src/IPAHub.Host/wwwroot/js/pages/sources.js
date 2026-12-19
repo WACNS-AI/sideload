@@ -257,6 +257,7 @@
           scope: 'published apps from ' + name,
           name: name,
           idPrefix: 'src-' + id,
+          emptyNote: apps !== 0,
           direct: apps !== null && apps > 0 && s.status !== 'Offline'
         })
       ])

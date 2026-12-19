@@ -1306,9 +1306,9 @@ Object.assign(scenarios, {
     out.afterForget = describePanel(panel).installer;
 
     // The count line.
-    async function count(name, fetch) {
+    async function count(name, fetch, opts) {
       const p = feedPage({ fetch: fetch, localData: { 'ih-installer': 'sidestore' } });
-      const node = mount(p);
+      const node = mount(p, opts);
       await settle();
       const d = describePanel(node);
       out[name] = { count: d.count, add: d.add, requests: requests(p) };
@@ -1316,6 +1316,15 @@ Object.assign(scenarios, {
     await count('one', entries(1));
     await count('many', entries(1000));
     await count('empty', entries(0));
+    await count('emptyNoApps', entries(0), { emptyNote: false }); // the caller knows the source lists no apps
+    await count('emptyNoSources', entries(0), { filters: { categories: ['games'] } });
+    out.emptyNote = {
+      none: page.ui.feeds.emptyNote(),
+      nul: page.ui.feeds.emptyNote(null),
+      category: page.ui.feeds.emptyNote({ categories: ['games'] }),
+      invalid: page.ui.feeds.emptyNote({ sources: ['x'] }),
+      source: page.ui.feeds.emptyNote({ sources: [12] })
+    };
     await count('unknown', entries(null));
     await count('network', () => 'network');
     await count('rateLimited', () => ({ status: 429, headers: { 'Retry-After': '3' } }));
