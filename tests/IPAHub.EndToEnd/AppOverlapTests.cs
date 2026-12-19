@@ -191,6 +191,57 @@ public sealed class AppOverlapTests(BrowserFixture browser)
         Problems.AssertNone($"/app/{id}?variant=unknown", await Problems.RuntimeAsync(s));
     }
 
+    /// <summary>
+    /// A beta that a source lists next to the regular build has the same label and the same build type. The page names
+    /// the two differently (the stated channel is added), on the variant buttons, in "Variant shown" and in each
+    /// source's list of variants, and it never calls the unlabelled one stable. Stubbed data: two variants of the
+    /// stubbed app are given one label and one build type.
+    /// </summary>
+    [LiveFact]
+    public async Task Variants_with_stubbed_equal_names_and_build_types_are_told_apart_by_the_stated_channel()
+    {
+        await using var s = await browser.OpenAsync();
+        var catalog = StubCatalog.Ordinary();
+        var appPath = "/api/v1/apps/" + StubCatalog.AppId.ToString(CultureInfo.InvariantCulture);
+        await s.StubApiAsync(url =>
+        {
+            var answer = catalog.Answer(url);
+            if (answer is null || (url.AbsolutePath != appPath && url.AbsolutePath != appPath + "/variants")) return answer;
+            var body = System.Text.Json.Nodes.JsonNode.Parse(answer.Body)!;
+            var variants = body is System.Text.Json.Nodes.JsonArray list ? list : body["variants"]!.AsArray();
+            foreach (var variant in variants)
+            {
+                var id = variant!["id"]!.GetValue<long>();
+                if (id is not (StubCatalog.VerifiedVariantId or StubCatalog.BetaVariantId)) continue;
+                variant["label"] = "Stubbed Player";
+                variant["modification"] = "Original";
+            }
+            return StubAnswer.Json(body);
+        });
+
+        var regular = StubCatalog.VerifiedVariantId.ToString(CultureInfo.InvariantCulture);
+        var beta = StubCatalog.BetaVariantId.ToString(CultureInfo.InvariantCulture);
+        await s.GotoAsync("/app/" + StubCatalog.AppId.ToString(CultureInfo.InvariantCulture) + "?variant=" + regular);
+        static async Task<string> TextAsync(ILocator locator) => (await locator.InnerTextAsync()).Trim();
+        Task<string> LabelAsync(string id) => TextAsync(Variant(s, id).Locator(".variant-label"));
+        Assert.Equal("Stubbed Player (Original)", await LabelAsync(regular));
+        Assert.Equal("Stubbed Player (Original, Beta)", await LabelAsync(beta));
+        Assert.Equal("Stubbed variant", await LabelAsync(StubCatalog.UnknownVariantId.ToString(CultureInfo.InvariantCulture)));
+
+        var shown = s.Page.Locator("#versions-variant");
+        Assert.Equal("Variant shown: Stubbed Player (Original)", await TextAsync(shown));
+        await Variant(s, beta).ClickAsync();
+        await s.SettleAsync();
+        Assert.Equal("Variant shown: Stubbed Player (Original, Beta)", await TextAsync(shown));
+
+        // The second stubbed source lists both; its row names two different variants.
+        var lists = await s.Page.Locator("#provenance li[data-source-id]").AllInnerTextsAsync();
+        Assert.Contains(lists, t => t.Contains("Stubbed Player (Original), Stubbed Player (Original, Beta)", StringComparison.Ordinal));
+        Assert.DoesNotMatch(@"(?i)\bstable\b", await TextAsync(s.Page.Locator("#variants")));
+
+        Problems.AssertNone("/app (stubbed equal variant names)", await Problems.RuntimeAsync(s));
+    }
+
     [LiveFact]
     public async Task Page_text_calls_no_source_a_mirror_and_nothing_safe()
     {

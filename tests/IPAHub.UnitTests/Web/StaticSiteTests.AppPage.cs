@@ -173,7 +173,10 @@ public sealed partial class StaticSiteTests
     public void AppPage_script_describes_each_variant_without_guessing()
     {
         var js = AppPage_Js();
-        Assert.Contains("v.label + ' (' + ui.modificationLabel(v.modification) + ')'", js, StringComparison.Ordinal);
+        // Same label: the build type is appended, and the stated channel, so a beta next to the regular build of the
+        // same type does not get the same name (the list of sources per variant and "Variant shown" use this label).
+        Assert.Contains("v.label + ' (' + ui.modificationLabel(v.modification) + (channel ? ', ' + channel : '') + ')'", js, StringComparison.Ordinal);
+        Assert.Contains("var channel = ui.channelLabel(v.channel);", js, StringComparison.Ordinal);
         Assert.Contains("if (Array.isArray(v.sourceIds) && v.sourceIds.length) texts.push(counted(v.sourceIds.length, 'source'));", js, StringComparison.Ordinal);
         Assert.Contains("var ownBundle = v.bundleId && v.bundleId !== a.bundleId;", js, StringComparison.Ordinal);
         Assert.Contains("'Bundle ID: '", js, StringComparison.Ordinal);

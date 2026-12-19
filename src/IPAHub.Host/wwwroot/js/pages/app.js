@@ -155,12 +155,17 @@
 
   /* ---------- variants ---------- */
 
-  /** Display label per variant id. Two variants with one label are told apart by their build type. */
+  /**
+   * Display label per variant id. Two variants with one label are told apart by their build type, and by the channel
+   * a source stated: a beta listed next to the regular build has the same name and the same build type. A variant
+   * without a stated channel gets no channel word: nothing is said about a channel no source stated.
+   */
   function variantLabels(variants) {
     var seen = Object.create(null), map = {};
     variants.forEach(function (v) { seen[v.label] = (seen[v.label] || 0) + 1; });
     variants.forEach(function (v) {
-      map[String(v.id)] = seen[v.label] > 1 ? v.label + ' (' + ui.modificationLabel(v.modification) + ')' : v.label;
+      var channel = ui.channelLabel(v.channel);
+      map[String(v.id)] = seen[v.label] > 1 ? v.label + ' (' + ui.modificationLabel(v.modification) + (channel ? ', ' + channel : '') + ')' : v.label;
     });
     return map;
   }
