@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="/shared/css/tokens.css">
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
+  <link rel="stylesheet" href="/css/pages/app.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -40,10 +41,10 @@
   </header>
   <main id="main" tabindex="-1">
     <div class="container-xxl">
-      <nav aria-label="Breadcrumb" class="mb-3"><a href="/explore">&larr; Explore</a></nav>
-      <div id="app-header" class="app-header" aria-busy="true"></div>
+      <nav aria-label="Breadcrumb" class="mb-3"><a class="appx-back" href="/explore">&larr; Explore</a></nav>
+      <div id="app-header" class="app-header appx-header" aria-busy="true"></div>
       <div id="app-actions" class="mt-3"></div>
-      <div id="app-content" class="d-none">
+      <div id="app-content" class="appx-content d-none">
         <section class="section" aria-labelledby="about-title">
           <h2 id="about-title">About</h2>
           <div id="app-description" class="prose"></div>
@@ -54,22 +55,25 @@
         </section>
         <section class="section" aria-labelledby="variants-title">
           <h2 id="variants-title">Variants</h2>
-          <p class="small text-body-secondary">Different builds of this app (for example the original and a modified build) are kept apart. Choose one to see its versions.</p>
+          <p class="small text-body-secondary">Builds that differ (for example a modified build or a beta) are listed separately when a source says so. Choose one to see its versions.</p>
           <div id="variants" class="variant-list" role="group" aria-labelledby="variants-title"></div>
+        </section>
+        <section class="section" aria-labelledby="provenance-title">
+          <h2 id="provenance-title" tabindex="-1">Sources listing this app</h2>
+          <p class="small text-body-secondary">Provenance: every approved source that lists this app, and since when.</p>
+          <div id="provenance" aria-busy="true"></div>
         </section>
         <section class="section" aria-labelledby="versions-title">
           <h2 id="versions-title">Versions and downloads</h2>
+          <p id="versions-variant" class="small text-body-secondary appx-showing d-none"></p>
           <div class="panel mb-3 small">
             <p class="mb-1"><strong>How downloads work.</strong> Each link points to the publisher's own server; Sideload does not host or proxy app files. A hash marked <em>claimed by source</em> is what the source states; <em>observed</em> means Sideload computed it from the file. A matching hash tells you the file is the one described, not that it is free of malware.</p>
+            <p class="mb-1"><strong>Several sources, one version.</strong> When several sources list one version, Sideload groups them by bundle ID, version and build. That does not prove the files are identical. Only equal hashes computed from the files would.</p>
+            <p class="mb-1"><strong>Preferred by Sideload's feeds</strong> marks the link that Sideload's own feeds use for that version. The published feed can lag behind this page until the next publication.</p>
             <p class="mb-0"><strong>Publisher verified</strong> means reviewers confirmed the listing comes from the app's publisher. It is not a security review, and compatibility with your device is not tested.</p>
           </div>
           <ul id="versions" class="version-list" aria-busy="true"></ul>
-          <div class="load-more-wrap"><button id="versions-more" class="btn btn-outline-primary d-none" type="button">Load older versions</button></div>
-        </section>
-        <section class="section" aria-labelledby="provenance-title">
-          <h2 id="provenance-title">Sources listing this app</h2>
-          <p class="small text-body-secondary">Provenance: every approved source that lists this app, and since when.</p>
-          <div id="provenance" aria-busy="true"></div>
+          <div class="load-more-wrap"><button id="versions-more" class="btn btn-outline-primary appx-action d-none" type="button">Load older versions</button></div>
         </section>
       </div>
     </div>
