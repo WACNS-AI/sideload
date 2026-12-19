@@ -58,6 +58,20 @@ reach Sideload through Cloudflare, which processes visitors' IP addresses to del
 logs record method, path, status and duration with a correlation id, without query strings. Container logs are kept on
 a size-bounded rolling basis (3 files of 10 MB per container) and are overwritten as new entries arrive.
 
+**Browser storage.** The site keeps a few values in the browser's own storage, so that a choice survives a reload or a
+return to a page. They are local to that browser and are never sent to the server. Clearing the site's data in the
+browser removes them.
+
+| Store | Key | What it holds |
+|---|---|---|
+| Local storage (kept until cleared) | `ih-theme` | the chosen colour theme: light, dark or system |
+| Local storage (kept until cleared) | `ih-installer` | the installer last chosen for Add links, for example `sidestore`; the Install page has a button that removes it |
+| Session storage (ends with the tab) | `ih-sources-return` | the address of the Sources list with its filters, for the back link of a source page |
+| Session storage (ends with the tab) | `ih-sources-view` | the Sources list's filters, the number of loaded rows and the scroll position, restored on return |
+| Session storage (ends with the tab) | `ih-source-selection` | the ids of the sources selected for the Repository Builder |
+
+When the browser refuses storage, the site works without these values.
+
 **Reports and source submissions.** A report stores the message you write, an optional contact address you choose to
 give, and a one-way hash used to detect repeated abuse (`Reports.ReporterHash`), not the raw IP address. A source
 submission stores the submitted URL and, when given, the submitter's name. These are used only to process the report

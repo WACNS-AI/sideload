@@ -146,11 +146,93 @@ How outputs are built and cached:
 - Before the first publication the endpoint answers 503.
 - The endpoint is rate-limited by the `custom-repo` policy.
 
+### Path form (the canonical URL)
+
+`GET /custom/{installer}/{filters}.json`, for example `/custom/sidestore/limit=1000_sources=12.json` or
+`/custom/altstore/categories=apps,games_limit=1000_minScore=60_sources=3,12_updatedWithin=30_verified=true.json`
+
+- `{filters}` carries the same names, values and rules as the query form, as `name=value` pairs separated by `_`.
+  `installer` follows the same rule as above.
+- The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sources`, `updatedWithin`,
+  `verified`. Lists are sorted and de-duplicated, `limit` is always written (1000 by default), `verified` is written
+  only when true, and `minScore` has at most 3 decimals (`CustomRepoQuery.CanonicalPath`). It uses only letters,
+  digits and `-._,=`, so nothing in it needs percent-encoding.
+- A query string on a path-form URL returns 400 ("This URL has its filters in the path; remove the query string.").
+- Both forms name the canonical path-form URL: in `sourceURL` inside the document and in a `Link: <…>; rel="canonical"`
+  response header.
+- Both forms answer GET and HEAD and share the `custom-repo` rate limit, the cache and the ETag rules below.
+
+**What the site generates.** From the Sources discovery release on (`docs/design/sources-discovery.md`), every
+filtered feed link the site builds uses the path form: on the Sources page, a source page, the builder and an app
+page. A feed without filters stays `/custom/{installer}.json`. The query form keeps working, so links that were copied
+or added earlier keep answering.
+
+**Why the path form.** The reason is the one stated in the server code (`CustomRepoEndpoints.Impl.cs`,
+`CustomExportService.SourceUrl`): AltStore and SideStore identify a source by its URL without the query string, so
+two query-form feeds that differ only in their query would share one identity there, while the path form gives every
+filter its own path. This is **not reproduced on a device**. It is taken from the code comments. Nobody has added two
+query-form feeds to AltStore or SideStore on an iPhone and seen them collide, and nobody has confirmed on a device
+that two path-form feeds stay separate. Whether Feather and KSign keep a query string is untested as well. The manual
+checks are listed in `docs/testing/iphone-handoff-checklist.md`.
+
+### `X-Entries` header
+
+GET and HEAD answers 200 and 304 of both forms carry `X-Entries: <int>` and
+`Access-Control-Expose-Headers: X-Entries, X-Generation`, so a script in a browser can read both headers.
+
+- `X-Entries` is the number of app entries actually written to this output, after the exporter's own rules (AltStore
+  and SideStore keep one entry per bundle ID; formats that need dates drop undated listings). It equals the length of
+  the entry array(s) in the body.
+- It is not the source's upstream entry count and not its published app count (docs/api-contract.md, "Source
+  numbers").
+- The site reads it with a `HEAD` request to say how many app entries a feed contains, or that the feed is currently
+  empty. An empty feed matters for at least Feather and KSign, whose decoder fails on an empty `apps` array (see
+  "Feather and KSign" above; a source-code reading, not a device result).
+
+## Add links (deep links)
+
+The "Add to {Installer}" links the site builds (`ui.feeds.addLink`, also exported as `ui.repositoryAddLink`, in
+`src/IPAHub.Host/wwwroot/js/ui.js`). A link is built only for an http(s) feed URL without credentials; for Feather and
+KSign only for an https URL.
+
+| Installer | Scheme as generated | What follows the scheme | URL format checked in a browser | Handoff tested on an iPhone |
+|---|---|---|---|---|
+| AltStore | `altstore://source?url=` | the feed URL, percent-encoded | Yes | No |
+| SideStore | `sidestore://source?url=` | the feed URL, percent-encoded | Yes | No |
+| LiveContainer | `livecontainer://source?url=` | the feed URL, percent-encoded | Yes | No |
+| Feather | `feather://source/` | the raw https feed URL, not encoded | Yes | No |
+| KSign | `ksign://source/` | the raw https feed URL, not encoded | Yes | No |
+| ESign | None | No add link. The page says so and offers the feed URL to copy | Yes (no link is generated) | No |
+| Scarlet | None | No add link. The page says so and offers the feed URL to copy | Yes (no link is generated) | No |
+
+- **Installer handoff on an iPhone is not tested.** "URL format checked in a browser" means only that an end-to-end
+  test in Chromium read the link's `href` and compared it with the format in this table (test names ending in
+  `_browser_check_only`). The tests never tap a link. Whether AltStore, SideStore, LiveContainer, Feather or KSign
+  opens from the link and adds the feed has not been confirmed on a device, for any installer version or iOS version.
+  The pages say so next to the Add buttons.
+- The schemes are the ones shipped with the first Add links (pull request #1). This release does not change them.
+- **LiveContainer.** The path `livecontainer://source?url=` is kept as shipped. Another site uses a different path
+  for LiveContainer. Which one a current LiveContainer accepts is unconfirmed, so this row needs a device check
+  before anyone relies on it.
+- Feather and KSign: the raw form follows the comment in `ui.js` ("Feather and KSign read the entire HTTPS URL after
+  /source/ without decoding it"). That reading has not been checked on a device either.
+- This table is about opening the installer from a link. Whether the installer then imports the file is the matrix's
+  last column, "Real-device import tested", and is a separate result.
+- ESign and Scarlet users copy the feed URL and add it inside the installer. Every feed URL is shown in a field, so
+  copying by hand always works.
+
+Checklist for the device checks: `docs/testing/iphone-handoff-checklist.md`.
+
 ## Updating this document
 
 When an installer is tested on a device, record the installer version, the iOS version, the file and the date, and
 replace "Not tested" with the result. Re-check the referenced source files when an installer releases a new version.
 The links are pinned to the commits that were read.
+
+Add links are recorded separately, in the "Add links (deep links)" table: when a handoff has been checked on an iPhone
+with `docs/testing/iphone-handoff-checklist.md`, replace "No" in "Handoff tested on an iPhone" with the result, the
+installer version, the iOS version, the device and the date. A handoff result does not change "Real-device import
+tested" in the matrix, and an import result does not change the handoff column.
 
 [altstore]: https://faq.altstore.io/developers/make-a-source
 [ss-app]: https://github.com/SideStore/SideStore/blob/452e5f97796e8feae1725e7b15f4b1b0923c8a08/AltStore/Core/Model/StoreApp.swift
