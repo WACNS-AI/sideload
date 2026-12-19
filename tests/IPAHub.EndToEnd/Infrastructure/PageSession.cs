@@ -101,8 +101,10 @@ public sealed class PageSession : IAsyncDisposable
             Locale = "en-US",
             ViewportSize = new ViewportSize { Width = options.Width, Height = options.Height },
             Permissions = options.Permissions.Count > 0 ? options.Permissions : null,
-            // Bootstrap and the site drop their transitions for this preference, so a dialog or a scroll is in its
-            // final place as soon as it is shown: measurements do not race an animation.
+            // Bootstrap and the site cut their transitions and animations to almost nothing for this preference, so a
+            // dialog or a scroll is in its final place within a frame. Not at once: shared/css/tokens.css gives every
+            // element transition-duration .01ms, so a style read in the same task as the change (a focus, a theme
+            // switch) still returns the old value. Read such a style after PageSession.StyleSettlesAsync.
             ReducedMotion = ReducedMotion.Reduce,
         });
         context.SetDefaultTimeout(20_000);
@@ -215,6 +217,23 @@ public sealed class PageSession : IAsyncDisposable
         await QuietAsync();
         await Page.WaitForFunctionAsync("() => !document.querySelector('[aria-busy=\"true\"]')", null,
             new PageWaitForFunctionOptions { Timeout = 15_000 });
+    }
+
+    /// <summary>
+    /// Waits (at most 3 s) until <paramref name="condition"/>, a JavaScript function, returns true. For a style or a
+    /// position read right after the change that causes it: under prefers-reduced-motion the site still runs a
+    /// .01ms transition on every property, which ends with the next frame. Never throws: the assertion that follows
+    /// reports the value it finds.
+    /// </summary>
+    public static async Task StyleSettlesAsync(IPage page, string condition)
+    {
+        try
+        {
+            await page.WaitForFunctionAsync(condition, null, new PageWaitForFunctionOptions { Timeout = 3_000, PollingInterval = 50 });
+        }
+        catch (TimeoutException)
+        {
+        }
     }
 
     /// <summary>Waits until no request of the page has been in flight for <paramref name="quietMs"/> (at most
