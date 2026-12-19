@@ -74,7 +74,9 @@ Sign-in lockout is separate from the `login` rate limit and is counted per accou
 coarser networks than the rate limits: IPv4 /24, IPv6 /64 (`LoginNetwork`, `LockoutPolicy`). After 5 consecutive
 failures from one network, that network is locked out of that account for 15 minutes, doubling per further failure up
 to 24 hours; other networks can still sign in. 20 failures across all networks within 24 hours restrict the account:
-a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code. A locked
+a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code in the
+same request (it never gets `mfa_required`, which would confirm the password; the admin sign-in form therefore always
+shows an optional code field and sends `totpCode` only when one was typed). A locked
 or restricted attempt gets the same `401 invalid_credentials` as a wrong password. A successful sign-in clears the
 account counter and its own network's counter. A wrong current password at `POST /auth/password` counts as a failed
 sign-in, and a locked network cannot change the password either. Out of band: `--unlock-user <name>` (docs/runbooks.md).

@@ -192,7 +192,7 @@
     /* LoginErrors: LoginResponse.Error (sent with 401; a successful sign-in is 200 with success true). */
     loginErrors: Object.freeze(['invalid_credentials', 'mfa_required', 'invalid_code']),
     loginErrorMessages: freezeMap({
-      invalid_credentials: 'Sign-in failed. Check your user name and password.',
+      invalid_credentials: 'Sign-in failed. Check your user name and password. If two-factor sign-in is on for your account, enter the current code from your authenticator app together with your password.',
       mfa_required: 'Two-factor sign-in is on for this account. Enter the code from your authenticator app.',
       invalid_code: 'That code was not accepted. Wait for the next code and try again.'
     }),
