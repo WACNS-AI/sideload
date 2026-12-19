@@ -1144,13 +1144,16 @@
   /**
    * What a feed's headers say, from a HEAD request: { entries, generation, lastModified, bytes }, each null when the
    * server did not send it. Rejects with an ApiError.
-   * A HEAD answer has no body, so a 503 cannot say whether no catalog was published yet or the read only failed just
-   * now. For that one status a GET reads the problem details; if it succeeds instead, its headers are the answer and
-   * its body is not downloaded.
+   * A HEAD answer has no body, so a 503 cannot say by its title whether no catalog was published yet or the read only
+   * failed just now. Its headers can: the server sends Retry-After with the failed read and not before the first
+   * publication. A 503 with Retry-After is therefore final (the server asked for a wait, so nothing more is sent);
+   * only for a 503 without it a GET reads the problem details. If that GET succeeds instead, its headers are the
+   * answer and its body is not downloaded.
    */
   function feedInfo(url, signal) {
     return feedRequest('HEAD', url, signal, feedHeaders).then(null, function (err) {
       if (!err || err.name !== 'ApiError' || err.status !== 503 || err.title !== FEED_ERROR_TITLES[503]) throw err;
+      if (err.retryAfter !== null && err.retryAfter !== undefined) throw err; // also for a wait of 0 seconds
       return feedRequest('GET', url, signal, function (res, ctrl) {
         var info = feedHeaders(res);
         ctrl.abort();
@@ -1213,6 +1216,7 @@
     feedListening = true;
     document.addEventListener(INSTALLER_EVENT, function (ev) {
       var key = ev && ev.detail ? ev.detail.key : null;
+      feedDialogsRetire(null); // dialogs of rows that are gone are not kept in step: they are removed
       var nodes = document.querySelectorAll('.feed-panel, .feed-quick');
       for (var i = 0; i < nodes.length; i++) {
         var controller = feedControllers.get(nodes[i]);
@@ -1380,17 +1384,63 @@
     return controller.node;
   }
 
+  var DIALOG_FAILED = 'This dialog could not be opened. Reload the page and try again.';
+
+  // The feed dialogs that have a modal in the document. Their ids come from idPrefix, and a list page builds its rows
+  // again with the same prefixes, so a dialog must not outlive the control that opens it (see feedDialogsRetire).
+  var feedDialogs = [];
+
+  /**
+   * Before a dialog is built, and when the remembered installer changes: removes the dialog of every control that left
+   * the page, and any other dialog with the given idPrefix. Two elements with one id would make the new dialog's
+   * labels and title name the older, hidden ones, and the closed dialog of a row that is gone would stay in the
+   * document for the rest of the visit. A dialog that is open at that moment is removed when it has closed.
+   */
+  function feedDialogsRetire(prefix) {
+    feedDialogs.slice().forEach(function (entry) {
+      if (entry.prefix === prefix || entry.orphaned()) entry.retire();
+    });
+  }
+
   /**
    * The same block in a dialog, built on the first show(). Like the report dialog it is opened from script, so it
    * remembers the element that had focus and returns focus there when it closes (WCAG 2.4.3). show(opener) names
    * that element instead: Safari does not focus a button when it is clicked.
+   * The dialog is kept between shows while its opener is in the page. It is disposed and removed when its opener has
+   * left the page, or when another dialog with the same idPrefix is built; a later show() builds it again.
+   * Without Bootstrap's script (it did not load) show() builds and requests nothing and says so in a toast.
    */
   function feedDialog(opts) {
     opts = opts || {};
     var prefix = String(opts.idPrefix || 'feed-dialog');
     var controller = null, modal = null, bsModal = null, opener = null;
+    var returnTo = null;  // the opener of the last show(), kept after closing: when it has left the page, so may the dialog
+    var open = false;     // from show() until 'hidden.bs.modal': Bootstrap is still working on the modal
+    var doomed = false;   // retired while open: removed as soon as it has closed
+
+    function destroy() {
+      var at = feedDialogs.indexOf(entry);
+      if (at >= 0) feedDialogs.splice(at, 1);
+      if (!modal) return;
+      controller.setLive(false);
+      if (typeof bsModal.dispose === 'function') bsModal.dispose();
+      if (modal.parentNode) modal.parentNode.removeChild(modal);
+      controller = modal = bsModal = returnTo = null;
+      open = doomed = false;
+    }
+
+    var entry = {
+      prefix: prefix,
+      orphaned: function () { return !!returnTo && !document.contains(returnTo); },
+      /** A Modal is never disposed while it is shown or closing (its transition still uses it): then it goes on closing. */
+      retire: function () {
+        if (open) doomed = true;
+        else destroy();
+      }
+    };
 
     function build() {
+      feedDialogsRetire(prefix);
       controller = feedPanelController({
         filters: opts.filters, scope: opts.scope, idPrefix: prefix, installer: opts.installer, builderLink: opts.builderLink, count: opts.count
       });
@@ -1410,19 +1460,31 @@
         ])
       ]);
       document.body.appendChild(modal);
-      bsModal = new window.bootstrap.Modal(modal);
+      bsModal = new window.bootstrap.Modal(modal); // show() has checked that it is there
+      feedDialogs.push(entry);
       modal.addEventListener('hidden.bs.modal', function () {
+        open = false;
         controller.setLive(false);
         var target = opener;
         opener = null;
         if (target && target !== document.body && document.contains(target) && typeof target.focus === 'function') target.focus();
+        if (doomed || entry.orphaned()) destroy();
       });
     }
 
     return {
       show: function (from) {
-        opener = from && from.nodeType === 1 ? from : document.activeElement;
+        var bs = window.bootstrap;
+        if (!bs || typeof bs.Modal !== 'function') {
+          // Nothing is built, so nothing half-made is left for the next attempt, and the feed is not requested.
+          toast(DIALOG_FAILED, 'error');
+          announce(DIALOG_FAILED);
+          return;
+        }
+        if (doomed) return; // still on screen or closing, and replaced by another dialog: the next show() builds anew
+        opener = returnTo = from && from.nodeType === 1 ? from : document.activeElement;
         if (!modal) build();
+        open = true;
         controller.setLive(true);
         controller.render();
         bsModal.show();

@@ -592,16 +592,43 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal("The first catalog has not been published.", Str(none["detail"]));
         Assert.Equal(["HEAD /custom/altstore.json", "GET /custom/altstore.json"], Strings(Network.Value["infoNoPublication"]!["requests"]));
 
-        var unavailable = Failure("infoUnavailable");
-        Assert.Equal("Temporarily unavailable", Str(unavailable["title"]));
-        Assert.Equal(5, Int(unavailable["retryAfter"]));
-        Assert.Equal(2, Network.Value["infoUnavailable"]!["requests"]!.AsArray().Count);
-
-        // The catalog came back between the two requests: the GET's headers answer, and its body is not downloaded.
+        // The catalog was published between the two requests: the GET's headers answer, and its body is not downloaded.
         var recovered = Network.Value["infoRecovers"]!;
         Assert.Equal(4, Int(recovered["ok"]!["entries"]));
         Assert.Equal("gen-8", Str(recovered["ok"]!["generation"]));
         Assert.Equal(["HEAD /custom/altstore.json", "GET /custom/altstore.json (aborted)"], Strings(recovered["requests"]));
+    }
+
+    /// <summary>
+    /// The server sends Retry-After with the 503 of a snapshot it could not read (CustomRepoEndpoints.RetryAfterSeconds)
+    /// and not with "No publication yet". That header is on the HEAD answer too, so the reason is known without a body:
+    /// asking again at once would only double the load on a server that asked for a wait, and the use of the rate limit.
+    /// </summary>
+    [NodeFact]
+    public void Feed_info_sends_nothing_more_after_a_503_that_names_a_retry_time()
+    {
+        var unavailable = Failure("infoUnavailable");
+        Assert.Equal(503, Int(unavailable["status"]));
+        Assert.Equal("Temporarily unavailable", Str(unavailable["title"]));
+        Assert.Equal(5, Int(unavailable["retryAfter"]));
+        Assert.Equal(["HEAD /custom/altstore.json"], Strings(Network.Value["infoUnavailable"]!["requests"]));
+
+        // Not even when the GET would have been answered, and not for a wait of 0 seconds (0 is a stated time, not "none").
+        foreach (var (name, seconds) in new[] { ("infoRetryLater", 5), ("infoRetryNow", 0) })
+        {
+            var error = Failure(name);
+            Assert.Equal("ApiError", Str(error["name"]));
+            Assert.Equal(503, Int(error["status"]));
+            Assert.Equal(seconds, Int(error["retryAfter"]));
+            Assert.Equal(["HEAD /custom/altstore.json"], Strings(Network.Value[name]!["requests"]));
+        }
+
+        // The block shows the same thing with that one request; before the first publication it needs the second one.
+        Assert.Equal("Could not check this feed right now.", Str(Panel.Value["unavailable"]!["count"]!["text"]));
+        Assert.Equal(["HEAD /custom/sidestore/limit=1000_sources=12.json"], Strings(Panel.Value["unavailable"]!["requests"]));
+        Assert.Equal(
+            ["HEAD /custom/sidestore/limit=1000_sources=12.json", "GET /custom/sidestore/limit=1000_sources=12.json"],
+            Strings(Panel.Value["noPublication"]!["requests"]));
     }
 
     [NodeFact]
@@ -891,6 +918,142 @@ public sealed class SharedUiBehaviourTests
 
         Assert.Equal("#second-opener", Str(r["namedOpener"]!["active"])); // show(element): for browsers that do not focus a clicked button
         Assert.Equal("body", Str(r["openerGone"]!["active"])); // the opener left the page: nothing to return to, no error
+
+        // A dialog does not outlive the control that opens it: disposed and out of the document.
+        Assert.Equal(0, Int(r["openerGone"]!["modals"]));
+        Assert.Equal([1], r["openerGone"]!["disposed"]!.AsArray().Select(Int));
+        // The same object asked again from another control: a new dialog, shown and checked as the first time.
+        var rebuilt = r["shownAgain"]!;
+        Assert.Equal(1, Int(rebuilt["modals"]));
+        Assert.False(Bool(rebuilt["sameElement"]));
+        Assert.Equal(2, Int(rebuilt["built"]));
+        Assert.Equal([4, 1], rebuilt["shown"]!.AsArray().Select(Int)); // the disposed Modal is not used again
+        Assert.Equal("dlg-panel", Str(rebuilt["panel"]!["id"]));
+        Assert.Equal("altstore", Str(rebuilt["panel"]!["installer"]));
+        Assert.Equal("This feed contains 9 app entries.", Str(rebuilt["panel"]!["count"]!["text"]));
+        Assert.Equal(5, Int(rebuilt["requests"])); // one check per show
+    }
+
+    /// <summary>
+    /// A dialog's ids come from idPrefix, and a list page builds its rows again (filter, sort, back) with the same
+    /// prefixes. A dialog left in the document by the old row would give the new one's labels and title the same ids:
+    /// "for" and aria-labelledby name the first element with an id, which is the old, hidden one (WCAG 1.3.1, 4.1.2).
+    /// </summary>
+    [NodeFact]
+    public void Feed_dialog_of_a_rebuilt_row_replaces_the_old_one_so_ids_stay_unique_and_labels_name_what_is_shown()
+    {
+        var r = SiteScripts.Run("feedDialogRows");
+        string[] labels = ["Installer: select", "Feed URL: input"];
+
+        var rebuilt = r["rebuilt"]!;
+        Assert.Equal(1, Int(rebuilt["modals"]));
+        Assert.Equal(1, Int(rebuilt["panels"]));
+        Assert.Equal(1, Int(rebuilt["shown"]));
+        Assert.Empty(rebuilt["duplicateIds"]!.AsArray());
+        Assert.Equal(labels, Strings(rebuilt["labels"])); // each label names the control in the dialog on screen
+        Assert.True(Bool(rebuilt["titleInside"]));       // and aria-labelledby its own title
+        Assert.Equal(Origin + "/custom/altstore/limit=1000_sources=12.json", Str(rebuilt["url"]));
+        Assert.Equal(2, Int(rebuilt["built"]));
+        Assert.Equal([1, 0], rebuilt["disposed"]!.AsArray().Select(Int)); // the old Modal was disposed, not only detached
+
+        // Two controls in the page with one idPrefix: the dialog belongs to the one opened last, and each builds anew.
+        var same = r["samePrefix"]!;
+        Assert.Equal(1, Int(same["modals"]));
+        Assert.Empty(same["duplicateIds"]!.AsArray());
+        Assert.Equal(labels, Strings(same["labels"]));
+        Assert.Equal(Origin + "/custom/sidestore/categories=apps_limit=1000.json", Str(same["url"]));
+        var back = r["samePrefixBack"]!;
+        Assert.Equal(1, Int(back["modals"]));
+        Assert.Empty(back["duplicateIds"]!.AsArray());
+        Assert.Equal(labels, Strings(back["labels"]));
+        Assert.Equal(Origin + "/custom/sidestore/categories=games_limit=1000.json", Str(back["url"]));
+
+        // Asked for while the other is still on screen (only a script can do that: a modal covers the page): the Modal
+        // in use is not disposed under Bootstrap. It goes when it has closed, and the page is consistent again.
+        var whileOpen = r["whileOpen"]!;
+        Assert.Equal(2, Int(whileOpen["shown"]));
+        Assert.Equal([0, 0], whileOpen["disposed"]!.AsArray().Select(Int).TakeLast(2));
+        var after = r["afterFirstCloses"]!;
+        Assert.Equal(1, Int(after["modals"]));
+        Assert.Equal(1, Int(after["shown"]));
+        Assert.Empty(after["duplicateIds"]!.AsArray());
+        Assert.Equal(labels, Strings(after["labels"]));
+        Assert.Equal([1, 0], after["disposed"]!.AsArray().Select(Int).TakeLast(2));
+        Assert.Equal(1, Int(r["end"]!["modals"])); // closed with its opener in the page: kept
+    }
+
+    [NodeFact]
+    public void Feed_dialog_does_not_stay_in_the_page_after_the_row_that_opens_it_is_gone()
+    {
+        var r = SiteScripts.Run("feedDialogRows");
+
+        // Closed while its row is there: kept for the next time, and focus is back on the row's button.
+        var kept = r["closedWithRow"]!;
+        Assert.Equal(1, Int(kept["modals"]));
+        Assert.Equal(0, Int(kept["shown"]));
+        Assert.Equal("button:Add feed: Repo 12", Str(kept["active"]));
+
+        // The row is removed. The next installer change removes its dialog instead of keeping a hidden block in step.
+        var changed = r["afterInstallerChange"]!;
+        Assert.Equal(0, Int(changed["modals"]));
+        Assert.Equal(0, Int(changed["panels"]));
+        Assert.Equal([1, 1], changed["disposed"]!.AsArray().Select(Int));
+        Assert.Equal(0, Int(r["requestsForGoneRow"]));
+
+        // Without an installer change, building another row's dialog does the same.
+        var other = r["otherRow"]!;
+        Assert.Equal(1, Int(other["modals"]));
+        Assert.Equal(1, Int(other["panels"]));
+        Assert.Equal(Origin + "/custom/sidestore/limit=1000_sources=16.json", Str(other["url"]));
+        Assert.Equal([1, 1, 1, 0], other["disposed"]!.AsArray().Select(Int));
+
+        // The row goes while its dialog is open: the dialog stays usable until it closes, then it is removed.
+        var open = r["removedWhileOpen"]!;
+        Assert.Equal(1, Int(open["shown"]));
+        Assert.Equal(0, Int(open["disposed"]!.AsArray().Select(Int).Last()));
+        var closed = r["removedThenClosed"]!;
+        Assert.Equal(0, Int(closed["modals"]));
+        Assert.Equal(0, Int(closed["panels"]));
+        Assert.Equal("body", Str(closed["active"]));
+        Assert.All(closed["disposed"]!.AsArray().Select(Int), n => Assert.Equal(1, n)); // each exactly once
+    }
+
+    /// <summary>
+    /// Bootstrap's script may fail to load. The button must not throw, must not leave a half-built dialog that trips the
+    /// next tap, and must not ask the server for a feed nobody will see.
+    /// </summary>
+    [NodeFact]
+    public void Feed_dialog_without_bootstrap_builds_and_requests_nothing_and_says_so()
+    {
+        const string failed = "This dialog could not be opened. Reload the page and try again.";
+        var r = SiteScripts.Run("feedDialogNoBootstrap");
+        Assert.Empty(r["errors"]!.AsArray()); // show(), show(opener) and a row's button: nothing thrown
+
+        var direct = r["direct"]!;
+        Assert.Equal(0, Int(direct["modals"]));
+        Assert.Equal(0, Int(direct["panels"]));
+        Assert.Empty(direct["requests"]!.AsArray());
+        var toast = Assert.Single(direct["toasts"]!.AsArray());
+        Assert.Equal("error", Str(toast!["kind"]));
+        Assert.Equal(failed, Str(toast["text"]));
+        Assert.Equal(failed, Str(direct["live"])); // announced to screen readers too
+        Assert.Equal("#opener", Str(direct["active"])); // focus stays where it was
+
+        // Every further attempt is the same: no dialog, no request.
+        var again = r["again"]!;
+        Assert.Equal(0, Int(again["modals"]));
+        Assert.Equal(0, Int(again["panels"]));
+        Assert.Empty(again["requests"]!.AsArray());
+        Assert.Equal(3, again["toasts"]!.AsArray().Count);
+        Assert.All(again["toasts"]!.AsArray(), t => Assert.Equal(failed, Str(t!["text"])));
+
+        // Nothing was left half-built: once Bootstrap is there, the same object opens its dialog and checks the feed once.
+        var later = r["later"]!;
+        Assert.Equal(1, Int(later["modals"]));
+        Assert.Equal(1, Int(later["panels"]));
+        Assert.Equal(["HEAD /custom/altstore.json"], Strings(later["requests"]));
+        Assert.Equal([1], later["shown"]!.AsArray().Select(Int));
+        Assert.Equal("in the dialog", Str(later["active"]));
     }
 
     /* ---------- row actions ---------- */

@@ -402,7 +402,8 @@ function fakeResponse(spec, method) {
  *   clipboard: 'resolve' | 'reject' | 'throw' (page.clipboardWrites records what was written);
  *   execCommand: true | false | 'throw' (page.execCalls records the focused field at that moment);
  *   fetch(call, init): returns { status, headers, body }, 'network' (fails) or 'hang' (no answer); page.fetches records;
- *   bootstrap: true for a Modal that shows and hides (page.modals); toasts: true for the #toast-region;
+ *   bootstrap: true for a Modal that shows, hides and is disposed (page.modals; page.installBootstrap() adds it
+ *     later, like a script that arrives late); toasts: true for the #toast-region;
  *   resizeObserver: true for a ResizeObserver whose callbacks the scenario runs (page.resizeObservers[i].fire());
  *   prepare(sandbox): last changes before ui.js runs.
  */
@@ -501,17 +502,21 @@ function createPage(opts) {
       });
     };
   }
-  if (opts.bootstrap) {
+  const installBootstrap = () => {
     sandbox.bootstrap = {
       Modal: function Modal(element) {
-        const record = { element: element, shown: 0, hidden: 0 };
+        const record = { element: element, shown: 0, hidden: 0, disposed: 0 };
         modals.push(record);
+        // Like Bootstrap's, a disposed Modal has let go of its element: using it again is a TypeError.
+        const alive = () => { if (record.disposed) throw new TypeError('This Modal was disposed.'); };
         // Bootstrap moves focus into the dialog when it opens; closing it leaves focus to the page's own handler.
-        this.show = function () { record.shown++; element.classList.add('show'); element.focus(); element.dispatch('shown.bs.modal'); };
-        this.hide = function () { record.hidden++; element.classList.remove('show'); element.dispatch('hidden.bs.modal'); };
+        this.show = function () { alive(); record.shown++; element.classList.add('show'); element.focus(); element.dispatch('shown.bs.modal'); };
+        this.hide = function () { alive(); record.hidden++; element.classList.remove('show'); element.dispatch('hidden.bs.modal'); };
+        this.dispose = function () { alive(); record.disposed++; };
       }
     };
-  }
+  };
+  if (opts.bootstrap) installBootstrap();
   if (opts.resizeObserver) {
     sandbox.ResizeObserver = function ResizeObserver(callback) {
       const record = { targets: [], fire: () => callback([], this) };
@@ -543,6 +548,7 @@ function createPage(opts) {
 
   const page = {
     doc, h, sandbox, calls, announcements, location, local, session, clipboardWrites, execCalls, fetches, modals, resizeObservers,
+    installBootstrap,
     /** Moves the clock of the long timers and runs those that are due. */
     async advance(ms) {
       clock += ms;
@@ -1217,6 +1223,9 @@ Object.assign(scenarios, {
     await run('infoRateLimited', () => problem(429, 'Too many requests', 'Slow down.', { headers: { 'Retry-After': '7' } }), info);
     await run('infoNoPublication', () => problem(503, 'No publication yet', 'The first catalog has not been published.'), info);
     await run('infoUnavailable', () => problem(503, 'Temporarily unavailable', 'Try again shortly.', { headers: { 'Retry-After': '5' } }), info);
+    // The server asked for a wait: no second request, even one that would have been answered, and even for a wait of 0.
+    await run('infoRetryLater', call => call.method === 'HEAD' ? problem(503, 'Temporarily unavailable', '', { headers: { 'Retry-After': '5' } }) : { headers: { 'X-Entries': '4' }, body: { apps: [1, 2, 3, 4] } }, info);
+    await run('infoRetryNow', call => call.method === 'HEAD' ? problem(503, 'Temporarily unavailable', '', { headers: { 'Retry-After': '0' } }) : { headers: { 'X-Entries': '4' }, body: { apps: [1, 2, 3, 4] } }, info);
     await run('infoRecovers', call => call.method === 'HEAD' ? problem(503, 'Temporarily unavailable', '') : { headers: { 'X-Entries': '4', 'X-Generation': 'gen-8' }, body: { apps: [1, 2, 3, 4] } }, info);
     await run('infoNetwork', () => 'network', info);
     await run('infoTimeout', () => 'hang', info);
@@ -1437,7 +1446,158 @@ Object.assign(scenarios, {
     opener.remove();
     modal.classList.remove('show');
     modal.dispatch('hidden.bs.modal');
-    out.openerGone = { active: page.describeActive() };
+    out.openerGone = { active: page.describeActive(), modals: page.doc.querySelectorAll('.modal').length, disposed: page.modals.map(m => m.disposed) };
+    // Its dialog went with it. Asked for again from a control that is there, the same object builds a new one.
+    dialog.show(second);
+    await settle();
+    const rebuilt = page.doc.querySelector('.modal');
+    out.shownAgain = {
+      modals: page.doc.querySelectorAll('.modal').length,
+      sameElement: rebuilt === modal,
+      built: page.modals.length,
+      shown: page.modals.map(m => m.shown),
+      panel: describePanel(rebuilt.querySelector('.feed-panel')),
+      requests: page.fetches.length
+    };
+    return out;
+  },
+
+  /**
+   * Dialogs of rows that the page rebuilt or removed, and of two controls that were given one idPrefix: there is never
+   * a second dialog with the same ids, and none stays behind once the control that opens it has left the page.
+   */
+  async feedDialogRows() {
+    const page = feedPage({ fetch: () => ({ headers: { 'X-Entries': '2' } }), bootstrap: true });
+    const out = {};
+    const row = (id) => {
+      const node = page.ui.feeds.quick({ filters: { sources: [id] }, scope: 'published apps from Repo ' + id, name: 'Repo ' + id, idPrefix: 'q' + id, direct: true });
+      const article = page.h('article', { class: 'source-card' }, [node]);
+      page.doc.body.appendChild(article);
+      return { article: article, more: node.querySelector('button[data-feed-more]') };
+    };
+    const open = () => page.doc.querySelectorAll('.modal').filter(m => m.classList.contains('show'));
+    const close = modal => { modal.classList.remove('show'); modal.dispatch('hidden.bs.modal'); };
+    const state = () => {
+      const ids = descendants(page.doc.documentElement).map(n => n.id).filter(Boolean);
+      const shown = open();
+      const modal = shown[shown.length - 1] || null;
+      return {
+        modals: page.doc.querySelectorAll('.modal').length,
+        panels: page.doc.querySelectorAll('.feed-panel').length,
+        shown: shown.length,
+        duplicateIds: ids.filter((id, i) => ids.indexOf(id) !== i),
+        // Each label of the dialog on screen names a control inside that dialog (the first element with that id).
+        labels: modal ? modal.querySelectorAll('label').map(l => {
+          const target = page.doc.getElementById(l.getAttribute('for'));
+          return l.textContent + (target && modal.contains(target) ? ': ' + target.tagName.toLowerCase() : ': not in this dialog');
+        }) : [],
+        titleInside: modal ? modal.contains(page.doc.getElementById(modal.getAttribute('aria-labelledby'))) : null,
+        url: modal ? modal.querySelector('input[data-feed-url]').value : null,
+        built: page.modals.length,
+        disposed: page.modals.map(m => m.disposed),
+        active: modal && modal.contains(page.doc.activeElement) ? 'in the dialog' : page.describeActive()
+      };
+    };
+
+    // The page rebuilds its rows (a filter or sort changed): the same source gets a new row with the same idPrefix.
+    const first = row(12);
+    first.more.click();
+    await settle();
+    out.first = state();
+    close(open()[0]);
+    first.article.remove();
+    const again = row(12);
+    again.more.click();
+    await settle();
+    out.rebuilt = state();
+
+    // A row with a closed dialog is gone for good. The next installer change does not visit its block: it is removed.
+    close(open()[0]);
+    out.closedWithRow = state(); // while the row is there the dialog is kept for the next time
+    again.article.remove();
+    const requests = page.fetches.length;
+    page.ui.installers.remember('sidestore');
+    await settle();
+    out.afterInstallerChange = state();
+    out.requestsForGoneRow = page.fetches.length - requests;
+
+    // The same when another row's dialog is built before any installer change.
+    const gone = row(15);
+    gone.more.click();
+    await settle();
+    close(open()[0]);
+    gone.article.remove();
+    const other = row(16);
+    other.more.click();
+    await settle();
+    out.otherRow = state();
+
+    // The row leaves the page while its dialog is open: the dialog goes when it closes, and nothing takes focus.
+    other.article.remove();
+    out.removedWhileOpen = state();
+    close(open()[0]);
+    out.removedThenClosed = state();
+
+    // Two controls that are both in the page were given one idPrefix: only the one last opened has a dialog.
+    const a = page.h('button', { id: 'open-a', type: 'button' }, ['A']), b = page.h('button', { id: 'open-b', type: 'button' }, ['B']);
+    page.doc.body.appendChild(page.h('main', {}, [a, b]));
+    const games = page.ui.feeds.dialog({ filters: { categories: ['games'] }, scope: 'published games', idPrefix: 'dlg' });
+    const apps = page.ui.feeds.dialog({ filters: { categories: ['apps'] }, scope: 'published apps', idPrefix: 'dlg' });
+    games.show(a);
+    await settle();
+    close(open()[0]);
+    apps.show(b);
+    await settle();
+    out.samePrefix = state();
+    close(open()[0]);
+    out.samePrefixClosed = state(); // its opener is still there: the dialog is kept for the next time
+    games.show(a); // the one that lost its dialog builds a new one
+    await settle();
+    out.samePrefixBack = state();
+    // The other is asked for while this one is still open: a Modal is never disposed while it is on screen.
+    apps.show(b);
+    await settle();
+    out.whileOpen = state();
+    close(open()[0]);
+    out.afterFirstCloses = state();
+    close(open()[0]);
+    out.end = state();
+    return out;
+  },
+
+  /** ui.feeds.dialog where Bootstrap's script did not load: nothing is built or requested, and the page says so. */
+  async feedDialogNoBootstrap() {
+    const page = feedPage({ fetch: () => ({ headers: { 'X-Entries': '2' } }) });
+    const opener = page.h('button', { id: 'opener', type: 'button' }, ['Add feed']);
+    const node = page.ui.feeds.quick({ filters: { sources: [12] }, scope: 'published apps from Example Repo', name: 'Example Repo', idPrefix: 'q12' });
+    page.doc.body.appendChild(page.h('main', {}, [opener, node]));
+    const dialog = page.ui.feeds.dialog({ filters: {}, scope: 'published apps', idPrefix: 'dlg' });
+    const out = { errors: [] };
+    const attempt = fn => { try { fn(); } catch (err) { out.errors.push(String(err && err.message || err)); } };
+    const look = () => ({
+      modals: page.doc.querySelectorAll('.modal').length,
+      panels: page.doc.querySelectorAll('.feed-panel').length,
+      requests: page.fetches.map(f => f.method + ' ' + f.path),
+      toasts: page.toasts(),
+      live: page.text('live-region'),
+      active: page.describeActive()
+    });
+    opener.focus();
+    attempt(() => dialog.show());
+    await settle();
+    out.direct = look();
+    attempt(() => dialog.show(opener)); // asked again: still nothing half-built to trip over
+    attempt(() => node.querySelector('button[data-feed-more]').click());
+    await settle();
+    out.again = look();
+
+    // The script arrives after all: the same dialog object opens normally.
+    page.installBootstrap();
+    attempt(() => dialog.show(opener));
+    await settle();
+    out.later = look();
+    out.later.shown = page.modals.map(m => m.shown);
+    out.later.active = page.doc.querySelector('.modal').contains(page.doc.activeElement) ? 'in the dialog' : out.later.active;
     return out;
   },
 
