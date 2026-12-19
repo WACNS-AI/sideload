@@ -64,6 +64,21 @@ public sealed partial class StaticSiteTests
                     AppPage_IndexOf(head, @"<link rel=""stylesheet"" href=""/css/pages/app.css"">"));
     }
 
+    /// <summary>The page stylesheet overrides shared rules of equal weight, so it is the last stylesheet of the page:
+    /// after site.css and after any other shared stylesheet (such as /shared/css/dialogs.css) the page also links.</summary>
+    [Fact]
+    public void AppPage_stylesheet_is_the_last_stylesheet_of_the_page()
+    {
+        var html = Page("app");
+        var head = html[..AppPage_IndexOf(html, "</head>")];
+        var sheets = Regex.Matches(head, @"<link rel=""stylesheet"" href=""(?<h>[^""]+)"">").Select(m => m.Groups["h"].Value).ToList();
+        Assert.Equal("/css/pages/app.css", sheets[^1]);
+        Assert.Single(sheets, s => s == "/css/pages/app.css");
+        Assert.Single(sheets, s => s == "/css/site.css");
+        // No stylesheet is linked outside the head.
+        Assert.DoesNotContain(@"rel=""stylesheet""", html[head.Length..], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AppPage_copy_explains_variants_grouping_the_preferred_link_and_verification()
     {
@@ -254,14 +269,28 @@ public sealed partial class StaticSiteTests
         Assert.Matches(@"@media \(max-width: 575\.98px\) \{\s*\.appx-header \{ flex-direction: column;[^}]*\}\s*\.appx-header-body \{[^}]*min-width: 0;", css);
         Assert.Matches(@"@media \(max-width: 575\.98px\) \{\s*\.appx-variant \{ width: 100%; \}", css);
         Assert.Matches(@"\.appx-chips \{[^}]*flex-wrap: wrap;[^}]*width: 100%;", css);
-        // The download button wraps its text and is a 40 px action; the report button is a 24 px target.
+        // The download button wraps its text and is a 40 px action.
         var button = Regex.Match(css, @"\.appx-download-btn \{(?<b>[^}]*)\}").Groups["b"].Value;
         foreach (var rule in new[] { "min-width: 0;", "min-height: 40px;", "white-space: normal;", "overflow-wrap: anywhere;" })
             Assert.Contains(rule, button, StringComparison.Ordinal);
-        Assert.Matches(@"\.appx-report \{[^}]*min-width: 24px;[^}]*min-height: 24px;", css);
         Assert.Matches(@"\.appx-action \{[^}]*min-height: 40px;", css);
         Assert.Matches(@"\.appx-source \{[^}]*flex-direction: column;", css);
-        Assert.Contains("cls: 'btn btn-link btn-sm p-0 mt-1 appx-report'", AppPage_Js(), StringComparison.Ordinal);
+    }
+
+    /// <summary>"Report this link" is a small link button that keeps the small button's own vertical padding
+    /// (px-0 removes the side padding only), which makes it 31 px high: 21 px of text, 8 px of padding and the
+    /// 2 px border. With p-0 it was 23 px, under the 24 px minimum target (phone layout audit, N3). The class list
+    /// is the one the shared phone-layout fix uses, and no page rule sizes the button a second time.</summary>
+    [Fact]
+    public void AppPage_report_link_button_keeps_the_small_button_padding()
+    {
+        var js = AppPage_Js();
+        Assert.Contains("var btn = el('button', { cls: 'btn btn-link btn-sm px-0 mt-1', attrs: { type: 'button' } }, ['Report this link', ui.srOnly(' from ' + d.sourceName)]);",
+            js, StringComparison.Ordinal);
+        // Nothing in the script removes a button's vertical padding.
+        Assert.DoesNotMatch(@"\bbtn[\w -]*\s(p|py)-0\b", js);
+        Assert.DoesNotContain("appx-report", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("appx-report", Asset("css/pages/app.css"), StringComparison.Ordinal);
     }
 
     [Theory]

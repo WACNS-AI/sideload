@@ -338,7 +338,7 @@
 
   var downloadDialogs = {};
   function reportLinkButton(d) {
-    var btn = el('button', { cls: 'btn btn-link btn-sm p-0 mt-1 appx-report', attrs: { type: 'button' } }, ['Report this link', ui.srOnly(' from ' + d.sourceName)]);
+    var btn = el('button', { cls: 'btn btn-link btn-sm px-0 mt-1', attrs: { type: 'button' } }, ['Report this link', ui.srOnly(' from ' + d.sourceName)]);
     btn.addEventListener('click', function () {
       downloadDialogs[d.id] = downloadDialogs[d.id] || ui.reportDialog('download', d.id, 'Download link from ' + d.sourceName, 'broken_link');
       downloadDialogs[d.id].show();
