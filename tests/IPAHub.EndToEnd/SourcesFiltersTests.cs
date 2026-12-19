@@ -10,9 +10,11 @@ namespace IPAHub.EndToEnd;
 /// /sources keeps its whole filter state in the URL (contract sections 2 and 8, criteria 1 to 6): a pasted URL is
 /// normalized before any request, unknown values are dropped rather than sent, every explicit action is one history
 /// entry, one tap clears everything, the status chips show the counts of /sources/summary, and coming back from a
-/// source restores filters, loaded rows and scroll position. Live data only; on a catalog without sources each test
-/// asserts the honest empty state instead. Playwright's Chromium runs without the back-forward cache, so the "return"
-/// test covers the path where the page is loaded again and restores itself from sessionStorage.
+/// source restores filters, loaded rows and scroll position. Live data; on a catalog without sources, and where a
+/// filter leaves no row, each test asserts the honest empty state instead. Those paths do not occur on a well-filled
+/// catalog, so the history and category tests run a second time on stubbed sources (<c>…_with_stubbed_…</c>): none
+/// of them active, without published apps, or none at all. Playwright's Chromium runs without the back-forward
+/// cache, so the "return" test covers the path where the page is loaded again and restores itself from sessionStorage.
 /// </summary>
 [Collection(LiveSiteCollection.Name)]
 public sealed class SourcesFiltersTests(BrowserFixture browser)
@@ -57,6 +59,29 @@ public sealed class SourcesFiltersTests(BrowserFixture browser)
     public async Task Each_explicit_action_adds_one_history_entry_and_back_and_forward_step_through_them_including_a_typed_search()
     {
         await using var s = await browser.OpenAsync();
+        await AssertHistoryStepsAsync(s);
+    }
+
+    /// <summary>The same steps where the first filter already leaves no row: every later step, the typed search
+    /// included, runs on the filtered empty state.</summary>
+    [LiveFact]
+    public async Task Each_explicit_action_is_one_history_entry_also_when_a_filter_leaves_no_row_with_stubbed_sources_none_of_them_active()
+    {
+        await using var s = await browser.OpenAsync();
+        var catalog = StubCatalog.Ordinary(6);
+        for (var i = 0; i < 6; i++) catalog.WithStatus(i, i % 2 == 0 ? "Degraded" : "Offline");
+        await catalog.InstallAsync(s);
+
+        await AssertHistoryStepsAsync(s);
+
+        // The steps really ran on empty lists: the Active chip left no row, and the search word was the fixed one.
+        var active = await s.ApiResponseAsync("/sources", url => Dom.Query(url)["status"] == "Active" && string.IsNullOrEmpty(Dom.Query(url)["q"]));
+        Assert.True(active is { } page && SourcesPage.Ids(page).Length == 0, "The stubbed catalog answered status=Active with rows");
+        Assert.Contains(s.ApiRequests("/sources"), url => Dom.Query(url)["q"] == FallbackSearchWord);
+    }
+
+    private static async Task AssertHistoryStepsAsync(PageSession s)
+    {
         await s.GotoAsync("/sources");
         var first = await s.ApiResponseAsync("/sources") ?? throw new Xunit.Sdk.XunitException("/sources did not load /api/v1/sources.");
         if (first.GetProperty("items").GetArrayLength() == 0)
@@ -82,7 +107,10 @@ public sealed class SourcesFiltersTests(BrowserFixture browser)
         await AssertStepAsync(s, states[^1], start + 2, "after choosing a review level");
 
         // 3. A typed search: several keystrokes, one history entry (pushed on the first keystroke, replaced while typing).
-        var word = SearchWord((await s.Page.Locator(SourcesPage.Rows + " .source-card-title a").First.InnerTextAsync()).Trim());
+        // The word is taken from the first row, so it matches something; the two filters above may have left no row
+        // (no active source, for one), and then any word does: the steps below run on the filtered empty state.
+        var titles = s.Page.Locator(SourcesPage.Rows + " .source-card-title a");
+        var word = await titles.CountAsync() > 0 ? SearchWord((await titles.First.InnerTextAsync()).Trim()) : FallbackSearchWord;
         await s.ActAndWaitForApiAsync("/sources", async () =>
         {
             await s.Page.Locator("#s-q").FocusAsync();
@@ -175,13 +203,57 @@ public sealed class SourcesFiltersTests(BrowserFixture browser)
     public async Task Category_filter_sends_the_category_and_every_row_comes_from_that_answer()
     {
         await using var s = await browser.OpenAsync();
+        await AssertCategoryFilterAsync(s);
+    }
+
+    /// <summary>The same test where no category has a source: a catalog without sources, and three sources that list
+    /// no published app (rows without a filter, none in any category).</summary>
+    [LiveTheory]
+    [InlineData(0)]
+    [InlineData(3)]
+    public async Task Category_without_sources_gives_the_filtered_empty_state_with_stubbed_sources_without_published_apps(int sources)
+    {
+        await using var s = await browser.OpenAsync();
+        var catalog = StubCatalog.Ordinary(sources);
+        for (var i = 0; i < sources; i++) catalog.WithPublishedApps(i, 0);
+        await catalog.InstallAsync(s);
+
+        await AssertCategoryFilterAsync(s);
+
+        // The unfiltered list was what the catalog holds, and the category request was sent and answered with nothing.
+        var unfiltered = await s.ApiResponseAsync("/sources", url => string.IsNullOrEmpty(Dom.Query(url)["category"]));
+        Assert.True(unfiltered is { } all && SourcesPage.Ids(all).Length == sources, $"The stubbed catalog did not answer the unfiltered list with its {sources} sources");
+        var filtered = await s.ApiResponseAsync("/sources", url => !string.IsNullOrEmpty(Dom.Query(url)["category"]));
+        Assert.True(filtered is { } none && SourcesPage.Ids(none).Length == 0, "No category request was answered with an empty page");
+        Assert.Contains(SourcesPage.EmptyFiltered, await s.Page.Locator("#source-list .state-box").InnerTextAsync(), StringComparison.Ordinal);
+    }
+
+    private static async Task AssertCategoryFilterAsync(PageSession s)
+    {
         await s.GotoAsync("/sources");
         var totals = await s.ApiResponseAsync("/sources/summary") ?? throw new Xunit.Sdk.XunitException("/sources did not load /api/v1/sources/summary.");
-        // The category with the most sources; on an empty catalog every count is zero and any category gives the
-        // filtered empty state.
+        // The category with the most sources.
         var slug = totals.GetProperty("byCategory").EnumerateArray().OrderByDescending(f => f.GetProperty("count").GetInt32())
             .Select(f => f.GetProperty("key").GetString()!).First();
         var count = totals.GetProperty("byCategory").EnumerateArray().First(f => f.GetProperty("key").GetString() == slug).GetProperty("count").GetInt32();
+
+        if (count == 0)
+        {
+            // No category has a source (an empty catalog, or sources without published apps). A page need not offer
+            // such a category in its select, so the filter is set the way a pasted link sets it: the control shows
+            // it, the request carries it, and the answer is the filtered empty state.
+            await s.GotoAsync("/sources?category=" + slug);
+            await AssertStateAsync(s, new SourceFilters(Category: slug), $"after opening the category {slug}, which no source has");
+            var sent = await s.ApiResponseAsync("/sources", url => Dom.Query(url)["category"] == slug)
+                ?? throw new Xunit.Sdk.XunitException($"/sources?category={slug} did not load /api/v1/sources with that category.");
+            Assert.True(SourcesPage.Ids(sent).Length == 0,
+                $"/sources/summary counts no source in the category {slug}, but /sources?category={slug} returned {SourcesPage.Ids(sent).Length}");
+            await SourcesPage.AssertShowsAsync(s, sent, filtered: true, "category without sources");
+            foreach (var request in s.ApiRequests("/sources").Concat(s.ApiRequests("/sources/summary")))
+                SourcesPage.AssertCanonicalRequest(request);
+            Problems.AssertNone("/sources category without sources", await Problems.RuntimeAsync(s));
+            return;
+        }
 
         await SourcesPage.OpenFiltersAsync(s);
         var answer = await s.ActAndWaitForApiAsync("/sources", () => s.Page.Locator("#s-category").SelectOptionAsync(slug),
@@ -190,7 +262,7 @@ public sealed class SourcesFiltersTests(BrowserFixture browser)
         Assert.Equal(200, answer.Status);
         await AssertStateAsync(s, new SourceFilters(Category: slug), $"after choosing the category {slug}");
         await SourcesPage.AssertShowsAsync(s, answer.Body, filtered: true, "category filter");
-        if (count > 0) Assert.NotEmpty(SourcesPage.Ids(answer.Body));
+        Assert.NotEmpty(SourcesPage.Ids(answer.Body));
         // The summary line's total is the matching count of the summary request that carried the same category.
         var filteredTotals = await s.ApiResponseAsync("/sources/summary", url => Dom.Query(url)["category"] == slug);
         if (SourcesPage.Ids(answer.Body).Length > 0 && filteredTotals is { } t)
@@ -258,12 +330,15 @@ public sealed class SourcesFiltersTests(BrowserFixture browser)
 
     /* ---------- shared assertions ---------- */
 
+    /// <summary>The search text when no row is there to take a word from, or its name has none.</summary>
+    private const string FallbackSearchWord = "repo";
+
     /// <summary>The first ASCII word of at least three letters or digits in a source name, cut to four characters and
     /// lower-cased: a search text that matches at least that source. "repo" when the name has no such word.</summary>
     private static string SearchWord(string name)
     {
         var match = Regex.Match(name, "[A-Za-z0-9]{3,}");
-        return match.Success ? match.Value[..Math.Min(4, match.Value.Length)].ToLowerInvariant() : "repo";
+        return match.Success ? match.Value[..Math.Min(4, match.Value.Length)].ToLowerInvariant() : FallbackSearchWord;
     }
 
     /// <summary>One history step: the history length, then everything <see cref="AssertStateAsync"/> checks.</summary>

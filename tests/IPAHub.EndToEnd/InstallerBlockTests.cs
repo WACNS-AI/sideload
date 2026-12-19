@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using IPAHub.EndToEnd.Infrastructure;
 using Microsoft.Playwright;
@@ -15,6 +16,12 @@ namespace IPAHub.EndToEnd;
 /// </para>
 /// Feeds are stubbed (GET and HEAD of /custom/**) except in the one test that compares the count with the real
 /// X-Entries header. On a catalog without sources each test asserts the honest empty directory instead.
+/// <para>
+/// Which rows of /sources get a direct "Add to {Installer}" link is the page's decision (the <c>direct</c> option of
+/// <c>ui.feeds.quick</c>, contract 4.2): no test expects one on a row because of its position or its data. A row
+/// is looked at for what it shows, and both outcomes are checked. The <c>…_with_stubbed_sources…</c> tests run the
+/// same steps on lists whose first row, or every row, is an offline source without published apps.
+/// </para>
 /// </summary>
 [Collection(LiveSiteCollection.Name)]
 public sealed class InstallerBlockTests(BrowserFixture browser)
@@ -154,16 +161,10 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await s.Page.Locator(Panel).Locator("select[data-feed-installer]").SelectOptionAsync("sidestore");
         Assert.True(await Dom.EventuallyAsync(async () => await StoredAsync(s) == "sidestore"), "Choosing SideStore did not store ih-installer=sidestore");
 
-        // /sources: the row action is the direct link for the remembered installer, with the dialog one tap away.
+        // /sources: a row action is the direct link for the remembered installer, with the dialog one tap away; where
+        // the page gives no row a direct link, the installer is the selected one in a row's dialog.
         await s.GotoAsync("/sources");
-        var quick = s.Page.Locator(SourcesPage.Rows + " .feed-quick").First;
-        await Assertions.Expect(quick).ToBeVisibleAsync();
-        Assert.StartsWith("Add to SideStore", Normalize(await quick.Locator("a[data-feed-add]").InnerTextAsync()), StringComparison.Ordinal);
-        Assert.StartsWith("More", Normalize(await quick.Locator("button[data-feed-more]").InnerTextAsync()), StringComparison.Ordinal);
-        // One note for the whole page stands in for a fallback line per row.
-        Assert.Equal(1, await s.Page.Locator("p#add-note").CountAsync());
-        await Assertions.Expect(s.Page.Locator("p#add-note")).ToBeVisibleAsync();
-        Assert.NotEqual("", Normalize(await s.Page.Locator("p#add-note").InnerTextAsync()));
+        await AssertOfferedOnSourceRowsAsync(s, InstallerInfo.Get("sidestore"));
 
         // /source/{id}: the block opens on it.
         await s.GotoAsync("/source/" + source.Id.ToString(CultureInfo.InvariantCulture));
@@ -210,6 +211,30 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await Assertions.Expect(s.Page.Locator("section.installer-card.is-preferred")).ToHaveCountAsync(0);
 
         Problems.AssertNone("remembered installer", await Problems.RuntimeAsync(s));
+    }
+
+    /// <summary>The /sources step of the test above on lists where the first row, or every row, is a source a page
+    /// has reason to give no direct link (offline, nothing published). The step passes whichever rows the page makes
+    /// direct, none included.</summary>
+    [LiveTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Remembered_installer_is_offered_on_a_row_or_first_in_a_rows_dialog_with_stubbed_sources_and_feed(bool everySourceOfflineWithoutApps)
+    {
+        await using var s = await browser.OpenAsync();
+        await OfflineFirstCatalog(everySourceOfflineWithoutApps).InstallAsync(s);
+        await s.GotoAsync("/sources");
+        Assert.Equal(StubbedRows, await s.Page.Locator(SourcesPage.Rows).CountAsync());
+        await s.Page.EvaluateAsync("k => window.localStorage.setItem(k, 'sidestore')", StorageKey);
+
+        await s.GotoAsync("/sources");
+        Assert.Equal(StubbedRows, await s.Page.Locator(SourcesPage.Rows).CountAsync());
+        var direct = await AssertOfferedOnSourceRowsAsync(s, InstallerInfo.Get("sidestore"));
+        // Every row has its action, whatever it is: a direct link never replaces the way into the dialog.
+        Assert.Equal(StubbedRows, await s.Page.Locator(SourcesPage.Rows + " .feed-quick button[data-feed-more]").CountAsync());
+        Assert.InRange(await s.Page.Locator(SourcesPage.Rows + " .feed-quick a[data-feed-add]").CountAsync(), direct ? 1 : 0, direct ? StubbedRows : 0);
+        Assert.Equal("sidestore", await StoredAsync(s));
+        Problems.AssertNone("/sources remembered installer (stubbed sources)", await Problems.RuntimeAsync(s));
     }
 
     [LiveFact]
@@ -412,8 +437,9 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
     }
 
     [LiveFact]
-    public async Task Row_dialog_is_one_tap_away_says_what_it_adds_and_returns_focus_to_its_button()
+    public async Task Row_dialog_is_one_tap_away_says_what_it_adds_and_returns_focus_to_its_button_with_stubbed_feed()
     {
+        // The rows are the live site's; the feed behind the dialog is the session's default stub (X-Entries: 3).
         await using var s = await browser.OpenAsync();
         await s.GotoAsync("/sources");
         if (await s.Page.Locator(SourcesPage.Rows).CountAsync() == 0)
@@ -421,13 +447,75 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
             await LiveData.AssertEmptyDirectoryAsync(s);
             return;
         }
+        await AssertRowDialogAsync(s);
+    }
 
-        // Nothing remembered: one button per row, no direct link.
-        var row = s.Page.Locator(SourcesPage.Rows).Filter(new LocatorFilterOptions { Has = s.Page.Locator(".feed-quick") }).First;
+    /// <summary>The same steps on lists where the first row, or every row, is a source a page has reason to give no
+    /// direct link (offline, nothing published): the steps pass whether the row they use turns into a direct link
+    /// after an installer is chosen or keeps its "Add feed" button.</summary>
+    [LiveTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Row_dialog_works_whichever_rows_get_a_direct_link_with_stubbed_sources_and_feed(bool everySourceOfflineWithoutApps)
+    {
+        await using var s = await browser.OpenAsync();
+        await OfflineFirstCatalog(everySourceOfflineWithoutApps).InstallAsync(s);
+        await s.GotoAsync("/sources");
+        Assert.Equal(StubbedRows, await s.Page.Locator(SourcesPage.Rows).CountAsync());
+        await AssertRowDialogAsync(s);
+    }
+
+    /* ---------- shared steps ---------- */
+
+    /// <summary>
+    /// /sources is open with rows and an installer with a scheme is remembered (criteria 12 and 15). The row is found
+    /// by what it shows: a row with a direct link reads "Add to {Label}" with "More" beside it, and the page's one
+    /// fallback note is visible. When the page gives no row a direct link, the installer is the selected one in the
+    /// first row's dialog. Returns whether a direct link was found.
+    /// </summary>
+    private static async Task<bool> AssertOfferedOnSourceRowsAsync(PageSession s, InstallerInfo installer)
+    {
+        var quicks = s.Page.Locator(SourcesPage.Rows + " .feed-quick");
+        await Assertions.Expect(quicks.First).ToBeVisibleAsync();
+        // One note for the whole page stands in for a fallback line per row.
+        var note = s.Page.Locator("p#add-note");
+        Assert.Equal(1, await note.CountAsync());
+
+        var direct = quicks.Filter(new LocatorFilterOptions { Has = s.Page.Locator("a[data-feed-add]") });
+        if (await direct.CountAsync() > 0)
+        {
+            var quick = direct.First;
+            Assert.StartsWith("Add to " + installer.Label, Normalize(await quick.Locator("a[data-feed-add]").InnerTextAsync()), StringComparison.Ordinal);
+            Assert.StartsWith("More", Normalize(await quick.Locator("button[data-feed-more]").InnerTextAsync()), StringComparison.Ordinal);
+            await Assertions.Expect(note).ToBeVisibleAsync();
+            Assert.NotEqual("", Normalize(await note.InnerTextAsync()));
+            return true;
+        }
+
+        var open = quicks.First.Locator("button[data-feed-more]");
+        Assert.StartsWith("Add feed", Normalize(await open.InnerTextAsync()), StringComparison.Ordinal);
+        await open.ClickAsync();
+        await Assertions.Expect(s.Page.Locator(".modal.show select[data-feed-installer]")).ToHaveValueAsync(installer.Key);
+        await s.Page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
+        return false;
+    }
+
+    /// <summary>
+    /// /sources is open with rows and no installer is remembered: every row has one "Add feed" button, the dialog
+    /// behind it says what it adds and returns focus to that button, and an installer chosen in the dialog is
+    /// remembered. After that the row shows either the direct link with "More" beside it or, where the page gives it
+    /// no direct link, its "Add feed" button as before.
+    /// </summary>
+    private static async Task AssertRowDialogAsync(PageSession s)
+    {
+        // Nothing remembered: one button per row, no direct link anywhere.
+        var directLinks = s.Page.Locator(SourcesPage.Rows + " .feed-quick a[data-feed-add]");
+        Assert.Equal(0, await directLinks.CountAsync());
+        var row = await RowForActionAsync(s);
         var id = long.Parse(await row.GetAttributeAsync("data-source-id") ?? "", CultureInfo.InvariantCulture);
         var name = Normalize(await row.Locator(".source-card-title a").InnerTextAsync());
         var quick = row.Locator(".feed-quick");
-        Assert.Equal(0, await quick.Locator("a[data-feed-add]").CountAsync());
         var open = quick.Locator("button[data-feed-more]");
         Assert.StartsWith("Add feed", Normalize(await open.InnerTextAsync()), StringComparison.Ordinal);
         // Its accessible name says which source it is for.
@@ -445,6 +533,8 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         var installer = await panel.Locator("select[data-feed-installer]").InputValueAsync();
         await Assertions.Expect(panel.Locator("input[data-feed-url]")).ToHaveValueAsync(Feeds.OfSources(installer, id));
         Assert.Contains("has not been tested on an iPhone", Normalize(await panel.InnerTextAsync()), StringComparison.Ordinal);
+        // Stubbed data: 3 is the X-Entries of the session's default feed stub, not a count of the live feed (the
+        // live count is compared in Feed_count_is_the_x_entries_header_of_the_shown_feed_url).
         await Assertions.Expect(panel.Locator("[data-feed-count]")).ToHaveTextAsync("This feed contains 3 app entries.");
         Assert.Equal("true", await dialog.GetAttributeAsync("aria-modal"));
         // Next to the add link, what to do when nothing opens (ESign and Scarlet have no link and say so instead).
@@ -461,18 +551,37 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.True(await Dom.EventuallyAsync(() => open.EvaluateAsync<bool>("b => document.activeElement === b")),
             $"After closing the dialog focus is on {await Dom.ActiveElementAsync(s.Page)}, expected the row's 'Add feed' button");
 
-        // Choosing an installer in the dialog turns the row action into the direct link, with "More" beside it.
+        // Choosing an installer in the dialog remembers it.
         await open.ClickAsync();
         await s.Page.Locator(".modal.show select[data-feed-installer]").SelectOptionAsync("altstore");
         await Assertions.Expect(s.Page.Locator(".modal.show input[data-feed-url]")).ToHaveValueAsync(Feeds.OfSources("altstore", id));
         await Assertions.Expect(s.Page.Locator(".modal.show .feed-help")).ToContainTextAsync("Nothing opened? Copy the URL and add it in AltStore.");
         Assert.EndsWith("/install#install-altstore", await s.Page.Locator(".modal.show .feed-help a").First.GetAttributeAsync("href") ?? "", StringComparison.Ordinal);
+        Assert.True(await Dom.EventuallyAsync(async () => await StoredAsync(s) == "altstore"), "Choosing AltStore in the dialog did not store ih-installer=altstore");
         await s.Page.Keyboard.PressAsync("Escape");
         await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
-        await Assertions.Expect(quick.Locator("a[data-feed-add]")).ToHaveTextAsync(new Regex("^Add to AltStore"));
-        await Assertions.Expect(quick.Locator("button[data-feed-more]")).ToHaveTextAsync(new Regex("^More"));
-        Assert.Equal(1, await s.Page.Locator("p#add-note").CountAsync());
-        await Assertions.Expect(s.Page.Locator("p#add-note")).ToBeVisibleAsync();
+
+        // The row follows the choice: the direct link with "More" beside it, or (a row the page gives no direct
+        // link) the one "Add feed" button it had. Either way the dialog stays one tap away.
+        await Assertions.Expect(open).ToBeVisibleAsync();
+        var link = quick.Locator("a[data-feed-add]");
+        if (await link.CountAsync() > 0)
+        {
+            Assert.Equal(1, await link.CountAsync());
+            await Assertions.Expect(link).ToHaveTextAsync(new Regex("^Add to AltStore"));
+            await Assertions.Expect(open).ToHaveTextAsync(new Regex("^More"));
+        }
+        else
+        {
+            await Assertions.Expect(open).ToHaveTextAsync(new Regex("^Add feed"));
+        }
+        // Every direct link on the page is for the chosen installer, and with one on the page its one fallback note
+        // is there to read.
+        var labels = await directLinks.AllInnerTextsAsync();
+        Assert.All(labels, label => Assert.StartsWith("Add to AltStore", Normalize(label), StringComparison.Ordinal));
+        var note = s.Page.Locator("p#add-note");
+        Assert.Equal(1, await note.CountAsync());
+        if (labels.Count > 0) await Assertions.Expect(note).ToBeVisibleAsync();
 
         Problems.AssertNone("/sources feed dialog", await Problems.RuntimeAsync(s));
     }
@@ -492,6 +601,37 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await s.GotoAsync("/source/" + source.Id.ToString(CultureInfo.InvariantCulture));
         await Assertions.Expect(s.Page.Locator(Panel)).ToBeVisibleAsync();
         return source;
+    }
+
+    private const int StubbedRows = 4;
+
+    /// <summary>Four stubbed sources: the first is offline and its published app count is not known; with
+    /// <paramref name="everySource"/> all four are offline and list no published app.</summary>
+    private static StubCatalog OfflineFirstCatalog(bool everySource)
+    {
+        var catalog = StubCatalog.Ordinary(StubbedRows).WithStatus(0, "Offline").WithPublishedApps(0, null);
+        if (!everySource) return catalog;
+        for (var i = 0; i < StubbedRows; i++) catalog.WithStatus(i, "Offline").WithPublishedApps(i, 0);
+        return catalog;
+    }
+
+    /// <summary>
+    /// The row of the open /sources list to try the row action on: the first whose item in the page's own /sources
+    /// answer lists published apps and is not offline, else the first row. The data only chooses a row that is likely
+    /// to get a direct link, so the live run usually sees that outcome; what the row must show is never derived from it.
+    /// </summary>
+    private static async Task<ILocator> RowForActionAsync(PageSession s)
+    {
+        var answer = await s.ApiResponseAsync("/sources") ?? throw new Xunit.Sdk.XunitException("/sources did not load /api/v1/sources.");
+        foreach (var item in answer.GetProperty("items").EnumerateArray())
+        {
+            var apps = item.TryGetProperty("publishedAppCount", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : 0;
+            var status = item.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
+            if (apps <= 0 || status == "Offline") continue;
+            var row = s.Page.Locator($"{SourcesPage.Rows}[data-source-id=\"{item.GetProperty("id").GetInt64().ToString(CultureInfo.InvariantCulture)}\"]");
+            if (await row.CountAsync() == 1) return row;
+        }
+        return s.Page.Locator(SourcesPage.Rows).First;
     }
 
     private static Task<string?> StoredAsync(PageSession s) => s.Page.EvaluateAsync<string?>("k => window.localStorage.getItem(k)", StorageKey);

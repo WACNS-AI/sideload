@@ -12,6 +12,12 @@ namespace IPAHub.EndToEnd;
 /// follows every option without adding history entries, a selection made on /sources arrives intact, and Preview
 /// shows what the feed holds. Feeds are stubbed except in the one test that compares the preview with the real
 /// X-Entries header. Needs two sources in the live catalog; with fewer the tests assert the empty directory or skip.
+/// <para>
+/// The contract names <c>#custom-count</c> without giving it a wording, so the count line is only asserted for a
+/// filtered feed (for the unfiltered one a page may point at the ready-made repository and send no request), and only
+/// its leading sentence: the shared sentences of contract 4.2 with the number of the feed's X-Entries header. A page
+/// may add to it, for example that a feed as long as its limit holds the most recently updated apps only.
+/// </para>
 /// </summary>
 [Collection(LiveSiteCollection.Name)]
 public sealed class BuilderDeepLinkTests(BrowserFixture browser)
@@ -165,13 +171,11 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         Assert.Equal(LiveSite.Origin + "/custom/altstore/limit=5.json", url);
 
         var head = await s.FeedGetAsync(url);
-        var count = s.Page.Locator("#custom-count");
-        Assert.True(await Dom.EventuallyAsync(async () => !Normalize(await count.InnerTextAsync()).StartsWith("Checking", StringComparison.Ordinal), 20_000),
-            "The builder's feed count still reads 'Checking this feed…'");
+        var shown = await CountLineAsync(s);
         if (head.Status == 503)
         {
             // Before the first publication there is nothing to preview, and the page says so.
-            Assert.Equal("No catalog has been published yet.", Normalize(await count.InnerTextAsync()));
+            Assert.Equal("No catalog has been published yet.", shown);
             return;
         }
         Assert.True(head.Status == 200, $"GET {url} -> {head.Status}");
@@ -179,9 +183,8 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         var body = await head.TextAsync();
         var entries = int.Parse(header!, CultureInfo.InvariantCulture);
         Assert.InRange(entries, 0, 5);
-        var shown = Dom.PlainNumbers(Normalize(await count.InnerTextAsync()));
-        if (entries == 0) Assert.Equal("This feed is currently empty. Some installers reject an empty feed.", shown);
-        else Assert.Matches($@"^This feed contains {entries} app entr(y|ies)\.$", shown);
+        // On a catalog with five apps or more the feed is as long as its limit, and the page may say so after the count.
+        AssertCountLine(shown, entries);
 
         await s.Page.Locator("button#custom-preview-btn").ClickAsync();
         var preview = s.Page.Locator("#custom-preview");
@@ -223,9 +226,14 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
     public async Task Stubbed_preview_lists_the_feeds_app_names_and_its_json()
     {
         await using var s = await browser.OpenAsync();
+        // The catalog is stubbed as well: before a first publication (no ready-made repository) a page has no feed
+        // to count, and the live site may be in that state.
+        await StubCatalog.Ordinary().InstallAsync(s);
         await s.StubFeedsAsync(_ => StubAnswer.Feed(4));
-        await s.GotoAsync("/builder?installer=altstore");
-        await Assertions.Expect(s.Page.Locator("#custom-count")).ToHaveTextAsync("This feed contains 4 app entries.");
+        // A filtered feed, whose limit (1000) is not the stubbed number of entries.
+        await s.GotoAsync("/builder?installer=altstore&updatedWithin=30");
+        await Assertions.Expect(s.Page.Locator("input#custom-url")).ToHaveValueAsync(LiveSite.Origin + "/custom/altstore/limit=1000_updatedWithin=30.json");
+        AssertCountLine(await CountLineAsync(s), 4);
 
         await s.Page.Locator("button#custom-preview-btn").ClickAsync();
         var pre = s.Page.Locator("pre#custom-preview-json");
@@ -237,6 +245,32 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         Assert.Contains('\n', await pre.EvaluateAsync<string>("p => p.textContent"));
         await Assertions.Expect(s.Page.Locator("#custom-preview")).ToContainTextAsync("Stubbed app 1");
         Problems.AssertNone("/builder stubbed preview", await Problems.RuntimeAsync(s));
+    }
+
+    [LiveTheory]
+    [InlineData(5, 5)]
+    [InlineData(1, 1)]
+    [InlineData(25, 0)]
+    public async Task Count_line_leads_with_the_x_entries_of_a_filtered_feed_also_when_the_feed_is_as_long_as_its_limit_with_stubbed_feed_and_catalog(int limit, int entries)
+    {
+        await using var s = await browser.OpenAsync();
+        await StubCatalog.Ordinary().InstallAsync(s);
+        await s.StubFeedsAsync(_ => StubAnswer.Feed(entries));
+        await s.GotoAsync("/builder?installer=altstore&limit=" + limit.ToString(CultureInfo.InvariantCulture));
+        var url = $"{LiveSite.Origin}/custom/altstore/limit={limit.ToString(CultureInfo.InvariantCulture)}.json";
+        await Assertions.Expect(s.Page.Locator("input#custom-url")).ToHaveValueAsync(url);
+
+        AssertCountLine(await CountLineAsync(s), entries);
+
+        // The page asked about the feed it shows, and did not download it to count it.
+        var feedRequests = s.Requests.Where(r => r.Url.AbsolutePath.StartsWith("/custom/", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(feedRequests);
+        Assert.All(feedRequests, r =>
+        {
+            Assert.Equal("HEAD", r.Method);
+            Assert.Equal(url, r.Url.AbsoluteUri);
+        });
+        Problems.AssertNone("/builder stubbed count", await Problems.RuntimeAsync(s));
     }
 
     [LiveFact]
@@ -300,6 +334,32 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         foreach (var source in sources)
             Assert.True(summary.Contains(Normalize(source.Name), StringComparison.Ordinal), $"{step}: #selection-summary does not name '{source.Name}': {summary}");
         Assert.Contains(sources.Count.ToString(CultureInfo.InvariantCulture), await s.Page.Locator("#source-count").InnerTextAsync(), StringComparison.Ordinal);
+    }
+
+    /// <summary>The text of #custom-count once the page has checked the feed: waits while it is empty or reads
+    /// "Checking this feed…" (the page sends its one HEAD a moment after the last change). Thousands separators are
+    /// removed.</summary>
+    private static async Task<string> CountLineAsync(PageSession s, int timeoutMs = 20_000)
+    {
+        var count = s.Page.Locator("#custom-count");
+        var text = "";
+        var settled = await Dom.EventuallyAsync(async () =>
+        {
+            text = Dom.PlainNumbers(Normalize(await count.InnerTextAsync()));
+            return text.Length > 0 && !text.StartsWith("Checking", StringComparison.Ordinal);
+        }, timeoutMs);
+        Assert.True(settled, $"#custom-count did not get past checking the feed: it reads '{text}'");
+        return text;
+    }
+
+    /// <summary>The count line of a filtered feed leads with the sentence for <paramref name="entries"/> (the feed's
+    /// X-Entries). Only the leading sentence is asserted; see the class summary.</summary>
+    private static void AssertCountLine(string shown, int entries)
+    {
+        if (entries == 0)
+            Assert.StartsWith("This feed is currently empty. Some installers reject an empty feed.", shown, StringComparison.Ordinal);
+        else
+            Assert.Matches($@"^This feed contains {entries.ToString(CultureInfo.InvariantCulture)} app entr(y|ies)\.(\s|$)", shown);
     }
 
     private static string Normalize(string text) => Regex.Replace(text, @"\s+", " ").Trim();

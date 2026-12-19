@@ -61,6 +61,11 @@ public static class LongStrings
 /// one source's detail, health (50 samples) and apps, one app with variants, sources and versions, categories and
 /// repositories. Every id is in a range the live site does not use and every host is under <c>.invalid</c>. It is
 /// test data: tests that use it say so in their names (<c>…_with_stubbed_…</c>).
+/// <para>
+/// /sources and /sources/summary apply the <c>q</c>, <c>status</c>, <c>trust</c> and <c>category</c> of the request
+/// the way the API does (contract 1.1 and 1.2), so a filter the stubbed sources do not match gives an empty page and
+/// zero counts. Sort and cursor are not modelled: every answer is one page in the catalog's own order.
+/// </para>
 /// </summary>
 public sealed class StubCatalog
 {
@@ -96,8 +101,28 @@ public sealed class StubCatalog
     /// </summary>
     public static StubCatalog WithLongStrings(int sources = 9) => new(true, sources);
 
-    /// <summary>Sources with ordinary 30-character names and one-line descriptions, all healthy.</summary>
+    /// <summary>Sources with ordinary 30-character names and one-line descriptions, all healthy. With 0 sources: a
+    /// catalog without sources (empty pages, <c>total</c> and <c>matching</c> 0, every facet count 0).</summary>
     public static StubCatalog Ordinary(int sources = 12) => new(false, sources);
+
+    /// <summary>Gives the source in row <paramref name="index"/> another fetch status. Returns this catalog.</summary>
+    public StubCatalog WithStatus(int index, string status)
+    {
+        if (!Statuses.Contains(status)) throw new ArgumentOutOfRangeException(nameof(status), status, "Not a source status.");
+        _sources[index]["status"] = status;
+        return this;
+    }
+
+    /// <summary>Gives the source in row <paramref name="index"/> another published app count: 0 (it lists nothing
+    /// that is published, so it has no category either) or null (the count and the categories are not known).
+    /// Returns this catalog.</summary>
+    public StubCatalog WithPublishedApps(int index, int? apps)
+    {
+        if (apps is not (null or 0)) throw new ArgumentOutOfRangeException(nameof(apps), apps, "Only 0 and null (unknown) are modelled.");
+        _sources[index]["publishedAppCount"] = apps;
+        _sources[index]["categories"] = apps is null ? null : new JsonArray();
+        return this;
+    }
 
     public IReadOnlyList<long> SourceIds => _sources.Select(s => s["id"]!.GetValue<long>()).ToList();
 
@@ -122,8 +147,8 @@ public sealed class StubCatalog
         var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
         switch (parts)
         {
-            case ["sources"]: return Page(_sources);
-            case ["sources", "summary"]: return StubAnswer.Json(Summary());
+            case ["sources"]: return Page(Matching(url));
+            case ["sources", "summary"]: return StubAnswer.Json(Summary(url));
             case ["sources", var id] when long.TryParse(id, CultureInfo.InvariantCulture, out var sourceId):
                 return Known(sourceId) ? StubAnswer.Json(Detail(sourceId)) : NotFound("The source");
             case ["sources", var id, "health"] when long.TryParse(id, CultureInfo.InvariantCulture, out var sourceId):
@@ -217,19 +242,43 @@ public sealed class StubCatalog
 
     private bool Known(long id) => _sources.Any(s => s["id"]!.GetValue<long>() == id);
 
-    private JsonObject Summary()
+    private static bool HasStatus(JsonObject source, string status) => source["status"]!.GetValue<string>() == status;
+
+    private static bool HasTrust(JsonObject source, string trust) => source["trust"]!.GetValue<string>() == trust;
+
+    /// <summary>At least one published app in that category (contract 1.1).</summary>
+    private static bool InCategory(JsonObject source, string slug) =>
+        source["categories"] is JsonArray categories
+        && categories.Any(c => c!["slug"]!.GetValue<string>() == slug && c["appCount"]!.GetValue<int>() > 0);
+
+    /// <summary>The sources that match the request's filters. <paramref name="without"/> names one filter to leave
+    /// out: a facet is counted with the other three applied (contract 1.2).</summary>
+    private List<JsonObject> Matching(Uri url, string? without = null)
     {
-        JsonArray Count(IEnumerable<string> keys, Func<JsonObject, string, bool> match) =>
-            new(keys.Select(k => (JsonNode)new JsonObject { ["key"] = k, ["count"] = _sources.Count(s => match(s, k)) }).ToArray());
+        string Filter(string name) => name == without ? "" : (QueryValue(url, name) ?? "").Trim();
+        string q = Filter("q"), status = Filter("status"), trust = Filter("trust"), category = Filter("category");
+        return _sources.Where(s =>
+            (q.Length == 0 || s["name"]!.GetValue<string>().Contains(q, StringComparison.OrdinalIgnoreCase))
+            && (status.Length == 0 || HasStatus(s, status))
+            && (trust.Length == 0 || HasTrust(s, trust))
+            && (category.Length == 0 || InCategory(s, category))).ToList();
+    }
+
+    private JsonObject Summary(Uri url)
+    {
+        JsonArray Count(string filter, IEnumerable<string> keys, Func<JsonObject, string, bool> match)
+        {
+            var candidates = Matching(url, without: filter);
+            return new JsonArray(keys.Select(k => (JsonNode)new JsonObject { ["key"] = k, ["count"] = candidates.Count(s => match(s, k)) }).ToArray());
+        }
 
         return new JsonObject
         {
             ["total"] = _sources.Count,
-            ["matching"] = _sources.Count,
-            ["byStatus"] = Count(Statuses, (s, k) => s["status"]!.GetValue<string>() == k),
-            ["byTrust"] = Count(Trusts, (s, k) => s["trust"]!.GetValue<string>() == k),
-            ["byCategory"] = Count(Categories.Select(c => c.Slug),
-                (s, k) => s["categories"] is JsonArray categories && categories.Any(c => c!["slug"]!.GetValue<string>() == k)),
+            ["matching"] = Matching(url).Count,
+            ["byStatus"] = Count("status", Statuses, HasStatus),
+            ["byTrust"] = Count("trust", Trusts, HasTrust),
+            ["byCategory"] = Count("category", Categories.Select(c => c.Slug), InCategory),
             ["catalogRevision"] = 1,
         };
     }
