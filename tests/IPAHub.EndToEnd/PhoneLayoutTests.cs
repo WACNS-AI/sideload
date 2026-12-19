@@ -83,8 +83,9 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
         var (context, page) = await OpenPhoneAsync();
         await using var _ = context;
         await page.GotoAsync("/explore", new() { WaitUntil = WaitUntilState.NetworkIdle });
-        var app = page.Locator("a[href^='/app/']").First;
-        if (await app.CountAsync() == 0) return; // nothing published on this dev server: no app page to report from
+        // Links are absolute (http://host/app/12). The dev server needs at least one published app to report from.
+        var app = page.Locator("main a[href*='/app/']").First;
+        Assert.True(await app.CountAsync() > 0, "no published app on /explore: seed the dev server with at least one app");
         var href = await app.GetAttributeAsync("href");
         await page.GotoAsync(href!, new() { WaitUntil = WaitUntilState.NetworkIdle });
         var pageWidth = await page.EvaluateAsync<int>("() => document.scrollingElement.scrollWidth");
