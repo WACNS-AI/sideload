@@ -324,4 +324,31 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
         var found = await h.Catalog.ListAppsAsync(query, CancellationToken.None);
         Assert.Equal(fixture.BundleSample, found.Items[0].Id);
     }
+
+    /// <summary>
+    /// The per-source app counts (<see cref="SourceFacets"/>) are one aggregate over every published listing, which the
+    /// source directory's list, detail and summary all start with. It is measured here because it cannot be made a
+    /// page-sized read: every listing is reached through indexes (no table but the few-row Sources is scanned), about
+    /// six rows per listing, and the time is reported, not asserted (it was 1.2 to 1.3 s for the 40,005 listings of this
+    /// fixture on the development server). That cost is why readers get the previous counts while the next ones are
+    /// computed (ReadModelCache.GetOrStaleAsync) and why the statement carries no time limit: a limit below what a
+    /// larger catalog needs would fail every computation, and with it every request for the directory.
+    /// </summary>
+    [MySqlFact]
+    public async Task The_source_counts_aggregate_reads_each_listing_through_indexes_and_is_measured()
+    {
+        var p = Params(0);
+        await using var c = await fixture.Db.Db.OpenAsync(CancellationToken.None);
+        var listings = await c.ExecuteScalarAsync<long>("SELECT COUNT(*) FROM VersionSources");
+        var read = await RowsReadAsync(SourceFacetQueries.CountsSql, p);
+        var sw = Stopwatch.StartNew();
+        var rows = (await c.QueryAsync(SourceFacetQueries.CountsSql, p)).ToList();
+        output.WriteLine($"Source counts over {listings} listings: {rows.Count} groups, {read} rows read, {sw.Elapsed.TotalMilliseconds:F0} ms.");
+
+        var plan = await ExplainAsync(SourceFacetQueries.CountsSql, p, "source counts");
+        Assert.DoesNotContain(plan, r => r.Table != "s" && r.Type == "ALL");
+        Assert.True(read < 10 * listings, $"{read} rows read for {listings} listings");
+        Assert.DoesNotContain("MAX_EXECUTION_TIME", SourceFacetQueries.CountsSql, StringComparison.Ordinal);
+        Assert.NotEmpty(rows);
+    }
 }

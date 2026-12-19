@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Dapper;
 using IPAHub.Contracts;
+using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.ReadModels;
 
@@ -74,8 +75,14 @@ public sealed class SourceFacets
 /// <summary>
 /// Reads <see cref="SourceFacets"/>: one grouped query over every published listing, computed once per catalog revision
 /// (and cache TTL, <see cref="ReadModelCache"/>), never per request (spec §17).
+/// <para>The query reads every published listing (measured in ReadModelQueryPlanTests: about six rows read per
+/// listing, 1.3 s for 40,000 listings), and the list, the detail page and the summary of the source directory all
+/// start with it. They do not wait for it once it has run: the previous object is served while the next one is
+/// computed (<see cref="ReadModelOptions.SourceCountsMaxStaleSeconds"/>), so a count can lag a catalog change by one
+/// computation. The statement carries no time limit on purpose: a limit shorter than the query needs would fail every
+/// computation and with it every request for the directory.</para>
 /// </summary>
-public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache cache)
+public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache cache, IOptions<ReadModelOptions> options)
 {
     public const string CacheKey = "source-facets";
 
@@ -115,7 +122,8 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
     public async Task<SourceFacets> GetAsync(CancellationToken ct)
     {
         var revision = await catalog.CurrentRevisionAsync(ct);
-        return await cache.GetAsync(CacheKey, revision, () => ComputeAsync(CancellationToken.None), ct);
+        var maxStale = TimeSpan.FromSeconds(Math.Max(0, options.Value.SourceCountsMaxStaleSeconds));
+        return await cache.GetOrStaleAsync(CacheKey, revision, () => ComputeAsync(CancellationToken.None), maxStale, ct);
     }
 
     private Task<SourceFacets> ComputeAsync(CancellationToken ct) =>

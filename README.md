@@ -185,6 +185,7 @@ is silent, the Options class.
 | `ReadModels:ProjectionMinRefreshIntervalSeconds` | 60 | Minimum time between background refreshes of the projection. | `ReadModelOptions` |
 | `ReadModels:ProjectionMaxAgeSeconds` | 600 | Refresh the projection at least this often, even without a catalog change. | `ReadModelOptions` |
 | `ReadModels:ProjectionBatchSize` | 5000 | Applications per projection refresh batch. | `ReadModelOptions` |
+| `ReadModels:SourceCountsMaxStaleSeconds` | 600 | The per-source app counts and categories behind `/sources` are one aggregate over every published listing. Once computed they are served for at most this long while a newer computation runs, so source pages do not wait for it after a catalog change; older, a request waits. 0: always wait. | `ReadModelOptions` |
 | `CustomRepos:CacheSizeLimitBytes` | 67108864 (64 MiB) | Upper bound of the `/custom/*` output cache; a larger output is served but not cached. | `CustomRepoOptions` (`src/IPAHub.Application/Publication/Custom/CustomExportService.cs`) |
 | `CustomRepos:CacheSeconds` | 300 | How long one built custom repository is reused within a generation (also its client `max-age`). | `CustomRepoOptions` |
 | `CustomRepos:MaxConcurrentBuilds` | 2 | Custom repository builds at once on a cache miss. | `CustomRepoOptions` |

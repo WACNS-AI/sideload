@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.ReadModels;
@@ -36,6 +38,14 @@ public sealed class ReadModelOptions
 
     /// <summary>Applications per refresh batch (one aggregate query and a diff per batch).</summary>
     public int ProjectionBatchSize { get; set; } = 5000;
+
+    /// <summary>The app counts and categories per source (<see cref="SourceFacets"/>, behind /sources, /sources/{id}
+    /// and /sources/summary) are one aggregate over every published listing (measured: 1.3 s for 40,000 listings on
+    /// the development MySQL server). Once computed they are served for at most this many seconds while a newer
+    /// computation runs (after a catalog change or the cache TTL), so source pages do not wait for it. Under traffic
+    /// the counts lag by about one computation. Older than this (or never computed), a request waits. 0: always wait
+    /// (read-your-writes).</summary>
+    public int SourceCountsMaxStaleSeconds { get; set; } = 600;
 }
 
 /// <summary>
@@ -43,11 +53,16 @@ public sealed class ReadModelOptions
 /// scans per request). A revision change or the TTL invalidates an entry. Concurrent misses for the same key share one
 /// computation, which runs to completion even if the first caller goes away; a failed computation is not cached.
 /// </summary>
-public sealed class ReadModelCache(IOptions<ReadModelOptions> options, TimeProvider clock)
+public sealed class ReadModelCache(IOptions<ReadModelOptions> options, TimeProvider clock, ILogger<ReadModelCache>? logger = null)
 {
     private sealed record Entry(long Revision, DateTimeOffset Expires, Lazy<Task<object>> Value);
 
+    /// <summary>The last answer computed through <see cref="GetOrStaleAsync"/> for a key, whatever its revision.</summary>
+    private sealed record Kept(DateTimeOffset ComputedAt, object Value);
+
+    private readonly ILogger _log = logger ?? NullLogger<ReadModelCache>.Instance;
     private readonly ConcurrentDictionary<string, Entry> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Kept> _kept = new(StringComparer.Ordinal);
 
     internal int Count => _entries.Count;
 
@@ -78,6 +93,48 @@ public sealed class ReadModelCache(IOptions<ReadModelOptions> options, TimeProvi
                 _entries.TryRemove(new KeyValuePair<string, Entry>(key, fresh));
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    /// <see cref="GetAsync"/> for an answer readers should not wait for once there is one. The current answer (same
+    /// revision, not expired) is returned as before. When it is missing, expired or still being computed, the answer
+    /// computed last for <paramref name="key"/> is returned at once if it is at most <paramref name="maxStale"/> old,
+    /// and one computation runs in the background (never two at a time for a key: a revision that moves faster than a
+    /// computation takes does not stack them). With nothing that recent, the caller waits as in <see cref="GetAsync"/>.
+    /// A background computation that fails is logged and not cached: the kept answer is served until it is too old,
+    /// then a caller waits and gets the error. <paramref name="maxStale"/> of zero (or a disabled cache) always waits.
+    /// </summary>
+    public Task<T> GetOrStaleAsync<T>(string key, long revision, Func<Task<T>> factory, TimeSpan maxStale, CancellationToken ct) where T : class
+    {
+        if (options.Value.CacheSeconds <= 0 || maxStale <= TimeSpan.Zero) return GetAsync(key, revision, factory, ct);
+
+        async Task<T> Compute()
+        {
+            var value = await factory();
+            _kept[key] = new Kept(clock.GetUtcNow(), value);
+            return value;
+        }
+
+        var now = clock.GetUtcNow();
+        _entries.TryGetValue(key, out var entry);
+        if (entry is not null && entry.Revision == revision && entry.Expires > now && entry.Value.Value.IsCompletedSuccessfully)
+            return Task.FromResult((T)entry.Value.Value.Result);
+        if (!_kept.TryGetValue(key, out var kept) || now - kept.ComputedAt > maxStale) return GetAsync(key, revision, Compute, ct);
+
+        if (entry is null || entry.Value.Value.IsCompleted) _ = RefreshAsync(key, revision, Compute);
+        return Task.FromResult((T)kept.Value);
+    }
+
+    private async Task RefreshAsync<T>(string key, long revision, Func<Task<T>> compute) where T : class
+    {
+        try
+        {
+            await GetAsync(key, revision, compute, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning(e, "Computing the read model {Key} in the background failed; the previous answer stays in use", key);
         }
     }
 

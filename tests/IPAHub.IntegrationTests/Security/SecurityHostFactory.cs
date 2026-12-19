@@ -32,6 +32,7 @@ public sealed class SecurityHostFactory(MySqlFixture db, IReadOnlyDictionary<str
         builder.UseSetting("Worker:Enabled", "false");
         builder.UseSetting("Publication:BaseUrl", "https://hub.test");
         builder.UseSetting("Admin:InitialPassword", OwnerPassword);
+        builder.UseSetting("ReadModels:SourceCountsMaxStaleSeconds", "0"); // read-your-writes, as in HostFactory
         foreach (var (k, v) in settings ?? new Dictionary<string, string>()) builder.UseSetting(k, v);
         builder.ConfigureServices(s => s.AddSingleton<IStartupFilter, ClientIpFromHeader>());
     }
