@@ -7,7 +7,10 @@
  * The DOM model is deliberately small but strict: an unsupported selector or jQuery method throws instead of quietly
  * doing nothing, and focus follows browser rules (only focusable, connected, visible elements take focus; a focused
  * element that becomes hidden or leaves the document gives focus back to <body>).
- * Used by tests/IPAHub.UnitTests/Web/SiteScriptBehaviourTests.cs.
+ * What a page does not have by default is really absent (storage, clipboard, fetch, bootstrap, document.execCommand):
+ * a scenario asks for each through createPage options, in a mode that works, refuses or throws. Timers of a second or
+ * more (toasts, "Copied", request timeouts) never run by themselves: page.advance(ms) moves that clock.
+ * Used by tests/IPAHub.UnitTests/Web/SiteScriptBehaviourTests.cs and SharedUiBehaviourTests.cs.
  */
 'use strict';
 const fs = require('fs');
@@ -127,7 +130,14 @@ class FakeNode {
   }
   click() { if (!this.disabled) this.dispatch('click'); }
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument.documentElement; }
-  get hidden() { for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (n.classList.contains('d-none')) return true; return false; }
+  get hidden() {
+    for (let n = this; n && n.nodeType === 1; n = n.parentNode) {
+      if (n.classList.contains('d-none')) return true;
+      // A Bootstrap dialog is display: none until it is shown.
+      if (n.classList.contains('modal') && !n.classList.contains('show')) return true;
+    }
+    return false;
+  }
   get focusable() {
     if (this.disabled || this.hasAttribute('disabled')) return false;
     if (this.hasAttribute('tabindex')) return true;
@@ -136,6 +146,10 @@ class FakeNode {
   }
   focus() { if (this.isConnected && !this.hidden && this.focusable) this.ownerDocument._active = this; }
   blur() { if (this.ownerDocument._active === this) this.ownerDocument._active = null; }
+  /* text selection of a field: [start, end], or null when nothing was selected */
+  get selection() { return this._selection || null; }
+  select() { this._selection = [0, this.value.length]; }
+  setSelectionRange(start, end) { this._selection = [start, end]; }
   contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   matches(sel) { return matches(this, sel); }
   querySelector(sel) { return queryAll(this, sel)[0] || null; }
@@ -190,6 +204,7 @@ class FakeDocument {
   createTextNode(text) { return new FakeText(this, text); }
   getElementById(id) { return descendants(this.documentElement).find(n => n.id === id) || null; }
   querySelector(sel) { return queryAll(this.documentElement, sel)[0] || null; }
+  querySelectorAll(sel) { return queryAll(this.documentElement, sel); }
   contains(n) {
     // As in browsers: anything but a node (a selector string, a jQuery object) is a TypeError, not "false".
     if (n !== null && !(n instanceof FakeNode) && !(n instanceof FakeText)) throw new TypeError("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.");
@@ -197,8 +212,15 @@ class FakeDocument {
   }
   get activeElement() { const a = this._active; return a && a.isConnected && !a.hidden ? a : this.body; }
   addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-  removeEventListener() { }
+  removeEventListener(t, fn) { const l = this.listeners[t] || []; const i = l.indexOf(fn); if (i >= 0) l.splice(i, 1); }
   dispatch(type) { (this.listeners[type] || []).slice().forEach(fn => fn.call(this, { type: type, target: this })); }
+  /** As in browsers, for events built by the page itself (new CustomEvent(...)). */
+  dispatchEvent(ev) {
+    if (!ev || typeof ev.type !== 'string') throw new TypeError("Failed to execute 'dispatchEvent': parameter 1 is not of type 'Event'.");
+    ev.target = this;
+    (this.listeners[ev.type] || []).slice().forEach(fn => fn.call(this, ev));
+    return true;
+  }
 }
 
 /** h('ul', { id: 'x', class: 'a b' }, [children or strings]) */
@@ -321,8 +343,50 @@ function readScript(rel) { return fs.readFileSync(path.join(wwwroot, rel), 'utf8
 function settle(ms) { return new Promise(r => setTimeout(r, ms === undefined ? 80 : ms)); }
 
 /**
+ * Web Storage. mode 'memory' works; 'throw' refuses every call (SecurityError, as with storage blocked); 'full' reads
+ * but refuses to write (QuotaExceededError). data is the content, visible to the scenario.
+ */
+function fakeStorage(mode, data) {
+  const refuse = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); };
+  if (mode === 'throw') return { getItem: refuse, setItem: refuse, removeItem: refuse };
+  return {
+    getItem: k => Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null,
+    setItem: (k, v) => {
+      if (mode === 'full') throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      data[k] = String(v);
+    },
+    removeItem: k => { delete data[k]; }
+  };
+}
+
+/** A fetch Response from { status, headers, body }. A HEAD answer never has a body, whatever the server would send. */
+function fakeResponse(spec, method) {
+  spec = spec || {};
+  const headers = {};
+  Object.keys(spec.headers || {}).forEach(k => { headers[k.toLowerCase()] = String(spec.headers[k]); });
+  const status = spec.status === undefined ? 200 : spec.status;
+  const body = method === 'HEAD' || spec.body === undefined || spec.body === null ? ''
+    : typeof spec.body === 'string' ? spec.body : JSON.stringify(spec.body);
+  return {
+    ok: status >= 200 && status < 300,
+    status: status,
+    headers: { get: n => Object.prototype.hasOwnProperty.call(headers, String(n).toLowerCase()) ? headers[String(n).toLowerCase()] : null },
+    json: () => Promise.resolve().then(() => JSON.parse(body)),
+    text: () => Promise.resolve(body)
+  };
+}
+
+/**
  * A fresh page: document, window (the vm global), jQuery subset, the real ui.js, a recording API stub and live-region
  * capture. respond(path, params) returns the API's answer; throw an object with a status to make the call fail.
+ * Optional parts of a browser, each absent unless asked for:
+ *   local / session: 'memory' | 'throw' | 'full' | 'denied' (reading window.localStorage itself throws), with
+ *     localData / sessionData as the initial content (page.local / page.session show the content afterwards);
+ *   clipboard: 'resolve' | 'reject' | 'throw' (page.clipboardWrites records what was written);
+ *   execCommand: true | false | 'throw' (page.execCalls records the focused field at that moment);
+ *   fetch(call, init): returns { status, headers, body }, 'network' (fails) or 'hang' (no answer); page.fetches records;
+ *   bootstrap: true for a Modal that shows and hides (page.modals); toasts: true for the #toast-region;
+ *   prepare(sandbox): last changes before ui.js runs.
  */
 function createPage(opts) {
   opts = opts || {};
@@ -332,6 +396,10 @@ function createPage(opts) {
   const calls = [];
   const announcements = [];
   const windowListeners = {};
+  const longTimers = [];
+  let clock = 0;
+  const local = Object.assign({}, opts.localData), session = Object.assign({}, opts.sessionData);
+  const clipboardWrites = [], execCalls = [], fetches = [], modals = [];
   const url = new URL(opts.url || 'https://sideload.test/');
   const location = { origin: url.origin, pathname: url.pathname, search: url.search, href: url.href };
   const sandbox = {
@@ -340,8 +408,18 @@ function createPage(opts) {
     URLSearchParams: URLSearchParams,
     AbortController: AbortController,
     DOMException: DOMException,
-    setTimeout: setTimeout,
-    clearTimeout: clearTimeout,
+    // Short timers are real. Long ones (a second or more) wait for page.advance().
+    setTimeout: function (fn, ms) {
+      const args = Array.prototype.slice.call(arguments, 2);
+      if (!(ms >= 1000)) return setTimeout.apply(null, [fn, ms].concat(args));
+      const timer = { at: clock + ms, done: false, run: () => fn.apply(null, args) };
+      longTimers.push(timer);
+      return timer;
+    },
+    clearTimeout: function (timer) {
+      if (longTimers.indexOf(timer) >= 0) timer.done = true;
+      else clearTimeout(timer);
+    },
     setInterval: function () { return 0; },
     clearInterval: function () { },
     document: doc,
@@ -355,6 +433,68 @@ function createPage(opts) {
     removeEventListener: function () { }
   };
   sandbox.window = sandbox;
+  sandbox.CustomEvent = function CustomEvent(type, init) {
+    this.type = String(type);
+    this.detail = init && init.detail !== undefined ? init.detail : null;
+  };
+  [['localStorage', opts.local, local], ['sessionStorage', opts.session, session]].forEach(([name, mode, data]) => {
+    if (mode === 'denied') {
+      Object.defineProperty(sandbox, name, { configurable: true, get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });
+    } else if (mode) sandbox[name] = fakeStorage(mode, data);
+  });
+  if (opts.clipboard) {
+    sandbox.navigator.clipboard = {
+      writeText: function (text) {
+        if (opts.clipboard === 'throw') throw new TypeError('writeText is not available');
+        if (opts.clipboard === 'reject') return Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+        clipboardWrites.push(String(text));
+        return Promise.resolve();
+      }
+    };
+  }
+  if (opts.execCommand !== undefined) {
+    doc.execCommand = function (command) {
+      const a = doc.activeElement;
+      execCalls.push({
+        command: command, tag: a.tagName, value: a.value, selection: a.selection, readonly: a.hasAttribute('readonly'),
+        cls: a.className, hidden: a.hidden, insideModal: !!(a.parentNode && a.parentNode.classList && a.parentNode.classList.contains('modal'))
+      });
+      if (opts.execCommand === 'throw') throw new Error('execCommand is not supported');
+      return opts.execCommand;
+    };
+  }
+  if (opts.fetch) {
+    sandbox.fetch = function (target, init) {
+      init = init || {};
+      const parsed = new URL(String(target), url);
+      const call = { method: init.method || 'GET', url: parsed.href, path: parsed.pathname + parsed.search, aborted: false };
+      fetches.push(call);
+      return new Promise(function (resolve, reject) {
+        const abort = () => { call.aborted = true; reject(new DOMException('The operation was aborted.', 'AbortError')); };
+        if (init.signal) {
+          if (init.signal.aborted) { abort(); return; }
+          init.signal.addEventListener('abort', abort, { once: true });
+        }
+        Promise.resolve().then(() => opts.fetch(call, init)).then(spec => {
+          if (spec === 'hang') return;
+          if (spec === 'network') reject(new TypeError('Failed to fetch'));
+          else resolve(fakeResponse(spec, call.method));
+        }, reject);
+      });
+    };
+  }
+  if (opts.bootstrap) {
+    sandbox.bootstrap = {
+      Modal: function Modal(element) {
+        const record = { element: element, shown: 0, hidden: 0 };
+        modals.push(record);
+        // Bootstrap moves focus into the dialog when it opens; closing it leaves focus to the page's own handler.
+        this.show = function () { record.shown++; element.classList.add('show'); element.focus(); element.dispatch('shown.bs.modal'); };
+        this.hide = function () { record.hidden++; element.classList.remove('show'); element.dispatch('hidden.bs.modal'); };
+      }
+    };
+  }
+  if (opts.prepare) opts.prepare(sandbox);
   sandbox.jQuery = makeJQuery(doc, ready);
   sandbox.IPAHub = {
     api: {
@@ -373,9 +513,20 @@ function createPage(opts) {
 
   const live = h('div', { id: 'live-region', 'aria-live': 'polite' });
   doc.body.appendChild(live);
+  if (opts.toasts) doc.body.appendChild(h('div', { id: 'toast-region', class: 'toast-region', 'aria-live': 'polite' }));
 
   const page = {
-    doc, h, sandbox, calls, announcements, location,
+    doc, h, sandbox, calls, announcements, location, local, session, clipboardWrites, execCalls, fetches, modals,
+    /** Moves the clock of the long timers and runs those that are due. */
+    async advance(ms) {
+      clock += ms;
+      longTimers.filter(t => !t.done && t.at <= clock).forEach(t => { t.done = true; t.run(); });
+      await settle();
+    },
+    toasts() {
+      const region = doc.getElementById('toast-region');
+      return region ? region.children.map(t => ({ kind: t.className.replace(/^.*ih-toast-/, ''), text: t.querySelector('.ih-toast-text').textContent })) : [];
+    },
     run(rel) {
       vm.runInContext(readScript(rel), sandbox, { filename: rel });
       return page;
@@ -701,6 +852,692 @@ const scenarios = {
     return out;
   }
 };
+
+/* ---------------- shared UI scenarios (SharedUiBehaviourTests.cs) ---------------- */
+
+/** A plain JSON copy of a value made by the page (objects from the vm context, frozen entries, Dates). */
+function plain(value) { return value === undefined ? null : JSON.parse(JSON.stringify(value)); }
+
+/** What a rejected ui.feeds call carried. */
+function failure(err) {
+  return { name: err && err.name, status: err && err.status, title: err && err.title, detail: err && err.detail, retryAfter: err && err.retryAfter, errors: plain(err && err.errors) };
+}
+
+/** A page with the real api.js (ApiError, parseRetryAfter) on top of the given browser parts. */
+function feedPage(opts) {
+  const page = createPage(Object.assign({ toasts: true, local: 'memory', session: 'memory' }, opts));
+  page.run('js/api.js');
+  return page;
+}
+
+function describeLink(a) {
+  return a ? { text: a.textContent, href: a.getAttribute('href'), cls: a.className, target: a.getAttribute('target'), rel: a.getAttribute('rel') } : null;
+}
+
+/** Everything a test may want to know about a .feed-panel. */
+function describePanel(panel) {
+  const one = sel => panel.querySelector(sel);
+  const select = one('select[data-feed-installer]');
+  const count = one('[data-feed-count]');
+  const input = one('input[data-feed-url]');
+  const label = select ? panel.querySelectorAll('label').find(l => l.getAttribute('for') === select.id) : null;
+  const actions = panel.querySelectorAll('a, button');
+  return {
+    id: panel.id,
+    scope: one('.feed-scope') ? one('.feed-scope').textContent : null,
+    installerLabel: label ? label.textContent : null,
+    options: select ? select.options.map(o => o.value) : null,
+    optionLabels: select ? select.options.map(o => o.textContent) : null,
+    installer: select ? select.value : null,
+    add: describeLink(one('a[data-feed-add]')),
+    noLink: one('.feed-no-link') ? one('.feed-no-link').textContent : null,
+    url: input ? input.value : null,
+    urlReadonly: input ? input.hasAttribute('readonly') : null,
+    urlId: input ? input.id : null,
+    copy: one('button[data-feed-copy]') ? one('button[data-feed-copy]').textContent : null,
+    count: count ? { text: count.textContent, state: count.getAttribute('data-state'), live: count.getAttribute('aria-live'), hidden: count.hidden } : null,
+    help: one('.feed-help') ? one('.feed-help').textContent : null,
+    helpLink: describeLink(one('.feed-help') && one('.feed-help').querySelector('a')),
+    untested: one('.feed-untested') ? { text: one('.feed-untested').textContent, hidden: one('.feed-untested').hidden } : null,
+    json: describeLink(one('a[data-feed-json]')),
+    builder: describeLink(one('a[data-feed-builder]')),
+    addIsFirstAction: actions.length > 0 && actions[0].hasAttribute('data-feed-add')
+  };
+}
+
+function describeQuick(node) {
+  return {
+    cls: node.className,
+    children: node.children.map(c => c.tagName.toLowerCase() + (c.hasAttribute('data-feed-add') ? '[add]' : c.hasAttribute('data-feed-more') ? '[more]' : '')),
+    add: describeLink(node.querySelector('a[data-feed-add]')),
+    more: node.querySelector('button[data-feed-more]').textContent,
+    moreCls: node.querySelector('button[data-feed-more]').className
+  };
+}
+
+Object.assign(scenarios, {
+  /**
+   * ui.js loaded where storage, clipboard, fetch and bootstrap are absent, and where merely reading them throws: no
+   * error either way, nothing touched, and every documented name exported.
+   */
+  async sharedLoad() {
+    const out = {};
+    for (const mode of ['absent', 'throwing']) {
+      const touched = [];
+      let error = null, page = null;
+      try {
+        page = createPage({
+          prepare(sandbox) {
+            if (mode !== 'throwing') return;
+            const guard = (target, name) => Object.defineProperty(target, name, {
+              configurable: true,
+              get() { touched.push(name); throw new Error(name + ' was read while ui.js loaded'); }
+            });
+            ['localStorage', 'sessionStorage', 'fetch', 'bootstrap'].forEach(n => guard(sandbox, n));
+            guard(sandbox.navigator, 'clipboard');
+          }
+        });
+        await page.start();
+      } catch (err) {
+        error = String(err && err.stack || err);
+      }
+      const ui = page ? page.ui : {};
+      out[mode] = {
+        error: error,
+        touched: touched,
+        ui: Object.keys(ui).filter(k => typeof ui[k] === 'function'),
+        installers: Object.keys(ui.installers || {}),
+        feeds: Object.keys(ui.feeds || {}),
+        sourcesState: Object.keys(ui.sourcesState || {}),
+        limits: ui.feeds ? [ui.feeds.MAX_LIMIT, ui.feeds.MAX_SOURCES, ui.feeds.MAX_UPDATED_WITHIN] : null
+      };
+    }
+    return out;
+  },
+
+  /** ui.feeds.normalize / isFiltered / canonical / url for each { installer, filters }. */
+  async feedUrls(input) {
+    const page = createPage();
+    const feeds = page.ui.feeds;
+    return input.cases.map(c => ({
+      normalized: plain(feeds.normalize(c.filters)),
+      filtered: feeds.isFiltered(c.filters),
+      canonical: feeds.canonical(c.filters),
+      url: feeds.url(c.installer, c.filters)
+    }));
+  },
+
+  /** ui.feeds.fromParams for each query string, and toParams / builderHref / fromParams again for each state. */
+  async feedParams(input) {
+    const page = createPage({ url: 'https://sideload.test/builder?installer=ksign&limit=7' });
+    const feeds = page.ui.feeds;
+    return {
+      parsed: input.queries.map(q => plain(feeds.fromParams(new URLSearchParams(q)))),
+      fromString: plain(feeds.fromParams('categories=games&verified=1')),
+      fromPage: plain(feeds.fromParams()),
+      trips: input.states.map(s => {
+        const params = plain(feeds.toParams(s.installer, s.filters));
+        const href = feeds.builderHref(s.filters, s.installer);
+        return {
+          params: params,
+          href: href,
+          back: plain(feeds.fromParams(new URLSearchParams(params))),
+          backFromHref: plain(feeds.fromParams(new URLSearchParams(href.split('?')[1] || '')))
+        };
+      })
+    };
+  },
+
+  /** The installer registry and the remembered installer under each kind of storage. */
+  async installers() {
+    const out = {};
+    const events = page => {
+      const seen = [];
+      page.doc.addEventListener('ih:installer', ev => seen.push(ev.detail.key));
+      return seen;
+    };
+
+    let page = createPage({ local: 'memory' });
+    let seen = events(page);
+    let i = page.ui.installers;
+    out.all = plain(i.all);
+    out.get = { known: plain(i.get('feather')), unknown: i.get('nope'), inherited: i.get('constructor') };
+    out.label = { known: i.label('sidestore'), unknown: i.label('nope') };
+    out.memory = {
+      before: i.preferred(),
+      orderedBefore: i.ordered().map(e => e.key),
+      rememberUnknown: i.remember('nope'),
+      rememberLabel: i.remember('SideStore'),
+      storedAfterUnknown: plain(page.local),
+      remember: i.remember('sidestore'),
+      stored: page.local['ih-installer'],
+      preferred: i.preferred(),
+      ordered: i.ordered().map(e => e.key),
+      second: i.remember('ksign'),
+      preferredSecond: i.preferred()
+    };
+    i.forget();
+    out.memory.afterForget = { preferred: i.preferred(), stored: plain(page.local) };
+    out.memory.events = seen;
+
+    page = createPage({ local: 'memory', localData: { 'ih-installer': 'SideStore', other: 'kept' } });
+    out.junk = { preferred: page.ui.installers.preferred(), stored: plain(page.local), ordered: page.ui.installers.ordered().map(e => e.key) };
+
+    for (const mode of ['throw', 'denied', 'full', 'none']) {
+      page = createPage(mode === 'none' ? {} : { local: mode, localData: mode === 'full' ? { 'ih-installer': 'feather' } : {} });
+      seen = events(page);
+      i = page.ui.installers;
+      let error = null;
+      const result = {};
+      try {
+        result.preferred = i.preferred();
+        result.remember = i.remember('altstore');
+        result.preferredAfter = i.preferred();
+        result.ordered = i.ordered().map(e => e.key)[0];
+        i.forget();
+      } catch (err) {
+        error = String(err);
+      }
+      result.error = error;
+      result.events = seen;
+      out[mode] = result;
+    }
+    return out;
+  },
+
+  /** ui.feeds.addLink / ui.repositoryAddLink for every installer and for what must be refused. */
+  async addLinks(input) {
+    const page = createPage({ local: 'memory' });
+    const ui = page.ui;
+    const out = {};
+    out.links = input.installers.map(key => ({
+      key: key,
+      https: describeLink(ui.feeds.addLink(key, input.url)),
+      http: describeLink(ui.feeds.addLink(key, input.url.replace('https://', 'http://'))),
+      legacy: describeLink(ui.repositoryAddLink(key, input.url))
+    }));
+    out.refused = input.refused.map(value => ui.feeds.addLink('altstore', value) === null && ui.repositoryAddLink('sidestore', value) === null);
+    out.unknownInstaller = ui.feeds.addLink('nope', input.url);
+    out.inheritedName = ui.feeds.addLink('constructor', input.url);
+    const custom = ui.feeds.addLink('sidestore', input.url, { cls: 'btn btn-link', scope: 'published apps from Example Repo' });
+    out.custom = { cls: custom.className, text: custom.textContent, hidden: custom.querySelector('.visually-hidden').textContent };
+    const seen = [];
+    page.doc.addEventListener('ih:installer', ev => seen.push(ev.detail.key));
+    custom.click();
+    out.click = { stored: page.local['ih-installer'], events: seen };
+    return out;
+  },
+
+  /** ui.copy and ui.copyField with each combination of Clipboard API and execCommand. */
+  async copy() {
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(String(reason));
+    process.on('unhandledRejection', onUnhandled);
+    const out = {};
+
+    async function run(name, opts, act) {
+      const page = createPage(Object.assign({ toasts: true }, opts));
+      const field = page.h('input', { id: 'field', type: 'text', readonly: true, value: 'https://sideload.test/custom/sidestore.json' });
+      const elsewhere = page.h('button', { id: 'elsewhere', type: 'button' }, ['Elsewhere']);
+      page.doc.body.appendChild(page.h('main', {}, [elsewhere, field]));
+      elsewhere.focus();
+      let threw = null, result;
+      try {
+        result = await (act ? act(page, field) : page.ui.copy('some text', { input: field }));
+      } catch (err) {
+        threw = String(err);
+      }
+      await settle();
+      out[name] = {
+        result: result === undefined ? null : result,
+        threw: threw,
+        toasts: page.toasts(),
+        live: page.text('live-region'),
+        written: page.clipboardWrites,
+        exec: page.execCalls,
+        active: page.describeActive(),
+        fieldSelection: field.selection,
+        buffersLeft: page.doc.querySelectorAll('.copy-buffer').length
+      };
+      return page;
+    }
+
+    await run('clipboardApi', { clipboard: 'resolve', execCommand: true });
+    await run('rejectedThenLegacy', { clipboard: 'reject', execCommand: true });
+    await run('throwsThenLegacy', { clipboard: 'throw', execCommand: true });
+    await run('absentThenLegacy', { execCommand: true });
+    await run('bothFail', { clipboard: 'reject', execCommand: false });
+    await run('legacyThrows', { clipboard: 'reject', execCommand: 'throw' });
+    await run('nothingAvailable', {});
+    await run('failWithoutInput', { execCommand: false }, page => page.ui.copy('some text'));
+    await run('legacyInsideDialog', { execCommand: true }, async page => {
+      const inside = page.h('button', { id: 'inside', type: 'button' }, ['Copy']);
+      page.doc.body.appendChild(page.h('div', { class: 'modal show', tabindex: '-1' }, [inside]));
+      inside.focus();
+      return page.ui.copy('from a dialog');
+    });
+
+    // copyField: the button's text after success and after the 2 seconds, and after a failure.
+    async function field(name, opts) {
+      const labels = [];
+      const page = await run(name, opts, async (p) => {
+        const group = p.ui.copyField('repo-url', 'Repository URL', 'https://sideload.test/repo.json');
+        p.doc.body.appendChild(group);
+        const button = group.querySelector('button');
+        out[name + 'Dom'] = { cls: group.className, children: group.children.map(c => c.tagName), inputId: group.children[0].id, readonly: group.children[0].hasAttribute('readonly') };
+        labels.push(button.textContent);
+        button.focus();
+        button.click();
+        await settle();
+        labels.push(button.textContent);
+        await p.advance(1999);
+        labels.push(button.textContent);
+        await p.advance(1);
+        labels.push(button.textContent);
+        return null;
+      });
+      out[name].labels = labels;
+      out[name].inputSelection = page.doc.getElementById('repo-url').selection;
+    }
+    await field('fieldCopied', { clipboard: 'resolve' });
+    await field('fieldFailed', { clipboard: 'reject', execCommand: false });
+
+    await settle();
+    process.removeListener('unhandledRejection', onUnhandled);
+    out.unhandled = unhandled;
+    return out;
+  },
+
+  /** ui.feeds.info and ui.feeds.preview against scripted answers. */
+  async feedNetwork() {
+    const out = {};
+    const base = 'https://sideload.test';
+    const problem = (status, title, detail, extra) => ({
+      status: status,
+      headers: Object.assign({ 'Content-Type': 'application/problem+json' }, extra && extra.headers),
+      body: Object.assign({ title: title, status: status, detail: detail }, extra && extra.body)
+    });
+
+    async function run(name, fetch, act, url) {
+      const page = feedPage({ fetch: fetch });
+      const ctrl = new AbortController();
+      let result;
+      const promise = act(page, url || base + '/custom/altstore.json', ctrl).then(v => { result = { ok: plain(v) }; }, e => { result = { error: failure(e) }; });
+      await settle();
+      if (!result) {
+        await page.advance(19999);
+        result = result || null;
+        out[name + 'WaitedForTimeout'] = !result;
+        await page.advance(1);
+      }
+      await promise;
+      out[name] = Object.assign(result, { requests: page.fetches.map(f => f.method + ' ' + f.path + (f.aborted ? ' (aborted)' : '')) });
+    }
+    const info = (page, url, ctrl) => page.ui.feeds.info(url, ctrl.signal);
+    const preview = (page, url, ctrl) => page.ui.feeds.preview(url, ctrl.signal);
+
+    await run('infoHeaders', () => ({ headers: { 'X-Entries': '12', 'X-Generation': 'gen-7', 'Last-Modified': 'Fri, 18 Dec 2026 10:00:00 GMT', 'Content-Length': '345' }, body: { apps: [] } }), info);
+    await run('infoBare', () => ({ status: 200 }), info);
+    await run('infoNotFound', () => problem(404, 'Unknown installer', 'Unknown installer. Supported: altstore.'), info);
+    await run('infoRateLimited', () => problem(429, 'Too many requests', 'Slow down.', { headers: { 'Retry-After': '7' } }), info);
+    await run('infoNoPublication', () => problem(503, 'No publication yet', 'The first catalog has not been published.'), info);
+    await run('infoUnavailable', () => problem(503, 'Temporarily unavailable', 'Try again shortly.', { headers: { 'Retry-After': '5' } }), info);
+    await run('infoRecovers', call => call.method === 'HEAD' ? problem(503, 'Temporarily unavailable', '') : { headers: { 'X-Entries': '4', 'X-Generation': 'gen-8' }, body: { apps: [1, 2, 3, 4] } }, info);
+    await run('infoNetwork', () => 'network', info);
+    await run('infoTimeout', () => 'hang', info);
+    await run('infoAborted', () => 'hang', (page, url, ctrl) => { const p = page.ui.feeds.info(url, ctrl.signal); ctrl.abort(); return p; });
+    await run('infoOtherOrigin', () => ({ status: 200 }), info, 'https://elsewhere.example/custom/altstore.json');
+    await run('infoNotAUrl', () => ({ status: 200 }), info, 'javascript:alert(1)');
+
+    const apps = [];
+    for (let n = 1; n <= 25; n++) apps.push(n === 2 ? { name: 5 } : n === 3 ? { bundleIdentifier: 'no.name' } : { name: n === 1 ? 'Café ☕ 😀' : 'App ' + n });
+    const altstore = { name: 'Sideload', apps: apps };
+    await run('previewApps', () => ({ body: altstore }), preview);
+    out.previewApps.expected = { excerpt: JSON.stringify(altstore, null, 2), bytes: Buffer.byteLength(JSON.stringify(altstore), 'utf8') };
+    await run('previewHeaders', () => ({ headers: { 'X-Entries': '7', 'Content-Length': '99' }, body: altstore }), preview);
+    const big = { name: 'Big', apps: [] };
+    for (let n = 0; n < 400; n++) big.apps.push({ name: 'Application number ' + n, bundleIdentifier: 'com.example.app' + n });
+    await run('previewLong', () => ({ body: big }), preview);
+    out.previewLong.ok.excerptLength = out.previewLong.ok.excerpt.length;
+    out.previewLong.ok.excerptIsPrefix = JSON.stringify(big, null, 2).indexOf(out.previewLong.ok.excerpt) === 0;
+    delete out.previewLong.ok.excerpt;
+    await run('previewNoApps', () => ({ body: { META: { repoName: 'Sideload' }, Tweaked: [{ name: 'One' }] } }), preview);
+    await run('previewNotJson', () => ({ body: 'plain text' }), preview);
+    await run('previewInvalid', () => problem(400, 'Invalid custom repository filter', '', { body: { errors: { limit: ['Must be a whole number from 1 to 1000.'] } } }), preview);
+    await run('previewNoPublication', () => problem(503, 'No publication yet', 'The first catalog has not been published.'), preview);
+    return out;
+  }
+});
+
+Object.assign(scenarios, {
+  /** ui.feeds.panel: hooks, installer changes, the count line for each kind of answer, options and events. */
+  async feedPanel() {
+    const out = {};
+    const entries = n => () => ({ headers: n === null ? {} : { 'X-Entries': String(n) } });
+    const requests = page => page.fetches.map(f => f.method + ' ' + f.path + (f.aborted ? ' (aborted)' : ''));
+    const mount = (page, opts) => {
+      const panel = page.ui.feeds.panel(Object.assign({ filters: { sources: [12] }, scope: 'published apps from Example Repo', idPrefix: 'sf' }, opts));
+      page.doc.body.appendChild(page.h('section', { id: 'source-feed' }, [panel]));
+      return panel;
+    };
+    const choose = async (panel, key) => {
+      const select = panel.querySelector('select[data-feed-installer]');
+      select.value = key;
+      select.dispatch('change');
+      await settle();
+    };
+
+    // Nothing remembered: every hook, then installer changes.
+    let page = feedPage({ fetch: entries(3) });
+    const seen = [];
+    page.doc.addEventListener('ih:installer', ev => seen.push(ev.detail.key));
+    let panel = mount(page);
+    out.checking = describePanel(panel).count;
+    await settle();
+    out.first = describePanel(panel);
+    out.firstStored = plain(page.local);
+    out.cls = panel.className;
+    await choose(panel, 'sidestore');
+    out.sidestore = describePanel(panel);
+    out.sidestoreStored = page.local['ih-installer'];
+    await choose(panel, 'feather');
+    out.feather = describePanel(panel);
+    await choose(panel, 'esign');
+    out.esign = describePanel(panel);
+    await choose(panel, 'scarlet');
+    out.scarlet = describePanel(panel);
+    out.events = seen.slice();
+    out.requests = requests(page);
+    // Another control remembers an installer: the block follows it.
+    page.ui.installers.remember('ksign');
+    await settle();
+    out.followed = describePanel(panel);
+    page.ui.installers.forget();
+    await settle();
+    out.afterForget = describePanel(panel).installer;
+
+    // The count line.
+    async function count(name, fetch) {
+      const p = feedPage({ fetch: fetch, localData: { 'ih-installer': 'sidestore' } });
+      const node = mount(p);
+      await settle();
+      const d = describePanel(node);
+      out[name] = { count: d.count, add: d.add, requests: requests(p) };
+    }
+    await count('one', entries(1));
+    await count('many', entries(1000));
+    await count('empty', entries(0));
+    await count('unknown', entries(null));
+    await count('network', () => 'network');
+    await count('rateLimited', () => ({ status: 429, headers: { 'Retry-After': '3' } }));
+    await count('serverError', () => ({ status: 500 }));
+    await count('noPublication', () => ({ status: 503, headers: { 'Content-Type': 'application/problem+json' }, body: { title: 'No publication yet', status: 503 } }));
+    await count('unavailable', () => ({ status: 503, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': '5' }, body: { title: 'Temporarily unavailable', status: 503 } }));
+
+    // A check overtaken by an installer change is aborted and never reported as a failure.
+    page = feedPage({ fetch: call => call.path.indexOf('/altstore') >= 0 ? 'hang' : entries(5)() });
+    panel = mount(page);
+    await settle();
+    const whileWaiting = describePanel(panel).count;
+    await choose(panel, 'livecontainer');
+    out.overtaken = { whileWaiting: whileWaiting, count: describePanel(panel).count, requests: requests(page) };
+
+    // The remembered installer is selected; opts.installer wins without being stored.
+    page = feedPage({ fetch: entries(2), localData: { 'ih-installer': 'livecontainer' } });
+    panel = mount(page);
+    await settle();
+    out.remembered = describePanel(panel);
+    page = feedPage({ fetch: entries(2), localData: { 'ih-installer': 'livecontainer' } });
+    panel = mount(page, { installer: 'ksign' });
+    await settle();
+    out.override = { installer: describePanel(panel).installer, add: describePanel(panel).add, stored: page.local['ih-installer'] };
+    panel.querySelector('a[data-feed-add]').click();
+    await settle();
+    out.override.storedAfterAddClick = page.local['ih-installer'];
+    out.override.requests = requests(page);
+
+    // Options: no builder link, no count, no filters; then filters the server would reject.
+    page = feedPage({ fetch: entries(2) });
+    panel = mount(page, { builderLink: false, count: false, filters: {}, scope: 'every published app', idPrefix: 'all' });
+    await settle();
+    out.plain = Object.assign(describePanel(panel), { requests: requests(page) });
+    page = feedPage({ fetch: entries(2) });
+    panel = mount(page, { filters: { limit: 5000 } });
+    await settle();
+    out.invalid = Object.assign(describePanel(panel), {
+      requests: requests(page),
+      invalidText: panel.querySelector('.feed-invalid') ? panel.querySelector('.feed-invalid').textContent : null,
+      copyDisabled: panel.querySelector('button[data-feed-copy]').disabled
+    });
+
+    // Storage that refuses: nothing is remembered and nothing throws.
+    page = feedPage({ fetch: entries(2), local: 'throw' });
+    panel = mount(page);
+    await settle();
+    await choose(panel, 'sidestore');
+    out.noStorage = { installer: describePanel(panel).installer, add: describePanel(panel).add, preferred: page.ui.installers.preferred() };
+
+    // Served over plain http (a development host): Feather and KSign take https only, and the block says so.
+    page = feedPage({ fetch: entries(2), url: 'http://sideload.test/source/12', localData: { 'ih-installer': 'feather' } });
+    panel = mount(page);
+    await settle();
+    out.plainHttp = { feather: describePanel(panel) };
+    await choose(panel, 'altstore');
+    out.plainHttp.altstore = describePanel(panel);
+
+    // Copy in the block: Clipboard API, and both paths failing.
+    page = feedPage({ fetch: entries(2), clipboard: 'resolve' });
+    panel = mount(page);
+    await settle();
+    panel.querySelector('button[data-feed-copy]').click();
+    await settle();
+    out.copied = { written: page.clipboardWrites, button: panel.querySelector('button[data-feed-copy]').textContent, toasts: page.toasts() };
+    page = feedPage({ fetch: entries(2), clipboard: 'reject', execCommand: false });
+    panel = mount(page);
+    await settle();
+    panel.querySelector('button[data-feed-copy]').focus();
+    panel.querySelector('button[data-feed-copy]').click();
+    await settle();
+    out.copyFailed = { active: page.describeActive(), selection: panel.querySelector('input[data-feed-url]').selection, toasts: page.toasts(), live: page.text('live-region') };
+    return out;
+  },
+
+  /** ui.feeds.dialog: built on the first show, labelled, checks the feed each time it opens, returns focus. */
+  async feedDialog() {
+    const page = feedPage({ fetch: () => ({ headers: { 'X-Entries': '9' } }), bootstrap: true, localData: { 'ih-installer': 'sidestore' } });
+    const opener = page.h('button', { id: 'opener', type: 'button' }, ['Add feed']);
+    page.doc.body.appendChild(page.h('main', {}, [opener]));
+    const dialog = page.ui.feeds.dialog({ filters: { categories: ['games'] }, scope: 'published games', idPrefix: 'dlg' });
+    const out = { before: { modals: page.doc.querySelectorAll('.modal').length, requests: page.fetches.length, keys: Object.keys(dialog) } };
+    opener.focus();
+    dialog.show();
+    await settle();
+    const modal = page.doc.querySelector('.modal');
+    const title = page.doc.getElementById(modal.getAttribute('aria-labelledby'));
+    out.open = {
+      modals: page.doc.querySelectorAll('.modal').length,
+      role: modal.getAttribute('role'),
+      title: title ? title.textContent : null,
+      titleTag: title ? title.tagName : null,
+      fullscreen: !!modal.querySelector('.modal-fullscreen-sm-down'),
+      closeLabel: modal.querySelector('.btn-close').getAttribute('aria-label'),
+      panel: describePanel(modal.querySelector('.feed-panel')),
+      shown: page.modals[0].shown,
+      focusInside: modal.contains(page.doc.activeElement),
+      requests: page.fetches.length
+    };
+    modal.querySelector('.btn-close').focus();
+    modal.classList.remove('show');
+    modal.dispatch('hidden.bs.modal');
+    out.closed = { active: page.describeActive() };
+    // While the dialog is closed its block does not check the feed when the installer changes elsewhere.
+    page.ui.installers.remember('altstore');
+    await settle();
+    out.closed.requests = page.fetches.length;
+    opener.focus();
+    dialog.show();
+    await settle();
+    out.reopened = {
+      modals: page.doc.querySelectorAll('.modal').length,
+      built: page.modals.length,
+      shown: page.modals[0].shown,
+      requests: page.fetches.map(f => f.method + ' ' + f.path),
+      installer: describePanel(modal.querySelector('.feed-panel')).installer
+    };
+    // The opener is gone when the dialog closes: nothing throws and focus is not forced anywhere.
+    opener.remove();
+    modal.classList.remove('show');
+    modal.dispatch('hidden.bs.modal');
+    out.openerGone = { active: page.describeActive() };
+    return out;
+  },
+
+  /** ui.feeds.quick: the direct link only with a remembered installer that has an add link; follows 'ih:installer'. */
+  async feedQuick() {
+    const out = {};
+    const make = (page, opts) => {
+      const node = page.ui.feeds.quick(Object.assign({ filters: { sources: [12] }, scope: 'published apps from Example Repo', name: 'Example Repo', idPrefix: 'q12', direct: true }, opts));
+      page.doc.body.appendChild(page.h('article', { class: 'source-card' }, [node]));
+      return node;
+    };
+    const fetch = () => ({ headers: { 'X-Entries': '2' } });
+
+    out.nothingRemembered = describeQuick(make(feedPage({ fetch: fetch }), {}));
+    out.remembered = describeQuick(make(feedPage({ fetch: fetch, localData: { 'ih-installer': 'sidestore' } }), {}));
+    out.rememberedWithoutScheme = describeQuick(make(feedPage({ fetch: fetch, localData: { 'ih-installer': 'esign' } }), {}));
+    out.notDirect = describeQuick(make(feedPage({ fetch: fetch, localData: { 'ih-installer': 'sidestore' } }), { direct: false }));
+    out.noName = describeQuick(make(feedPage({ fetch: fetch, localData: { 'ih-installer': 'sidestore' } }), { name: undefined }));
+    out.noStorage = describeQuick(make(feedPage({ fetch: fetch, local: 'denied' }), {}));
+
+    // Follows the remembered installer, keeping the button (a dialog returns focus to it).
+    const page = feedPage({ fetch: fetch, bootstrap: true });
+    const node = make(page, {});
+    const other = make(page, { idPrefix: 'q15', name: 'Other Repo', filters: { sources: [15] } });
+    const more = node.querySelector('button[data-feed-more]');
+    const steps = [];
+    const step = (name) => steps.push(Object.assign({ step: name, sameButton: node.querySelector('button[data-feed-more]') === more, other: describeQuick(other).children }, describeQuick(node)));
+    step('start');
+    page.ui.installers.remember('altstore');
+    step('altstore');
+    const link = node.querySelector('a[data-feed-add]');
+    link.click(); // remembers the same installer: the link being followed must stay in the document
+    step('clicked');
+    steps[steps.length - 1].sameLink = node.querySelector('a[data-feed-add]') === link && link.isConnected;
+    page.ui.installers.remember('ksign');
+    step('ksign');
+    page.ui.installers.remember('scarlet');
+    step('scarlet');
+    page.ui.installers.forget();
+    step('forgotten');
+    out.steps = steps;
+    out.requestsBeforeDialog = page.fetches.length;
+
+    // The button opens the dialog for this row's feed, and focus returns to the button.
+    page.ui.installers.remember('sidestore');
+    more.focus();
+    more.click();
+    await settle();
+    const modal = page.doc.querySelector('.modal');
+    out.dialog = {
+      modals: page.doc.querySelectorAll('.modal').length,
+      panel: describePanel(modal.querySelector('.feed-panel')),
+      requests: page.fetches.map(f => f.method + ' ' + f.path)
+    };
+    // Choosing another installer in the dialog updates the row behind it.
+    const select = modal.querySelector('select[data-feed-installer]');
+    select.value = 'livecontainer';
+    select.dispatch('change');
+    await settle();
+    out.dialog.rowAfterChange = describeQuick(node);
+    modal.classList.remove('show');
+    modal.dispatch('hidden.bs.modal');
+    out.dialog.focusBackOnButton = page.doc.activeElement === more;
+    more.click();
+    await settle();
+    out.dialog.modalsAfterSecondOpen = page.doc.querySelectorAll('.modal').length;
+    return out;
+  },
+
+  /** ui.sourcesState: reading the filters from a URL, and the stored way back to the list. */
+  async sourcesState(input) {
+    const page = createPage({ url: 'https://sideload.test/sources?q=repo&status=active', session: 'memory' });
+    const state = page.ui.sourcesState;
+    const out = { read: input.queries.map(q => plain(state.read(new URLSearchParams(q)))) };
+    out.readPage = plain(state.read());
+    out.readString = plain(state.read('?trust=unreviewed'));
+    out.returnBefore = state.returnHref();
+    out.remember = state.remember();
+    out.stored = page.session['ih-sources-return'];
+    out.returnAfter = state.returnHref();
+    out.returns = input.stored.map(value => { page.session['ih-sources-return'] = value; return state.returnHref(); });
+
+    const elsewhere = createPage({ url: 'https://sideload.test/source/5?category=games', session: 'memory' });
+    out.elsewhere = { remember: elsewhere.ui.sourcesState.remember(), stored: plain(elsewhere.session) };
+    const bare = createPage({ url: 'https://sideload.test/sources/', session: 'memory' });
+    out.bare = { remember: bare.ui.sourcesState.remember(), stored: bare.session['ih-sources-return'] };
+    out.failing = ['throw', 'denied', 'none'].map(mode => {
+      const p = createPage(Object.assign({ url: 'https://sideload.test/sources?q=x' }, mode === 'none' ? {} : { session: mode }));
+      return { remember: p.ui.sourcesState.remember(), returnHref: p.ui.sourcesState.returnHref() };
+    });
+    return out;
+  },
+
+  /** ui.pickVariant for each { variants, wanted } and ui.hashAgreement for each list of links. */
+  async variants(input) {
+    const page = createPage();
+    return {
+      picks: input.picks.map(c => { const v = page.ui.pickVariant(c.variants, c.wanted); return v ? v.id : null; }),
+      notAList: page.ui.pickVariant(null, 1),
+      hashes: input.hashes.map(d => page.ui.hashAgreement(d)),
+      hashNotAList: page.ui.hashAgreement(null)
+    };
+  },
+
+  /** Badges, labels, the legend, times and app cards. */
+  async labels() {
+    const page = createPage();
+    const ui = page.ui;
+    const badge = b => b ? { text: b.textContent, cls: b.className, icon: b.querySelector('i') ? b.querySelector('i').getAttribute('data-lucide') : null, title: b.getAttribute('title') } : null;
+    const legend = ui.labelLegend('label-legend');
+    const when = new Date(Date.now() - 3 * 3600 * 1000);
+    const node = n => ({ tag: n.tagName, text: n.textContent, datetime: n.getAttribute('datetime'), title: n.getAttribute('title') });
+    const card = (a, opts) => {
+      const c = ui.appCard(Object.assign(app(7, 'Seven'), a), opts);
+      return { badges: c.querySelectorAll('.ih-badge').map(b => b.textContent), meta: c.querySelectorAll('li').map(li => li.textContent), href: c.querySelector('a').getAttribute('href') };
+    };
+    return {
+      status: ['Active', 'Degraded', 'Offline', 'PendingReview', null].map(s => badge(ui.statusBadge(s))),
+      trust: ['PublisherVerified', 'CommunityReviewed', 'Unreviewed'].map(t => badge(ui.trustBadge(t))),
+      verified: [undefined, 'source', 'build', 'other', 'constructor'].map(k => badge(ui.verifiedBadge(k))),
+      rights: ['Permitted', 'Unknown', 'Disputed', null, undefined].map(r => badge(ui.rightsBadge(r))),
+      modification: ['Original', 'OpenSource', 'Modified', 'Unknown', null, undefined, 'Weird'].map(m => ui.modificationLabel(m)),
+      channel: ['Beta', 'Nightly', 'Stable', 'beta', 'Alpha', '', null, undefined].map(c => ui.channelLabel(c)),
+      legend: {
+        tag: legend.tagName, id: legend.id, cls: legend.className, open: legend.hasAttribute('open'),
+        summary: legend.querySelector('summary').textContent,
+        terms: legend.querySelectorAll('dt').map(t => t.textContent),
+        text: legend.textContent,
+        links: legend.querySelectorAll('a').map(a => a.getAttribute('href'))
+      },
+      time: {
+        none: node(ui.time(null, undefined, 'No successful fetch yet')),
+        nonePrefixed: node(ui.time(null, 'Updated', 'Never updated')),
+        prefix: node(ui.time(null, 'Updated')),
+        bare: node(ui.time(undefined)),
+        invalid: node(ui.time('not a date', undefined, 'No successful fetch yet')),
+        value: node(ui.time(when, 'checked', 'No successful fetch yet')),
+        iso: when.toISOString()
+      },
+      exact: { none: ui.exactTime(null), invalid: ui.exactTime('nope'), value: ui.exactTime('2026-12-18T10:00:00Z') },
+      cards: {
+        verified: card({ verified: true }),
+        verifiedHidden: card({ verified: true }, { verified: false }),
+        unverified: card({ verified: false }, {}),
+        note: card({ verified: true }, { note: 'Also in 2 other sources' })
+      }
+    };
+  }
+});
 
 (async function main() {
   const chunks = [];
