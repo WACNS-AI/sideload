@@ -366,7 +366,11 @@ public sealed partial class StaticSiteTests
                      "if (type !== 'back_forward') return null;",
                      "view.search !== window.location.search",
                      "limit = Math.max(PAGE_SIZE, Math.min(RESTORE_LIMIT, view.count));",
-                     "if (view) window.scrollTo(0, view.y);",
+                     "if (view) restoreScroll(view.y);",
+                     "window.scrollTo(0, y);",
+                     // The summary can land after the scroll and move the rows: the position is put right once, if untouched.
+                     "restored = summarySettled ? null : { y: y, at: at, inList: at - listTop() };",
+                     "correctRestoredScroll();",
                      "window.addEventListener('pagehide', rememberView);",
                      "$list.on('click', '.source-card-title a', rememberView);",
                      "window.addEventListener('pageshow', function (e) { if (e.persisted) renderSelection(); });",

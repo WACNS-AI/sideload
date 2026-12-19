@@ -24,7 +24,7 @@
   var cursor = null, loaded = 0, matching = null;
   var listSettled = false, summarySettled = false;
   var controller = null, debounce = null, typing = false;
-  var facets = null, selection = [], lastBox = null;
+  var facets = null, selection = [], lastBox = null, restored = null;
   var form, $list, $more;
 
   /* ---------- session storage (failure means "nothing stored") ---------- */
@@ -64,7 +64,8 @@
     });
   }
 
-  /** byStatus from the summary, or null: no counts (loading, or the summary failed). "All" is the sum. */
+  /** byStatus from the summary, or null: no counts (the summary failed). "All" is the sum. While a new summary is on
+      its way the previous counts stay, so the chip row does not change height twice. */
   function renderChipCounts(byStatus) {
     var counts = {}, total = 0;
     (byStatus || []).forEach(function (facet) {
@@ -294,6 +295,7 @@
       renderCategories();
       summarySettled = true;
       renderSummary();
+      correctRestoredScroll();
     }
     IH.api.get('/sources/summary', filterQuery(), signal).then(settle, function (err) {
       if (!IH.api.isAbort(err)) settle(null);
@@ -315,10 +317,10 @@
       matching = null;
       listSettled = false;
       summarySettled = false;
+      restored = null;
       if (view) limit = Math.max(PAGE_SIZE, Math.min(RESTORE_LIMIT, view.count));
       showSkeleton(6);
       $more.addClass('d-none');
-      renderChipCounts(null);
       setSummary('Loading sources…', false);
       loadSummary(controller.signal);
     } else {
@@ -340,8 +342,8 @@
       ui.icons();
       $more.toggleClass('d-none', !cursor).prop('disabled', false).removeAttr('aria-busy');
       if (settleFocus) settleFocus(!!cursor, $list.children('.source-card')[before], '#result-summary');
-      if (view) window.scrollTo(0, view.y);
       renderSummary();
+      if (view) restoreScroll(view.y);
     }, function (err) {
       if (IH.api.isAbort(err) || signal.aborted) return;
       $more.prop('disabled', false).removeAttr('aria-busy');
@@ -364,6 +366,29 @@
       count: $list.children('.source-card').length,
       y: Math.max(0, Math.round(window.scrollY || 0))
     }));
+  }
+
+  function listTop() {
+    return Math.round($list[0].getBoundingClientRect().top + window.scrollY);
+  }
+
+  /** Scrolls to the stored position once the rows are in the DOM. The position was measured with the summary on the
+      page; if the summary is still on its way, the chip row can grow a line when it lands and move the rows. */
+  function restoreScroll(y) {
+    window.scrollTo(0, y);
+    var at = Math.round(window.scrollY);
+    restored = summarySettled ? null : { y: y, at: at, inList: at - listTop() };
+  }
+
+  /** The summary landed after a restored scroll: go to the stored position again in the final layout, unless the
+      reader scrolled meanwhile. Untouched means still at the same place, or moved along with the rows by the
+      browser (scroll anchoring). */
+  function correctRestoredScroll() {
+    var was = restored;
+    restored = null;
+    if (!was) return;
+    var now = Math.round(window.scrollY);
+    if (Math.abs(now - was.at) <= 1 || Math.abs(now - listTop() - was.inList) <= 1) window.scrollTo(0, was.y);
   }
 
   /** { count, y } when this load is a Back/Forward navigation to the address the view was stored for; else null. */
