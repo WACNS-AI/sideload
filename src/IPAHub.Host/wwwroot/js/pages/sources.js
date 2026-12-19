@@ -22,7 +22,7 @@
 
   var state = { q: '', status: '', trust: '', category: '', sort: '' };
   var cursor = null, loaded = 0, matching = null;
-  var listSettled = false, summarySettled = false;
+  var listSettled = false, summarySettled = false, announced = null;
   var controller = null, debounce = null, typing = false;
   var facets = null, selection = [], lastBox = null, restored = null;
   var form, $list, $more;
@@ -205,12 +205,15 @@
     return 'Showing ' + fmt.number(loaded) + (loaded === 1 ? ' source.' : ' sources.') + (cursor ? ' More available.' : '');
   }
 
-  /** Called when the rows and when the summary arrive, in either order. With rows on the page the line waits for the
-      summary to answer or fail, so it is written and announced once, with the total when there is one. */
+  /** Called when the rows and when the summary arrive, in either order. The line always says what is on the page: if
+      the rows are first it is written without the total, and rewritten when the summary answers or fails. It is
+      announced once per load, in its final wording. */
   function renderSummary() {
     if (!listSettled) return;
-    if (loaded && !summarySettled) return;
-    setSummary(summaryText(), true);
+    var text = summaryText();
+    var settled = !loaded || summarySettled;
+    setSummary(text, settled && text !== announced);
+    if (settled) announced = text;
   }
 
   /* ---------- rows ---------- */
@@ -317,6 +320,7 @@
       matching = null;
       listSettled = false;
       summarySettled = false;
+      announced = null;
       restored = null;
       if (view) limit = Math.max(PAGE_SIZE, Math.min(RESTORE_LIMIT, view.count));
       showSkeleton(6);

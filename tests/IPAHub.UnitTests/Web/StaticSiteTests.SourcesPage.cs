@@ -10,8 +10,8 @@ namespace IPAHub.UnitTests.Web;
 /// </summary>
 public sealed partial class StaticSiteTests
 {
-    private const string SourcesPageScriptPath = "js/pages/sources.js";
-    private const string SourcesPageStylesPath = "css/pages/sources.css";
+    private const string SourcesPage_ScriptPath = "js/pages/sources.js";
+    private const string SourcesPage_StylesPath = "css/pages/sources.css";
 
     private static string SourcesPage_WithoutComments(string code)
     {
@@ -192,7 +192,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_calls_the_shared_functions_and_defines_none_of_them()
     {
-        var js = Script(SourcesPageScriptPath);
+        var js = Script(SourcesPage_ScriptPath);
         foreach (var call in new[]
                  {
                      "ui.sourcesState.read(ui.params())", "ui.sourcesState.remember()", "ui.feeds.quick({", "ui.feeds.builderHref({ sources: selection }, ui.installers.preferred())",
@@ -214,7 +214,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_sends_the_filters_to_both_requests_and_shares_one_abort_controller()
     {
-        var js = Script(SourcesPageScriptPath);
+        var js = Script(SourcesPage_ScriptPath);
         Assert.Contains("return { q: state.q, status: state.status, trust: state.trust, category: state.category };", js, StringComparison.Ordinal);
         Assert.Contains("$.extend(filterQuery(), { sort: state.sort, limit: limit, cursor: cursor || '' })", js, StringComparison.Ordinal);
 
@@ -239,7 +239,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_has_the_exact_summary_and_empty_state_texts()
     {
-        var js = Script(SourcesPageScriptPath);
+        var js = Script(SourcesPage_ScriptPath);
         foreach (var text in new[]
                  {
                      "setSummary('Loading sources…', false);",
@@ -247,6 +247,9 @@ public sealed partial class StaticSiteTests
                      "'Showing ' + fmt.number(loaded) + (loaded === 1 ? ' source.' : ' sources.') + (cursor ? ' More available.' : '')",
                      "return filtersActive() ? 'No sources match these filters.' : 'No sources found.';",
                      "'Sources could not be loaded.'",
+                     // Rows on the page are never described as loading: the line is written when they land and again with the total.
+                     "setSummary(text, settled && text !== announced);",
+                     "var settled = !loaded || summarySettled;",
                      "ui.emptyState($list, 'No sources match these filters', 'Try fewer filters or a different search.', clear);",
                      "ui.emptyState($list, 'No sources found', 'No source has been approved yet.',",
                      "text: 'Clear filters'",
@@ -258,7 +261,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_builds_rows_with_the_contract_hooks()
     {
-        var js = Script(SourcesPageScriptPath);
+        var js = Script(SourcesPage_ScriptPath);
         var row = SourcesPage_Between(js, "function sourceRow(s)", "function showSkeleton(");
         foreach (var part in new[]
                  {
@@ -302,7 +305,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_never_shows_an_app_count_the_api_did_not_send()
     {
-        var code = SourcesPage_WithoutComments(Script(SourcesPageScriptPath));
+        var code = SourcesPage_WithoutComments(Script(SourcesPage_ScriptPath));
         var lines = code.Split('\n').Where(l => l.Contains("publishedAppCount", StringComparison.Ordinal)).ToList();
         // The count is read in one place, behind a type check; null and undefined both become "unknown".
         var line = Assert.Single(lines);
@@ -316,7 +319,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_touches_storage_only_inside_try_blocks()
     {
-        var code = SourcesPage_WithoutComments(Script(SourcesPageScriptPath));
+        var code = SourcesPage_WithoutComments(Script(SourcesPage_ScriptPath));
         Assert.DoesNotContain("localStorage", code, StringComparison.Ordinal);
 
         var storageLines = code.Split('\n').Where(l => l.Contains("sessionStorage", StringComparison.Ordinal)).ToList();
@@ -345,7 +348,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_script_keeps_history_selection_and_restore_rules()
     {
-        var js = Script(SourcesPageScriptPath);
+        var js = Script(SourcesPage_ScriptPath);
         foreach (var rule in new[]
                  {
                      // Search: debounced; the first search of a typing session pushes, later ones replace; Enter does not reload.
@@ -385,7 +388,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_stylesheet_uses_tokens_and_its_own_prefix_only()
     {
-        var css = SourcesPage_WithoutComments(Asset(SourcesPageStylesPath));
+        var css = SourcesPage_WithoutComments(Asset(SourcesPage_StylesPath));
 
         // No colour literals: every colour is a design token.
         Assert.DoesNotMatch(@"#[0-9a-fA-F]{3,8}\b", css);
@@ -417,7 +420,7 @@ public sealed partial class StaticSiteTests
     [Fact]
     public void SourcesPage_stylesheet_lays_out_the_list_and_tap_targets_as_specified()
     {
-        var css = SourcesPage_WithoutComments(Asset(SourcesPageStylesPath));
+        var css = SourcesPage_WithoutComments(Asset(SourcesPage_StylesPath));
         string Rule(string selector, string media = "")
         {
             var scope = css;
