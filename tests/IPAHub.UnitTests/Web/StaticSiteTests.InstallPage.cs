@@ -133,7 +133,10 @@ public sealed partial class StaticSiteTests
 
         if (hasAddLink)
         {
-            Assert.Equal($"Tap Add to {label} below. Your installer opens and asks to add the feed.", steps[0]);
+            // What the installer does after the tap was not tried on a device (ui.js: handoff 'untested'), so the step
+            // says what should happen and that it is unconfirmed; it never states it as a fact.
+            Assert.Equal($"Tap Add to {label} below. It should open {label} and offer to add the feed; this has not been confirmed on a device.", steps[0]);
+            Assert.DoesNotContain("Your installer opens", section, StringComparison.Ordinal);
             Assert.Equal($"If nothing opens, copy the feed URL and add it in {label} as a new source or repository. Menu names differ between versions.", steps[1]);
         }
         else

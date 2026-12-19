@@ -472,14 +472,18 @@
   }
 
   function onPick(box) {
-    var id = Number(box.value), at = selection.indexOf(id);
+    var id = Number(box.value), at = selection.indexOf(id), had = selection.length;
     if (box.checked && at < 0 && selection.length < MAX_SELECTED) selection.push(id);
     else if (!box.checked && at >= 0) selection.splice(at, 1);
     lastBox = box;
     storeSelection();
     renderSelection();
+    // The bar has just appeared or changed height, possibly on top of the box that was used: it is moved clear.
+    clearOfBar(box);
     var n = selection.length;
-    ui.announce(n ? selectionText(n) + '.' + (n >= MAX_SELECTED ? ' Up to ' + MAX_SELECTED + ' sources.' : '') : 'No sources selected.');
+    // The bar follows the list in the page. When it first appears, the announcement says where its link is.
+    ui.announce(n ? selectionText(n) + '.' + (n >= MAX_SELECTED ? ' Up to ' + MAX_SELECTED + ' sources.' : '')
+      + (had === 0 ? ' Open in builder follows the list.' : '') : 'No sources selected.');
   }
 
   function clearSelection() {
@@ -507,11 +511,27 @@
 
   /** The selection bar floats over the list: a control that takes focus underneath it is scrolled clear of it. */
   function keepFocusClear(e) {
-    var bar = document.getElementById('selection-bar'), target = e.target;
+    var target = e.target;
+    if (target && target.nodeType === 1 && target.matches('a, button, input, select, summary')) clearOfBar(target);
+  }
+
+  /** Scrolls the page until target is above the selection bar, when the bar shows and lies over it. The bar sits at
+      the bottom edge of the window (fixed above the bottom navigation on a phone, stuck there on a wide screen while
+      the end of the list is further down), so the page only ever moves up. A "Select" box counts with its label,
+      which is its hit area and carries its text. */
+  function clearOfBar(target) {
+    var bar = document.getElementById('selection-bar');
     if (bar.hidden || !target || target.nodeType !== 1 || bar.contains(target)) return;
-    if (!target.matches('a, button, input, select, summary')) return;
-    var b = bar.getBoundingClientRect(), r = target.getBoundingClientRect();
+    var area = target.matches('input.src-select') && target.parentNode && target.parentNode.nodeType === 1 ? target.parentNode : target;
+    var b = bar.getBoundingClientRect(), r = area.getBoundingClientRect();
     if (r.bottom > b.top && r.top < b.bottom) window.scrollBy(0, Math.ceil(r.bottom - b.top) + 8);
+  }
+
+  /** The bar grows when its text wraps or the "Up to 50 sources" line appears: the focused control stays clear of it. */
+  function watchBar() {
+    if (typeof window.ResizeObserver !== 'function') return;
+    new window.ResizeObserver(function () { keepFocusClear({ target: document.activeElement }); })
+      .observe(document.getElementById('selection-bar'));
   }
 
   $(function () {
@@ -532,6 +552,7 @@
     $('#selection-clear').on('click', clearSelection);
     document.addEventListener('ih:installer', renderSelection);
     document.addEventListener('focusin', keepFocusClear);
+    watchBar();
     window.addEventListener('popstate', function () { fromUrl(false); });
     window.addEventListener('pagehide', rememberView);
     window.addEventListener('pageshow', onPageShow);

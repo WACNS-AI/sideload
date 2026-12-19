@@ -831,6 +831,8 @@
   $(function () {
     form = document.getElementById('builder-form');
     $('#custom-url-slot').append(ui.copyField('custom-url', 'Custom repository URL', ''));
+    // The source rows carry fetch-status and publisher-review labels: what they mean is said here in text.
+    document.getElementById('builder-legend').appendChild(ui.labelLegend('label-legend'));
     watchBar();
     restore();
     loadCategories();

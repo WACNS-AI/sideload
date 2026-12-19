@@ -107,13 +107,19 @@ only when an upstream source stated one. Today the only stated channel is beta. 
   Line 4: actions.
 - The description (one line) and host name appear from 576 px. The full URL, quality and upstream entry count move to
   the detail page.
-- One note under the summary: "Add buttons add a feed to your installer. If nothing opens, use More to copy the feed
-  URL."
+- One note under the summary: "“Add to …” buttons open your installer with a feed. This has not been tested on an
+  iPhone. If nothing opens, use More or Add feed to copy the feed URL." (Reworded at integration: the note is static,
+  so it has to hold with and without a remembered installer, and it carries the statement that the hand-off is
+  untested, which section 10 asks for next to the Add buttons.)
 - Row actions sit above the row link: "Add to {installer}" (direct deep link, when an installer is remembered, it has
   an add link, the source has published apps and is not Offline) with "More", otherwise "Add feed". Both open the
   shared block in a dialog. A checkbox "Select" adds the source to a builder selection.
 - A selection bar appears when one or more sources are selected: "3 sources selected", "Build repository" (opens
-  `/builder?sources=…`), "Clear". The selection survives filter changes and "Load more" within the tab.
+  `/builder?sources=…`), "Clear". The selection survives filter changes and "Load more" within the tab. From 992 px
+  the bar keeps its place after the list and sticks to the bottom edge of the window while that place is further
+  down, so it is in view from the moment a source is selected (changed at integration: the shared contract below
+  says "static from 992 px", which left the bar off screen under 30 to 200 rows). The announcement of the first
+  selection says that the link follows the list.
 - Filters: search (always visible), status chips with counts ("All 70", "OK 61", "Degraded 6", "Offline 3"),
   sort (always visible: Name A-Z, Most apps, Fewest apps, Recently changed), and a collapsible panel below 992 px with
   Publisher review, Category (with source counts) and "Clear filters". The toggle shows the number of active filters.
@@ -139,8 +145,10 @@ only when an upstream source stated one. Today the only stated channel is beta. 
   a hidden scroller), summary. With filters collapsed the first row is visible without scrolling at 390 x 844.
 - Names wrap anywhere and clamp at two lines. Facts wrap; nothing is truncated with an ellipsis except the optional
   description.
-- Row action buttons are at least 40 px high and 8 px apart; the checkbox has a 44 px hit area.
-- The selection bar is fixed above the bottom navigation and the page gets matching bottom padding while it shows.
+- Row action buttons are at least 40 px high and 8 px apart, also where they wrap to two lines (320 px with a long
+  installer name); the checkbox has a 44 px hit area. Status and review badges are part of the row link.
+- The selection bar is fixed above the bottom navigation and the page gets matching bottom padding while it shows. A
+  box that is ticked where the bar appears is scrolled clear of it.
 
 ### Data
 
@@ -232,6 +240,14 @@ together.
 Below 992 px a sticky action bar above the bottom navigation shows the installer, the feed count and the buttons Add,
 Copy and Preview, so the result is reachable while options change. Source rows wrap to two lines; the option box is
 taller on phones.
+
+As built, the bar is one row with the three buttons only. The Add button names the installer where the installer has
+an add link; the feed count and the texts for an empty or invalid feed stay in the output panel, whose status region
+announces them. A text row above the buttons made the bar 96 to 112 px high, more than the room the shared bar kept
+free, so it was taken out while the page was built (`BuilderPage_bar_is_one_row_of_three_actions`). A one-line status
+in the bar remains open as a later change.
+
+The legend "What do these labels mean?" sits under the source list, for the badges on its rows.
 
 ### Data
 
@@ -343,6 +359,12 @@ Not verified:
 - No import of any export on a real device (unchanged from `docs/compatibility.md`).
 - The mismatch between the public listing rule and the exports' Offline freshness rule was found by reading SQL, not
   by a test; the pages avoid depending on it by reading the feed count from the feed.
+- Caches across the deployment. Every page script of this release calls functions the previous `/js/ui.js` does not
+  have, and the site's scripts and stylesheets used to be cached for an hour under addresses without a version. The
+  pages now name them with one release token (`/js/ui.js?v=…`, a new cache key in browsers and at the edge) and the
+  server has them revalidated on every load from now on. Both are covered by tests; the behaviour of a real browser
+  or of Cloudflare holding copies from before the deployment was not reproduced. If the zone's cache level ignores
+  query strings, `/js/*` and `/css/*` have to be purged when this release is deployed.
 
 ## 11. Delivery
 

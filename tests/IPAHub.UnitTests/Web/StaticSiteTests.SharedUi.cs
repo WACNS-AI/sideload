@@ -79,12 +79,24 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void SharedUi_sticky_actions_sit_above_the_bottom_navigation_and_are_static_on_wide_screens()
+    public void SharedUi_sticky_actions_sit_above_the_bottom_navigation_and_stick_to_the_window_edge_on_wide_screens()
     {
         var bar = SharedUi_Rule(".sticky-actions");
         Assert.Matches(@"position:\s*fixed", bar);
         Assert.Matches(@"bottom:\s*calc\(var\(--ih-bottom-nav-h\) \+ env\(safe-area-inset-bottom", bar);
-        Assert.Matches(@"position:\s*static", SharedUi_Rule(".sticky-actions", "@media (min-width: 992px)"));
+
+        // From 992 px there is no bottom navigation. A static bar at the end of a list of 30 to 200 rows was off screen
+        // when it appeared, so selecting a source showed nothing. The bar keeps its place in the page and sticks to the
+        // bottom edge of the window while that place is further down, on an opaque background, and the page keeps
+        // focused controls and toasts clear of it there too.
+        const string wide = "@media (min-width: 992px)";
+        var wideBar = SharedUi_Rule(".sticky-actions", wide);
+        Assert.Matches(@"position:\s*sticky", wideBar);
+        Assert.Matches(@"(?<![\w-])bottom:\s*0\b", wideBar);
+        Assert.Matches(@"background:\s*var\(--ih-bg\)", wideBar);
+        Assert.DoesNotMatch(@"position:\s*static|background:\s*none", wideBar);
+        Assert.Matches(@"scroll-padding-bottom:\s*calc\(var\(--ih-sticky-actions-h\) \+ 8px\)", SharedUi_Rule("html:has(body.has-sticky-actions)", wide));
+        Assert.Matches(@"bottom:\s*calc\(var\(--ih-sticky-actions-h\) \+", SharedUi_Rule(".has-sticky-actions .toast-region", wide));
 
         // While a bar shows, the page keeps content, focused controls and toasts clear of it (WCAG 2.4.11).
         const string narrow = "@media (max-width: 991.98px)";
@@ -105,6 +117,57 @@ public sealed partial class StaticSiteTests
         Assert.Matches(@"border-top:\s*1px solid", SharedUi_Rule(".bottom-nav"));
         Assert.Matches(@"min-height:\s*calc\(var\(--ih-bottom-nav-h\) - 1px\)", SharedUi_Rule(".bottom-nav a"));
         Assert.Matches(@"min-height:\s*40px", SharedUi_Rule(".sticky-actions .btn"));
+    }
+
+    /// <summary>
+    /// WCAG 1.4.11: the outline of a field, a select and an empty checkbox is what shows the control. With the divider
+    /// colour (--ih-border) it was 1.3:1 on a panel in the light theme and 1.7:1 in the dark one, so the "Select" box of
+    /// a source row could not be seen. The colours are mixed from the text tokens; the contrast is computed here.
+    /// </summary>
+    [Fact]
+    public void SharedUi_fields_and_empty_checkboxes_have_a_boundary_of_at_least_3_to_1_in_both_themes()
+    {
+        var css = Asset("css/site.css");
+        Assert.Matches(@"--ih-control-border:\s*color-mix\(in srgb, var\(--ih-text-muted\) 70%, var\(--ih-surface\)\);", css);
+        Assert.Matches(@"border-color:\s*var\(--ih-control-border\)", SharedUi_Rule(".form-control, .form-select"));
+        var box = SharedUi_Rule(".form-check-input");
+        Assert.Matches(@"border-color:\s*var\(--ih-text-muted\)", box);
+        Assert.Matches(@"background-color:\s*var\(--ih-surface\)", box);
+        // The checked box keeps its own fill and outline: its selector is the more specific one.
+        Assert.Matches(@"border-color:\s*var\(--ih-btn-bg\)", SharedUi_Rule(".form-check-input:checked"));
+
+        var tokens = Asset("shared/css/tokens.css");
+        static double Channel(int c) { var v = c / 255.0; return v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4); }
+        static double Luminance((int R, int G, int B) c) => 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+        static double Contrast((int, int, int) a, (int, int, int) b)
+        {
+            var (hi, lo) = (Math.Max(Luminance(a), Luminance(b)), Math.Min(Luminance(a), Luminance(b)));
+            return (hi + 0.05) / (lo + 0.05);
+        }
+        static (int, int, int) Mix((int R, int G, int B) a, (int R, int G, int B) b, double share) =>
+            ((int)Math.Round(a.R * share + b.R * (1 - share)), (int)Math.Round(a.G * share + b.G * (1 - share)), (int)Math.Round(a.B * share + b.B * (1 - share)));
+
+        // Both themes: the first block of tokens.css is the light theme, the [data-theme="dark"] block the dark one.
+        var dark = tokens.IndexOf(@"[data-theme=""dark""]", StringComparison.Ordinal);
+        Assert.True(dark > 0, "tokens.css: the dark theme block was not found");
+        foreach (var (theme, block) in new[] { ("light", tokens[..dark]), ("dark", tokens[dark..]) })
+        {
+            (int, int, int) Token(string name)
+            {
+                var m = Regex.Match(block, Regex.Escape(name) + @":\s*#(?<hex>[0-9A-Fa-f]{6})\b");
+                Assert.True(m.Success, $"tokens.css ({theme}): {name} is not a six-digit colour");
+                var hex = m.Groups["hex"].Value;
+                return (Convert.ToInt32(hex[..2], 16), Convert.ToInt32(hex[2..4], 16), Convert.ToInt32(hex[4..], 16));
+            }
+
+            var (muted, surface, page) = (Token("--ih-text-muted"), Token("--ih-surface"), Token("--ih-bg"));
+            var field = Mix(muted, surface, 0.7);
+            Assert.True(Contrast(field, surface) >= 3, $"{theme}: a field outline is {Contrast(field, surface):F2}:1 on a panel");
+            Assert.True(Contrast(field, page) >= 3, $"{theme}: a field outline is {Contrast(field, page):F2}:1 on the page");
+            Assert.True(Contrast(muted, surface) >= 3, $"{theme}: an empty checkbox is {Contrast(muted, surface):F2}:1 on a panel");
+            // What it replaced fails, so the numbers above are not an accident of the method.
+            Assert.True(Contrast(Token("--ih-border"), surface) < 3, $"{theme}: --ih-border would have been enough");
+        }
     }
 
     [Fact]

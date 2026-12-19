@@ -142,11 +142,17 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Equal(HttpStatusCode.OK, tokens.StatusCode);
         Assert.True(tokens.Headers.CacheControl?.MaxAge >= TimeSpan.FromDays(7));
 
-        foreach (var own in new[] { "/js/api.js", "/js/ui.js", "/js/pages/explore.js", "/css/site.css" })
+        // The site's own scripts and stylesheets are checked with the server before every use, with or without the
+        // release token the pages put in the query (the static file middleware ignores it): a page never runs a new
+        // page script against a ui.js kept from before a deployment.
+        foreach (var own in new[] { "/js/api.js", "/js/ui.js", "/js/pages/explore.js", "/css/site.css", "/css/pages/sources.css",
+                     "/js/ui.js?v=20261220", "/css/site.css?v=anything" })
         {
             using var res = await client.GetAsync(own);
             Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-            Assert.True(res.Headers.CacheControl?.MaxAge <= TimeSpan.FromHours(1), $"{own} must revalidate within an hour");
+            Assert.Equal(TimeSpan.Zero, res.Headers.CacheControl?.MaxAge);
+            Assert.True(res.Headers.CacheControl?.MustRevalidate, $"{own} must be revalidated on every load");
+            Assert.True(res.Headers.ETag is not null || res.Content.Headers.LastModified is not null, $"{own} has no validator, so it could not be revalidated");
         }
 
         using var svg = await client.GetAsync("/img/app-fallback.svg");
@@ -322,9 +328,20 @@ public sealed class WebModuleTests(MySqlFixture db) : IClassFixture<MySqlFixture
     [InlineData("/lib/jquery/jquery.min.js", "public, max-age=2592000")]
     [InlineData("/shared/css/tokens.css", "public, max-age=604800")]
     [InlineData("/admin/index.html", WebPages.HtmlCacheControl)]
-    [InlineData("/js/api.js", "public, max-age=3600")]
+    [InlineData("/js/api.js", WebPages.OwnAssetCacheControl)]
+    [InlineData("/js/pages/sources.js", WebPages.OwnAssetCacheControl)]
+    [InlineData("/css/site.css", WebPages.OwnAssetCacheControl)]
+    [InlineData("/css/pages/sources.css", WebPages.OwnAssetCacheControl)]
+    [InlineData("/img/logo.svg", "public, max-age=3600")]
+    [InlineData("/admin/js/admin.js", "public, max-age=3600")]
     public void Cache_policy_by_path(string path, string expected) =>
         Assert.Equal(expected, WebPages.CacheControlFor(new PathString(path)));
+
+    /// <summary>An hour of max-age on files without a version in their address let a browser pair a new page script
+    /// with the ui.js it kept from before a deployment.</summary>
+    [Fact]
+    public void Own_scripts_and_stylesheets_are_revalidated_on_every_load() =>
+        Assert.Equal("public, max-age=0, must-revalidate", WebPages.OwnAssetCacheControl);
 
     [Fact]
     public void Every_route_points_at_an_existing_page()

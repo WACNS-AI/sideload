@@ -24,6 +24,7 @@ public sealed class SharedUiBehaviourTests
     private static readonly Lazy<JsonNode> Panel = new(() => SiteScripts.Run("feedPanel"));
     private static readonly Lazy<JsonNode> Quick = new(() => SiteScripts.Run("feedQuick"));
     private static readonly Lazy<JsonNode> Labels = new(() => SiteScripts.Run("labels"));
+    private static readonly Lazy<JsonNode> BackForward = new(() => SiteScripts.Run("feedBackForward"));
 
     private static string? Str(JsonNode? n) => n?.GetValue<string>();
 
@@ -1116,6 +1117,43 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal("Add to LiveContainer (Example Repo)", Str(d["rowAfterChange"]!["add"]!["text"]));
         Assert.True(Bool(d["focusBackOnButton"])); // even though the click did not focus the button (Safari)
         Assert.Equal(1, Int(d["modalsAfterSecondOpen"])); // one dialog per row, reused
+    }
+
+    /// <summary>
+    /// Sources with AltStore remembered, a source page where SideStore is chosen, then Back: the list comes back from
+    /// the back-forward cache and heard no 'ih:installer'. Its rows kept "Add to AltStore" (following that link stored
+    /// AltStore again and undid the choice) until the page was reloaded.
+    /// </summary>
+    [NodeFact]
+    public void Feed_rows_and_blocks_follow_the_stored_installer_when_a_page_returns_from_the_back_forward_cache()
+    {
+        var r = BackForward.Value;
+        Assert.Equal("Add to AltStore (Example Repo)", Str(r["start"]!["quick"]!["add"]!["text"]));
+        Assert.Equal("altstore", Str(r["start"]!["panel"]));
+
+        // Storage alone changes nothing in a live page, and neither does the pageshow that follows an ordinary load.
+        foreach (var step in new[] { "untouched", "ordinaryShow" })
+        {
+            Assert.Equal("Add to AltStore (Example Repo)", Str(r[step]!["quick"]!["add"]!["text"]));
+            Assert.Equal("altstore", Str(r[step]!["panel"]));
+            Assert.Equal(Int(r["start"]!["requests"]), Int(r[step]!["requests"]));
+        }
+
+        // Restored from the cache: the row and the block show the installer that is stored now.
+        Assert.Equal("Add to SideStore (Example Repo)", Str(r["restored"]!["quick"]!["add"]!["text"]));
+        Assert.StartsWith("sidestore://source?url=", Str(r["restored"]!["quick"]!["add"]!["href"]), StringComparison.Ordinal);
+        Assert.Equal("sidestore", Str(r["restored"]!["panel"]));
+        Assert.Equal(Int(r["start"]!["requests"]) + 1, Int(r["restored"]!["requests"])); // the block checks its new feed once
+        Assert.Equal(Int(r["restored"]!["requests"]), Int(r["restoredAgain"]!["requests"]));
+
+        // Forgotten on the other page: the row offers no direct link; the block keeps the installer it shows.
+        Assert.Equal(["button[more]"], Strings(r["forgotten"]!["quick"]!["children"]));
+        Assert.Equal("Add feed: Example Repo", Str(r["forgotten"]!["quick"]!["more"]));
+        Assert.Equal("sidestore", Str(r["forgotten"]!["panel"]));
+
+        // Getting in step is reading only: nothing is stored and no 'ih:installer' is sent.
+        Assert.Empty(r["events"]!.AsArray());
+        Assert.Null(r["stored"]);
     }
 
     /* ---------- Sources page state ---------- */

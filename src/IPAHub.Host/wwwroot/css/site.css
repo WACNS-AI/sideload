@@ -7,6 +7,10 @@
   --ih-sticky-actions-h: 64px; /* room kept for a page's .sticky-actions bar above the bottom navigation */
   --ih-btn-bg: #4F46E5;       /* 6.3:1 with white text (primary #6366F1 is 4.5:1 and too close for small text) */
   --ih-btn-bg-hover: #4338CA;
+  /* The boundary of a field, a select and an empty checkbox is what shows that the control is there (WCAG 1.4.11:
+     3:1 against what is around it). --ih-border is a divider colour, 1.3:1 on a panel. This mix is 3.6:1 on #FFFFFF
+     and 3.5:1 on #FAFAFA in the light theme, 4.0:1 on #18181B and 4.5:1 on #09090B in the dark theme. */
+  --ih-control-border: color-mix(in srgb, var(--ih-text-muted) 70%, var(--ih-surface));
   --ih-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 16px rgba(0, 0, 0, .05);
 }
 
@@ -80,8 +84,10 @@ code { color: inherit; background: var(--ih-surface-2); border-radius: 6px; padd
   --bs-btn-active-color: var(--ih-text);
 }
 .btn-link { --bs-btn-color: var(--ih-link); --bs-btn-hover-color: var(--ih-link); --bs-btn-active-color: var(--ih-link); font-weight: 600; }
-.form-control, .form-select { border-radius: var(--ih-radius-sm); background-color: var(--ih-surface); color: var(--ih-text); border-color: var(--ih-border); min-height: 44px; }
-.form-check-input { width: 1.25em; height: 1.25em; }
+.form-control, .form-select { border-radius: var(--ih-radius-sm); background-color: var(--ih-surface); color: var(--ih-text); border-color: var(--ih-control-border); min-height: 44px; }
+/* An empty box is only its outline: the text colour of secondary text, 7.7:1 on a panel in the light theme and 6.9:1
+   in the dark theme, on the panel colour whatever the box sits on. The checked rule below keeps its own colours. */
+.form-check-input { width: 1.25em; height: 1.25em; border-color: var(--ih-text-muted); background-color: var(--ih-surface); }
 .form-check-input:checked { background-color: var(--ih-btn-bg); border-color: var(--ih-btn-bg); }
 /* A transparent outline, never "outline: none": box-shadow is not painted in forced-colours mode, where the outline
    takes the system colour and is the only focus indicator left (see shared/css/tokens.css). */
@@ -563,9 +569,12 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
 /* ---------- sticky action bar ---------- */
 /* Below 992 px a page's action bar is fixed just above the bottom navigation. While it shows, the page puts
    .has-sticky-actions on <body>: the content gets room to scroll clear of the bar, focused controls and anchor
-   targets stop above it (WCAG 2.4.11), and toasts move up. From 992 px the bar is an ordinary block in the page.
-   --ih-sticky-actions-h is the room kept for the bar: 64 px, and ui.js sets it to the bar's real height when its
-   buttons wrap to a second row. */
+   targets stop above it (WCAG 2.4.11), and toasts move up.
+   From 992 px there is no bottom navigation. The bar keeps its place in the page, after the content it acts on, and
+   sticks to the bottom edge of the window for as long as that place is further down: a bar at the end of a long list
+   is in view from the moment it shows. Focused controls and toasts are kept clear of it in the same way.
+   --ih-sticky-actions-h is the room kept for the bar: 64 px, and ui.js sets it to the bar's real height (when its
+   buttons wrap to a second row, and for the lower bar of wide screens). */
 .sticky-actions {
   position: fixed; left: 0; right: 0; z-index: 1025;
   bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px));
@@ -582,7 +591,9 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
   .has-sticky-actions .toast-region { bottom: calc(var(--ih-bottom-nav-h) + var(--ih-sticky-actions-h) + env(safe-area-inset-bottom, 0px) + 1rem); }
 }
 @media (min-width: 992px) {
-  .sticky-actions { position: static; min-height: 0; padding: 0; background: none; border-top: 0; box-shadow: none; }
+  .sticky-actions { position: sticky; left: auto; right: auto; bottom: 0; min-height: 0; padding: .5rem 0; background: var(--ih-bg); box-shadow: none; }
+  html:has(body.has-sticky-actions) { scroll-padding-bottom: calc(var(--ih-sticky-actions-h) + 8px); }
+  .has-sticky-actions .toast-region { bottom: calc(var(--ih-sticky-actions-h) + 1.25rem); }
 }
 
 /* ---------- 404 ---------- */

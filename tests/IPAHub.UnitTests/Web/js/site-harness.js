@@ -572,6 +572,11 @@ function createPage(opts) {
       (windowListeners.popstate || []).forEach(fn => fn({ type: 'popstate' }));
       await settle();
     },
+    /** The window's pageshow event: persisted is true for a page restored from the back-forward cache. */
+    async pageshow(persisted) {
+      (windowListeners.pageshow || []).forEach(fn => fn({ type: 'pageshow', persisted: !!persisted }));
+      await settle();
+    },
     get ui() { return sandbox.IPAHub.ui; },
     text(id) { const n = doc.getElementById(id); return n ? n.textContent : null; },
     describeActive() {
@@ -1664,6 +1669,40 @@ Object.assign(scenarios, {
     more.click();
     await settle();
     out.dialog.modalsAfterSecondOpen = page.doc.querySelectorAll('.modal').length;
+    return out;
+  },
+
+  /**
+   * A page restored from the back-forward cache: the installer was chosen on the page the reader came back from, so
+   * this document heard no 'ih:installer'. Its rows and blocks follow what is stored when it is shown again.
+   */
+  async feedBackForward() {
+    const fetch = () => ({ headers: { 'X-Entries': '2' } });
+    const page = feedPage({ fetch: fetch, localData: { 'ih-installer': 'altstore' } });
+    const quick = page.ui.feeds.quick({ filters: { sources: [12] }, scope: 'published apps from Example Repo', name: 'Example Repo', idPrefix: 'q12', direct: true });
+    page.doc.body.appendChild(page.h('article', { class: 'source-card' }, [quick]));
+    const panel = page.ui.feeds.panel({ filters: { sources: [12] }, scope: 'published apps from Example Repo', idPrefix: 'p12' });
+    page.doc.body.appendChild(panel);
+    await settle();
+    const seen = [];
+    page.doc.addEventListener('ih:installer', ev => seen.push(ev.detail.key));
+    const look = () => ({ quick: describeQuick(quick), panel: describePanel(panel).installer, requests: page.fetches.length });
+    const out = { start: look() };
+
+    page.local['ih-installer'] = 'sidestore'; // written by another page of the site; no event reaches this document
+    out.untouched = look();
+    await page.pageshow(false);               // the pageshow that follows an ordinary load
+    out.ordinaryShow = look();
+    await page.pageshow(true);
+    out.restored = look();
+    await page.pageshow(true);                // nothing changed in between: nothing is built or requested again
+    out.restoredAgain = look();
+
+    delete page.local['ih-installer'];        // forgotten elsewhere
+    await page.pageshow(true);
+    out.forgotten = look();
+    out.events = seen;                        // putting the page in step stores nothing and announces nothing
+    out.stored = page.local['ih-installer'] === undefined ? null : page.local['ih-installer'];
     return out;
   },
 

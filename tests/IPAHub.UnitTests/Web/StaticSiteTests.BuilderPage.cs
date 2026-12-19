@@ -399,6 +399,31 @@ public sealed partial class StaticSiteTests
         Assert.Contains("else document.getElementById('selection-text').focus();", js, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Design 3.2: the legend "What do these labels mean?" is on every page that shows the labels. The builder's source
+    /// rows carry the fetch-status and publisher-review badges, whose only other explanation is a tooltip.
+    /// </summary>
+    [Fact]
+    public void BuilderPage_explains_the_labels_of_its_source_rows_in_the_shared_legend()
+    {
+        var html = BuilderPage_Html();
+        var slot = BuilderPage_Tag(html, "builder-legend");
+        Assert.StartsWith("<div", slot, StringComparison.Ordinal);
+        Assert.Contains(@"class=""bld-legend""", slot, StringComparison.Ordinal);
+        Assert.Matches(@"<div id=""builder-legend""[^>]*></div>", html);
+        // Under the list it explains, inside the Sources group.
+        var at = html.IndexOf(slot, StringComparison.Ordinal);
+        Assert.True(at > html.IndexOf(@"id=""source-options""", StringComparison.Ordinal), "the legend follows the source list");
+        Assert.True(at < html.IndexOf("</fieldset>", html.IndexOf(@"id=""source-options""", StringComparison.Ordinal), StringComparison.Ordinal),
+            "the legend is inside the Sources group");
+        // The legend element (#label-legend) is built by the shared helper, once.
+        Assert.DoesNotContain(@"id=""label-legend""", html, StringComparison.Ordinal);
+        var js = BuilderPage_Code();
+        Assert.Single(Regex.Matches(js, @"ui\.labelLegend\("));
+        Assert.Contains("document.getElementById('builder-legend').appendChild(ui.labelLegend('label-legend'));", js, StringComparison.Ordinal);
+        Assert.Matches(@"(?m)^\.bld-legend \{", BuilderPage_Css());
+    }
+
     [Fact]
     public void BuilderPage_source_rows_and_category_labels_never_invent_numbers()
     {

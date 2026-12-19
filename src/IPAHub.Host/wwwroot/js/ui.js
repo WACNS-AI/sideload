@@ -1211,17 +1211,25 @@
   var feedControllers = new WeakMap();
   var feedListening = false;
 
+  function feedSync(key) {
+    feedDialogsRetire(null); // dialogs of rows that are gone are not kept in step: they are removed
+    var nodes = document.querySelectorAll('.feed-panel, .feed-quick');
+    for (var i = 0; i < nodes.length; i++) {
+      var controller = feedControllers.get(nodes[i]);
+      if (controller) controller.sync(key);
+    }
+  }
+
   function feedListen() {
     if (feedListening) return;
     feedListening = true;
     document.addEventListener(INSTALLER_EVENT, function (ev) {
-      var key = ev && ev.detail ? ev.detail.key : null;
-      feedDialogsRetire(null); // dialogs of rows that are gone are not kept in step: they are removed
-      var nodes = document.querySelectorAll('.feed-panel, .feed-quick');
-      for (var i = 0; i < nodes.length; i++) {
-        var controller = feedControllers.get(nodes[i]);
-        if (controller) controller.sync(key);
-      }
+      feedSync(ev && ev.detail ? ev.detail.key : null);
+    });
+    // A page restored from the back-forward cache did not hear the event of the page the reader came back from, where
+    // another installer may have been chosen: its blocks and rows are put in step with what is stored now.
+    window.addEventListener('pageshow', function (ev) {
+      if (ev && ev.persisted) feedSync(installerPreferred());
     });
   }
 

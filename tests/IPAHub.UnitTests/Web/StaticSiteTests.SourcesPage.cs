@@ -106,7 +106,11 @@ public sealed partial class StaticSiteTests
 
         Assert.Matches(@"class=""[^""]*\bresult-summary\b", SourcesPage_Tag(html, "result-summary"));
         Assert.Contains(@"<p id=""add-note""", html, StringComparison.Ordinal);
-        Assert.Contains(">Add buttons add a feed to your installer. If nothing opens, use More to copy the feed URL.</p>", html, StringComparison.Ordinal);
+        // One note for the page. It is static, so it holds with and without a remembered installer: it names the
+        // direct links ("Add to …"), says that opening an installer from them was not tested on a device, and names
+        // both buttons that lead to the feed URL ("More" beside a direct link, "Add feed" where a row has none).
+        Assert.Contains(">“Add to …” buttons open your installer with a feed. This has not been tested on an iPhone. If nothing opens, use More or Add feed to copy the feed URL.</p>", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add buttons add a feed", html, StringComparison.Ordinal);
         Assert.Contains(@"aria-busy=""true""", SourcesPage_Tag(html, "source-list"), StringComparison.Ordinal);
         var more = SourcesPage_Tag(html, "load-more");
         Assert.StartsWith("<button", more, StringComparison.Ordinal);
@@ -117,6 +121,9 @@ public sealed partial class StaticSiteTests
         Assert.Matches(@"class=""[^""]*\bsticky-actions\b", bar);
         Assert.Matches(@"\shidden(\s|>)", bar);
         var barIndex = SourcesPage_IndexOf(html, "selection-bar");
+        // The bar follows the list in the page: that is where it is fixed (below 992 px) or sticks (from 992 px), at
+        // the bottom edge of the window, and the order of the page matches what is seen.
+        Assert.True(barIndex > SourcesPage_IndexOf(html, "load-more"), "#selection-bar follows the list and Load more");
         foreach (var id in new[] { "selection-count", "selection-build", "selection-clear" })
             Assert.True(SourcesPage_IndexOf(html, id) > barIndex, $"#{id} belongs in the selection bar");
         var build = SourcesPage_Tag(html, "selection-build");
@@ -454,13 +461,43 @@ public sealed partial class StaticSiteTests
         Assert.Equal(2, Regex.Matches(js, @"parseSelection\(readStore\(SELECTION_KEY\)\)").Count);
     }
 
+    /// <summary>
+    /// Criterion 24: the selection bar never covers the control in use. It appears (and grows) at the bottom edge of
+    /// the window as a result of ticking a box, which may be the box in the lowest line of the window: focus does not
+    /// move then, so the focusin handler alone left the box and its new state under the bar.
+    /// </summary>
+    [Fact]
+    public void SourcesPage_script_moves_the_ticked_box_clear_of_the_bar_that_appears_over_it()
+    {
+        var js = Script(SourcesPage_ScriptPath);
+        var pick = SourcesPage_WithoutComments(SourcesPage_Between(js, "function onPick(box)", "function clearSelection("));
+        var render = pick.IndexOf("renderSelection();", StringComparison.Ordinal);
+        var clear = pick.IndexOf("clearOfBar(box);", StringComparison.Ordinal);
+        Assert.True(render >= 0 && clear > render, "the box is moved clear after the bar is drawn");
+
+        // One measurement for the box that was ticked, for a control that takes focus and for a bar that grows.
+        var helper = SourcesPage_WithoutComments(SourcesPage_Between(js, "function clearOfBar(target)", "function watchBar("));
+        Assert.Contains("if (bar.hidden || !target || target.nodeType !== 1 || bar.contains(target)) return;", helper, StringComparison.Ordinal);
+        Assert.Contains("if (r.bottom > b.top && r.top < b.bottom) window.scrollBy(0, Math.ceil(r.bottom - b.top) + 8);", helper, StringComparison.Ordinal);
+        // A box is measured with its label: the 44 px hit area that carries the word "Select".
+        Assert.Contains("target.matches('input.src-select') && target.parentNode && target.parentNode.nodeType === 1 ? target.parentNode : target;", helper, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(js, @"window\.scrollBy\("));
+        Assert.Contains("if (target && target.nodeType === 1 && target.matches('a, button, input, select, summary')) clearOfBar(target);", js, StringComparison.Ordinal);
+        Assert.Contains("new window.ResizeObserver(function () { keepFocusClear({ target: document.activeElement }); })", js, StringComparison.Ordinal);
+        Assert.Contains("if (typeof window.ResizeObserver !== 'function') return;", js, StringComparison.Ordinal);
+
+        // The bar is the last thing in the page: when it first appears the announcement says where its link is.
+        Assert.Contains("(had === 0 ? ' Open in builder follows the list.' : '')", pick, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SourcesPage_stylesheet_never_positions_the_selection_bar_itself()
     {
         var css = SourcesPage_WithoutComments(Asset(SourcesPage_StylesPath));
 
-        // The shared .sticky-actions rule decides where the bar sits (fixed below 992 px, static from 992 px). A bar
-        // made sticky here would float under the toast region on wide screens, where nothing lifts the toasts.
+        // The shared .sticky-actions rule decides where the bar sits (fixed above the bottom navigation below 992 px,
+        // stuck to the bottom edge of the window from 992 px) and lifts the toasts clear of it at both widths. A bar
+        // positioned here as well would disagree with that room.
         Assert.DoesNotMatch(@"position\s*:\s*(sticky|fixed|absolute)", css);
         Assert.Equal(["relative"], Regex.Matches(css, @"position\s*:\s*([a-z-]+)").Select(m => m.Groups[1].Value));
         foreach (Match rule in Regex.Matches(css, @"\.src-bar[\w-]*\s*\{(?<b>[^}]*)\}"))
@@ -561,7 +598,13 @@ public sealed partial class StaticSiteTests
         var actions = Rule(".src-actions");
         Assert.Contains("position: relative; z-index: 2;", actions, StringComparison.Ordinal);
         Assert.Contains("flex-wrap: wrap;", actions, StringComparison.Ordinal);
-        Assert.Contains("gap: 0 8px;", actions, StringComparison.Ordinal);
+        // 8 px in both directions: at 320 px with a long installer name the actions wrap, and with no gap between the
+        // lines the 44 px hit area of "Select" reached into the Add link below it.
+        Assert.Contains(" gap: 8px;", actions, StringComparison.Ordinal);
+        Assert.DoesNotContain("gap: 0", actions, StringComparison.Ordinal);
+        // The whole row is the link: a tap on a status or review badge goes through to it (shared badges lie above a
+        // stretched link and would swallow the tap in the middle of the row). The property is inherited by the badges.
+        Assert.Contains("pointer-events: none;", Rule(".src-badges"), StringComparison.Ordinal);
         Assert.Contains("min-height: 40px;", Rule(".src-actions a, .src-actions button, .src-list button"), StringComparison.Ordinal);
         Assert.Contains("min-width: 44px; min-height: 44px;", Rule(".src-pick"), StringComparison.Ordinal);
         Assert.Contains("min-height: 44px;", Rule(".src-btn"), StringComparison.Ordinal);

@@ -36,7 +36,15 @@ public sealed partial class StaticSiteTests
             return !rel.StartsWith("lib/", StringComparison.Ordinal) && !rel.StartsWith("admin/", StringComparison.Ordinal);
         });
 
-    private static string Page(string name) => File.ReadAllText(Path.Combine(WebRoot, name + ".html"));
+    private static string RawPage(string name) => File.ReadAllText(Path.Combine(WebRoot, name + ".html"));
+
+    /// <summary>The page as these tests read it: its markup with the release token taken off the site's own scripts
+    /// and stylesheets (<c>/js/ui.js?v=…</c> reads <c>/js/ui.js</c>). The token itself is checked on the files as
+    /// written, in <see cref="Own_scripts_and_stylesheets_carry_one_release_token_on_every_page"/>.</summary>
+    private static string Page(string name) => OwnAssetToken().Replace(RawPage(name), "${ref}\"");
+
+    [GeneratedRegex(@"(?<ref>\s(?:src|href)=""/(?:js|css)/[^""?#]+)\?v=[^""#]*""")]
+    private static partial Regex OwnAssetToken();
 
     [GeneratedRegex(@"<script\b(?<attrs>[^>]*)>(?<body>.*?)</script>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex ScriptTag();
@@ -138,6 +146,43 @@ public sealed partial class StaticSiteTests
         Assert.Equal(shared, scripts.Take(shared.Length));
         Assert.True(scripts.Count <= shared.Length + 1, $"{name}: at most one page script");
         foreach (var s in scripts) Assert.True(File.Exists(Path.Combine(WebRoot, s.TrimStart('/'))), s);
+    }
+
+    /// <summary>
+    /// A page script calls functions of /js/ui.js and addresses elements of its own page, and the files are deployed
+    /// together. A browser or an edge that kept one of them from before a deployment (they used to be cached for an
+    /// hour) would pair it with new ones: the page script stops with a TypeError and the page stays a skeleton. Every
+    /// page therefore names the site's own scripts and stylesheets with one release token in the query, which is a
+    /// new cache key wherever an older copy is held. The token is the same on every tag of every page; a release that
+    /// has to reach past caches again changes it everywhere at once.
+    /// </summary>
+    [Fact]
+    public void Own_scripts_and_stylesheets_carry_one_release_token_on_every_page()
+    {
+        Assert.Equal(Pages.Order(StringComparer.Ordinal),
+            Directory.EnumerateFiles(WebRoot, "*.html").Select(f => Path.GetFileNameWithoutExtension(f)!).Order(StringComparer.Ordinal));
+        var tokens = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var name in Pages)
+        {
+            var own = UrlAttribute().Matches(RawPage(name)).Select(m => m.Groups["url"].Value)
+                .Where(u => u.StartsWith("/js/", StringComparison.Ordinal) || u.StartsWith("/css/", StringComparison.Ordinal)).ToList();
+            // theme-init.js, api.js, ui.js and site.css are on every page.
+            Assert.True(own.Count >= 4, $"{name}.html names {own.Count} own scripts and stylesheets");
+            foreach (var url in own)
+            {
+                var m = Regex.Match(url, @"^/(?:js|css)/[A-Za-z0-9/_.-]+\.(?:js|css)\?v=(?<v>[A-Za-z0-9._-]{1,32})$");
+                Assert.True(m.Success, $"{name}.html: {url} carries no release token (?v=…)");
+                tokens.Add(m.Groups["v"].Value);
+                Assert.True(File.Exists(Path.Combine(WebRoot, url.Split('?')[0].TrimStart('/'))), $"{name}.html: {url} does not exist");
+            }
+
+            // Vendored and shared files have their own long-lived addresses and carry none.
+            Assert.DoesNotMatch(@"=""/(?:lib|shared)/[^""]*\?", RawPage(name));
+            // And the tests that read Page(name) see the plain addresses.
+            Assert.DoesNotContain("?v=", Page(name), StringComparison.Ordinal);
+        }
+
+        Assert.True(tokens.Count == 1, "one release token on every page, found: " + string.Join(", ", tokens));
     }
 
     /// <summary>Phone layout (docs/testing/mobile-audit-findings.md, F1): on every public and admin page the viewport
