@@ -111,7 +111,7 @@ public sealed class LoginNetworkTests
     }
 }
 
-public sealed class LoginServiceTests
+public sealed partial class LoginServiceTests
 {
     private const string Password = "a-long-test-password";
     private const string NewPassword = "a-brand-new-test-password";
