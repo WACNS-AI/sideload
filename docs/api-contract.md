@@ -9,14 +9,15 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | Method | Route | Returns | Notes |
 |---|---|---|---|
 | GET | /apps | Page&lt;AppSummary&gt; | `q, category, tag, source, modification, minOS, updatedWithin (days), minScore, verified, sort (updated\|name\|score\|created), order (asc\|desc)`; a non-empty `q` runs a full-text search and counts against the search budget, not the read budget (see Rate limits) |
-| GET | /apps/{id} | AppDetail | 404 if not published |
+| GET | /apps/{id} | AppDetail | 404 if not published; **307** to `/api/v1/apps/{targetId}` when the application was merged into a published one (see "Merged applications") |
 | GET | /apps/{id}/variants | VariantDto[] | |
 | GET | /apps/{id}/versions | Page&lt;VersionDto&gt; | `variant` filter |
 | GET | /apps/{id}/sources | AppSourceDto[] | provenance |
 | GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); every request counts against the search budget |
 | GET | /categories | CategoryDto[] | |
 | GET | /tags | TagDto[] | top 200 |
-| GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`) |
+| GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`); also `category` (a category slug: only sources with at least one published app in that category; unknown slug: 400) and the sorts `AppsDesc`, `AppsAsc` (by `publishedAppCount`, then id) and `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). See "Sources directory" |
+| GET | /sources/summary | SourcesSummaryDto | `q, status, trust, category`, validated as for `/sources`. `total`: all public sources; `matching`: sources matching all four filters; `byStatus`, `byTrust`, `byCategory`: counts per value, each counted with the other three filters applied and its own left out. See "Sources directory" |
 | GET | /sources/{id} | SourceDetail | |
 | GET | /sources/{id}/health | SourceHealthDto | last 50 fetches, 7-day availability |
 | GET | /sources/{id}/apps | Page&lt;AppSummary&gt; | the `/apps` filters except `source`; a non-empty `q` counts against the search budget |
@@ -27,7 +28,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /repositories | RepositoryLinkDto[] | every file of the current publication with its URL |
 | POST | /sources/submit | 202 SubmitSourceResponse | policy `submit`; creates a DiscoveryCandidate (never a source). See "Source submissions" |
 | POST | /reports | ReportResponse | policy `submit` |
-| GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sources, verified`; policy `custom-repo` |
+| GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sources, verified`; policy `custom-repo`; the same filters in the canonical path form `/custom/{installer}/{filters}.json` (the query form keeps working); GET and HEAD; 200 and 304 answers carry `X-Entries` (app entries written to this output) and `Access-Control-Expose-Headers: X-Entries, X-Generation`. See "Custom repository routes and headers" |
 
 Only published listings are visible (same eligibility as exports: `PublicationPolicy`).
 
@@ -55,6 +56,116 @@ last written. In AppSummary, `latestVersion` and `latestReleaseDate` belong to t
 `updatedAt` (`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
 application first entered the catalog.
 
+### Sources directory (GET /sources, GET /sources/summary)
+
+Additions for the Sources directory (design: `docs/design/sources-discovery.md`). Existing parameters, sorts and fields
+are unchanged.
+
+`GET /sources`:
+
+- `category=<slug>`: only sources with at least one published app in that category (`games`, `apps`, `emulators`,
+  `utilities`, `developer-tools`, `unknown`). Unknown slug: 400, parameter `category`.
+- `sort`: `Name` (default), `EntriesDesc`, `EntriesAsc` (by `entryCount`, then id), `AppsDesc`, `AppsAsc` (by
+  `publishedAppCount`, then id), `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). Each sort has
+  its own cursor namespace: a cursor from another sort is a 400.
+
+SourceSummary gains the fields below after `qualitySamples`, in this order. The API always fills them; clients treat a
+missing or null value as unknown. `SourceDetail.source` carries the same fields (`SourceDetail.consecutiveFailures`
+existed before and is unchanged).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `lastFetchAt` | time, nullable | last fetch attempt, success or failure; null = never attempted |
+| `consecutiveFailures` | integer, nullable | consecutive failed fetches (the failure streak) |
+| `rights` | string, nullable | RightsState name; `Permitted` for every public source |
+| `publishedAppCount` | integer, nullable | distinct published apps (merge-resolved) listed by this source under `PublishedFilter`; equals the item count of `/sources/{id}/apps` |
+| `categories` | SourceCategoryCount[], nullable | SourceCategoryCount `{ slug, name, appCount }`: only categories with `appCount` > 0, in category display order (`Categories.SortOrder`), e.g. `[{ "slug": "games", "name": "Games", "appCount": 12 }]` |
+
+`GET /sources/summary?q=&status=&trust=&category=` has the same validation as `/sources` and returns SourcesSummaryDto
+`{ total, matching, byStatus, byTrust, byCategory, catalogRevision }`. The three lists hold FacetCount `{ key, count }`.
+
+- `total`: all public sources. `matching`: sources matching all four filters (the total of the `/sources` list).
+- `byStatus`: keys `Active`, `Degraded`, `Offline` (always all three), counted with `q`, `trust`, `category` applied.
+- `byTrust`: keys `PublisherVerified`, `CommunityReviewed`, `Unreviewed`, counted with `q`, `status`, `category`.
+- `byCategory`: every category slug in display order (zero counts included), counted with `q`, `status`, `trust`.
+- `catalogRevision`: the catalog revision, as in `Page<T>`.
+
+Each list is counted without its own filter, so a count is the number of sources the list would show if that value
+were chosen with the other filters kept.
+
+### Source numbers
+
+Three numbers describe a source. Each measures something different and none is derived from another.
+
+| Number | Where | Meaning |
+|---|---|---|
+| Upstream entries | `entryCount` (SourceSummary) | Entries parsed from the publisher's feed at the last applied fetch |
+| Published apps | `publishedAppCount` (SourceSummary) | Distinct apps Sideload lists from this source under the public listing rule (`PublishedFilter`), merged applications counted under their target. Equals the item count of `/sources/{id}/apps` |
+| Feed entries | `X-Entries` header of a `/custom/…` answer | App entries written to that one installer file, after the exporter's own rules. Equals the length of the entry array(s) in the body |
+
+Why they can differ:
+
+- **Upstream entries and published apps.** `entryCount` counts what the publisher's file holds. `publishedAppCount`
+  counts distinct applications after the public listing rule and after merges, so an entry that is not published, or
+  several entries that belong to one application, make the two differ.
+- **One preferred link per version.** The catalog snapshot the feeds are built from holds one download link per
+  version, the preferred one (`ExportFilter.SourceIds`). A feed filtered by `sources` keeps only the versions whose
+  preferred link comes from one of those sources. An app the source lists is therefore missing from that feed when
+  another source's link is the preferred one for every version of it.
+- **The Offline freshness window applies to exports only.** The listings of an Offline source leave the exports when
+  its last successful fetch is older than `Catalog:OfflineFreshnessDays` (`CatalogReader.OfflineFresh`). The public
+  API does not apply that window (`PublishedFilter`): such a source keeps its apps and its `publishedAppCount` in the
+  API while a feed has no entries from it. This is an exception to "same eligibility as exports" above. It was found
+  by reading the SQL, not by a test.
+- **Each format's own rules.** AltStore and SideStore keep one entry per bundle ID. Formats that need dates drop
+  undated listings. `limit` (1000 by default) caps every `/custom` output. See docs/compatibility.md.
+- **Publication time.** Feeds are built from the current publication, the API reads the live catalog, so a feed can
+  lag until the next publication.
+
+A client that needs the number of entries in a feed reads `X-Entries` from that feed (a `HEAD` is enough). It does not
+estimate it from `entryCount` or `publishedAppCount`.
+
+### Variant, download and provenance fields (app endpoints)
+
+All are optional trailing fields; existing fields are unchanged.
+
+| DTO | Field | Type | Meaning |
+|---|---|---|---|
+| VariantDto (after `versionCount`) | `bundleId` | string, nullable | bundle id of the application that owns the variant |
+| VariantDto | `channel` | string, nullable | null = not stated. Only `Beta` is produced today. Clients show only `Beta`, `Nightly`, `Stable`; a variant without a channel is never called stable |
+| VariantDto | `sourceIds` | integer[], nullable | public sources with a published listing of this variant, ascending |
+| VariantDto | `verifiedSourceIds` | integer[], nullable | the subset for which `PublicationPolicy.IsVerified` holds (publisher-verified trust and verified provenance: provenance only) |
+| DownloadDto (after `lastCheckedAt`) | `sourceTrust` | string, nullable | TrustState name of the link's source |
+| DownloadDto | `preferred` | boolean, nullable | true for the one link per version the export rule chooses under the current catalog. A published generation can lag: a feed keeps the link chosen when it was published until the next publication |
+| AppSourceDto (after `absent`) | `status` | string, nullable | SourceStatus name |
+| AppSourceDto | `variantIds` | integer[], nullable | variants of this app the source lists, ascending |
+
+`VersionDto.downloads` order: the preferred link first, then available links, publisher-verified sources, source id, id.
+
+### Merged applications (GET /apps/{id})
+
+`GET /api/v1/apps/{id}` for an application merged into a published one answers **307** to `/api/v1/apps/{targetId}`.
+A client that follows redirects (`fetch` does) receives the target's AppDetail, whose `id` is the target's. Otherwise
+404 as before. The sub-resources (`/versions`, `/sources`, `/variants`) do not redirect: call them with the `id` of
+the detail body.
+
+### Custom repository routes and headers
+
+Two routes serve the same output, both for GET and HEAD and both under the `custom-repo` policy:
+
+- `/custom/{installer}.json?categories=&limit=&updatedWithin=&minScore=&sources=&verified=`: the query form.
+- `/custom/{installer}/{filters}.json`: the path form, with the same names, values and rules as `name=value` pairs
+  separated by `_`, e.g. `/custom/sidestore/limit=1000_sources=12.json`. A query string on a path-form URL is a 400.
+  The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sources`, `updatedWithin`,
+  `verified`, with `limit` always written and `verified` only when true; it is the URL sent in the
+  `Link: <…>; rel="canonical"` header of both forms for every format, and written as `sourceURL` in the formats that
+  have that field (all except Scarlet, whose document has no `sourceURL`).
+
+Answers 200 and 304 carry `X-Entries: <int>` and `Access-Control-Expose-Headers: X-Entries, X-Generation`, next to the
+existing `ETag`, `X-Generation` and `Access-Control-Allow-Origin: *`. `X-Entries` is the number of app entries actually
+written to this output, after the exporter's own rules: it equals the length of the entry array(s) in the body (see
+"Source numbers"). Filters, validation and caching are described in docs/compatibility.md, "Custom repositories".
+
 ### Rate limits
 
 Fixed one-minute windows unless noted, per client: an API key with the `quota.high` scope gets its own, larger bucket;
@@ -66,7 +177,7 @@ fresh buckets (`RateLimits.ClientNetwork`). An exceeded limit is a 429 problem d
 |---|---|---|---|
 | read (`public-read`) | 300 / min | 3000 / min | every public GET without a full-text search |
 | search (`public-read` with a full-text query) | 60 / min | 600 / min | `/search`, and `/apps` and `/sources/{id}/apps` with a non-empty `q`: one shared budget |
-| `custom-repo` | 30 / min | 300 / min | `/custom/{installer}.json` |
+| `custom-repo` | 30 / min | 300 / min | `/custom/{installer}.json` and `/custom/{installer}/{filters}.json`, GET and HEAD |
 | `submit` | 5 / hour | 5 / hour | `POST /sources/submit`, `POST /reports` |
 | `login` | 10 / 15 min | 10 / 15 min | `POST /auth/login`, `POST /auth/password`: one shared budget |
 
