@@ -92,7 +92,8 @@ public sealed record CandidateDto(
     DateTimeOffset FirstSeenAt,
     DateTimeOffset LastSeenAt);
 
-/// <summary>Approving creates the source. Rights must be stated explicitly; Unknown keeps listings unpublished.</summary>
+/// <summary>Approving creates the source. Rights must be stated explicitly; Unknown keeps listings unpublished.
+/// Trust is empty (Unreviewed) or one of <see cref="ApprovalTrustStates"/>.</summary>
 public sealed record ApproveCandidateRequest(string Reason, string Rights, string? RightsEvidence, string? Trust, string? Name);
 
 public sealed record RejectCandidateRequest(string Reason);
@@ -208,6 +209,14 @@ public sealed record AdminVariantView(long Id, long ApplicationId, string Key, s
 /// queued at once (takedowns only).</summary>
 public sealed record ModerationResultView(string TargetType, long TargetId, string Action, int Affected, bool PublishQueued);
 
+/// <summary>One fetch attempt in GET /admin/sources/{id}/history (admin.read), newest first. The public
+/// <c>FetchSampleDto</c> plus <c>ContentHash</c>: the 64-character lowercase hexadecimal SHA-256 of the document received
+/// (null when no document was received or it is unknown). On a <c>suspicious_shrink</c> row it is the hash an Owner passes to
+/// POST /admin/sources/{id}/accept-shrink, and <c>EntryCount</c> is the number of listings in that rejected document. The
+/// hash is admin-only: the public source health API does not carry it.</summary>
+public sealed record AdminFetchSampleDto(DateTimeOffset StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode,
+    int? EntryCount, string? ContentHash);
+
 /// <summary>202 body for queued work (refresh, generate). <c>Created</c> is false when an identical job was already queued.</summary>
 public sealed record QueuedView(string Job, long? EntityId, bool Created);
 
@@ -300,6 +309,18 @@ public static class ModerationActions
     public const string Restore = "restore";
 
     public static readonly IReadOnlyList<string> All = [Exclude, Include, Takedown, Restore];
+}
+
+/// <summary>The trust states a discovery candidate can be approved with (ApproveCandidateRequest.Trust; empty means
+/// <see cref="Unreviewed"/>). Names of the TrustState enum. Quarantined and Blocked are not among them: a candidate that
+/// must be kept out is rejected instead.</summary>
+public static class ApprovalTrustStates
+{
+    public const string Unreviewed = "Unreviewed";
+    public const string PublisherVerified = "PublisherVerified";
+    public const string CommunityReviewed = "CommunityReviewed";
+
+    public static readonly IReadOnlyList<string> All = [Unreviewed, PublisherVerified, CommunityReviewed];
 }
 
 /// <summary>BulkSourceRequest.Action.</summary>
@@ -399,8 +420,10 @@ public static class RestoreStatuses
     public static readonly IReadOnlyList<string> All = [Passed, Failed];
 }
 
-/// <summary>API key scopes (exact, lower-case). admin.read carries the Auditor role, admin.operate and admin.publish the
-/// Operator role, admin.moderate the Moderator role; quota.high only raises public rate limits. Keys never carry Owner.</summary>
+/// <summary>API key scopes (exact, lower-case). Every admin scope allows read-only admin access; admin.operate,
+/// admin.moderate and admin.publish each also allow only the policy of the same name (scopes never include one another).
+/// quota.high only raises public rate limits. Keys carry no roles and never satisfy the owner policy
+/// (see IPAHub.Infrastructure.Identity.ApiKeyScopes.Grants).</summary>
 public static class ApiKeyScopeNames
 {
     public const string QuotaHigh = "quota.high";

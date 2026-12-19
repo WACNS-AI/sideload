@@ -25,11 +25,6 @@ A listing appears in the public files and API only when its source is **approved
 
 These are product issues found while writing the guide; each is also flagged in its section.
 
-- Two-factor accounts cannot finish signing in through the page from a network flagged as restricted after many failed attempts: the code field never appears (section 1).
-- The **admin.publish** API key scope help text says it includes Operator rights; the server grants only publication rights plus read (sections 1, 4, 6).
-- The Approve dialog offers Quarantined and Blocked trust, which the server refuses (section 2).
-- Accepting a suspicious source shrink has no button; it is an Owner-only API call (sections 2, 6).
-- The notification channel name box accepts 200 characters, the server 100 (section 6).
 - There is no side-by-side compare of two publications in the panel; compare their file hashes instead (section 4).
 
 Operational procedures (restore, rotation of secrets, emergencies) are in [docs/runbooks.md](runbooks.md).

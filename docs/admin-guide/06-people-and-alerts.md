@@ -110,7 +110,7 @@ Send a test message afterwards to check it."
 | Field | What to enter | Rules and checks |
 |---|---|---|
 | **Kind** | `Telegram` or `Discord`. | Changing it switches the labels and help below it. |
-| **Name** | A label for this admin only, for example "Ops Telegram group". | Required. The box accepts up to 200 characters, but the server rejects names longer than **100** characters. Keep it short. |
+| **Name** | A label for this admin only, for example "Ops Telegram group". | Required. At most 100 characters: the box stops there, and the server enforces the same limit. |
 | **Chat id** (Telegram only) | A numeric chat id such as `-1001234567890`, or the `@name` of a public channel or group. | Required for Telegram; hidden for Discord. A number (optionally starting with `-`, up to 20 digits), or `@` followed by 5 to 32 letters, digits or `_`, starting with a letter. The bot must be a member of that chat. |
 | **Bot token** (Telegram) or **Webhook URL** (Discord) | The secret. A password-style box: what you type is hidden. | Required. Telegram: digits, a colon, then 30 to 64 letters, digits, `-` or `_`. Discord: a URL that starts with `https://discord.com/api/webhooks/` (or `discordapp.com`) followed by the webhook number and token, with nothing after the token. At most 512 characters. |
 | **Events** | Tick the events to receive. Both are ticked by default. | The dialog needs at least one. |
@@ -177,7 +177,7 @@ instead."
 
 | Field | Behaviour |
 |---|---|
-| **Name** | Prefilled. Required. At most 100 characters (the server's limit). |
+| **Name** | Prefilled. Required. At most 100 characters, the same limit as when adding. |
 | **Chat id** | Telegram only. Prefilled. Same rules as when adding. |
 | **Events** | Prefilled with the current events. If the channel already has events, at least one must stay ticked. If it has none, the help says: "This channel has no events and receives nothing. Leave them all unticked to keep it that way; ticking an event starts sending those alerts to it." |
 | **Replace secret** | Always starts empty. **Leave it empty to keep the current secret.** Whatever you type replaces the stored secret, and the old one cannot be recovered. |
@@ -393,10 +393,10 @@ log."
 
 | Role | Help text in the dialog | What it allows |
 |---|---|---|
-| **Owner** | Everything, including users, API keys, settings and backups. | Every page and action. |
-| **Operator** | Sources, discovery, jobs, publications, incidents and moderation. | Everything except the Owner-only areas. |
-| **Moderator** | Catalog moderation and reports. | Catalog moderation and reports, plus viewing the other pages their role includes. |
-| **Auditor** | Read-only access to every admin view. | Looking only, on the pages their role includes (not Catalog, not Users and API keys). |
+| **Owner** | Everything, including users, API keys, settings, notification channels and restarts. | Every page and action. |
+| **Operator** | Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas. | Everything except the Owner-only areas. |
+| **Moderator** | Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys. | Catalog moderation and reports, plus viewing the other pages their role includes. |
+| **Auditor** | Read-only access to the admin pages, except Catalog and Users and API keys. | Looking only, on the pages their role includes (not Catalog, not Users and API keys). |
 
 A user can hold several roles. Each role can open only the pages it includes; section 1 lists which role sees which
 page. For example, an Auditor cannot open **Catalog**, and only an Owner can open **Users and API keys**.
@@ -535,21 +535,21 @@ The table lists every key, including revoked ones.
 
 #### Scopes
 
-A key never has the Owner role, so no key can manage users, keys, settings, backups or notification channels.
-Each admin scope grants **its own area plus read-only access to the admin views**, and nothing more.
+A key has no roles and never gets Owner-only actions, so no key can manage users, keys, settings or notification
+channels, accept a shrink or restart Sideload. Each admin scope grants **its own area plus read-only access to the admin views**, and nothing more.
 
-| Scope | Help text in the dialog | What the server actually allows |
+| Scope | Help text in the dialog | What the server allows |
 |---|---|---|
 | `quota.high` | Higher rate limits on the public API. No admin access. | Higher public API rate limits only. |
-| `admin.read` | Read every admin view (Auditor role). | Read-only admin API. |
-| `admin.operate` | Sources, discovery, jobs and incidents (Operator role). | Read, plus the actions that need the Operator permission for sources, discovery, jobs and incidents. |
-| `admin.moderate` | Catalog moderation and reports (Moderator role). | Read, plus catalog moderation and reports. |
-| `admin.publish` | Generate and roll back publications. Carries the Operator role, so it also allows everything admin.operate allows. | Read, plus generating, rolling back and unpinning publications. **It does not include `admin.operate`.** |
+| `admin.read` | Read-only admin access. No changes. | Read-only admin API. |
+| `admin.operate` | Sources, discovery, jobs and incidents, plus read-only admin access. | Read, plus the operate actions for sources, discovery, jobs and incidents. |
+| `admin.moderate` | Catalog moderation and reports, plus read-only admin access. | Read, plus catalog moderation and reports. |
+| `admin.publish` | Generate, roll back and resume publications, plus read-only admin access. | Read, plus generating, rolling back and unpinning (resuming) publications. It does not include `admin.operate`. |
 
-**Pitfalls**
+**Points to know**
 
-- The help text for `admin.publish` is wrong: on the server, scopes do not include each other. A key with only
-  `admin.publish` cannot refresh sources or retry jobs. Tick `admin.operate` as well if the program needs both.
+- Scopes do not include one another. A key with only `admin.publish` cannot refresh sources or retry jobs. Tick
+  `admin.operate` as well if the program needs both.
 - A key with `admin.operate` cannot do moderation, even though a user with the Operator role can. To give a key
   everything an Operator can do, tick `admin.operate`, `admin.moderate` and `admin.publish`.
 - A key works only while the Owner who created it is **enabled and still an Owner**. It starts working again if that
@@ -562,7 +562,7 @@ Intro: "The key is shown once, right after it is created. Only a hash is stored.
 | Field | Rules |
 |---|---|
 | **Name** | Required, up to 100 characters. Who or what uses the key, for example "status dashboard". |
-| **Scopes** | Tick at least one. Help: "Grant the fewest scopes that work. A key never carries the Owner role." |
+| **Scopes** | Tick at least one. Help: "Grant the fewest scopes that work. Scopes do not include one another. A key has no roles and can never do Owner-only actions (users, API keys, settings, notification channels, restarts)." |
 | **Expires after (days)** | 1 to 3650, or leave empty for a key that does not expire. |
 | **Reason** | Required. |
 
@@ -697,7 +697,7 @@ Actors are recorded as:
 | `user.unlock` | A lockout cleared from the server command line | Server command line |
 | `apikey.` | `create`, `revoke` | Users and API keys page |
 | `settings.` and `system.restart` | `settings.update`, `settings.reset`, a restart requested from Settings | Settings page |
-| `source.`, `candidate.`, `discovery.auto_approve` | Source create, update, refresh, bulk actions (`source.bulk.…`); approving or rejecting discovery candidates; `source.accept_shrink` (an Owner accepting a source document that shrank suspiciously; admin API only) | Sources and Discovery queue pages, the admin API, and automatic approval |
+| `source.`, `candidate.`, `discovery.auto_approve` | Source create, update, refresh, bulk actions (`source.bulk.…`); approving or rejecting discovery candidates; `source.accept_shrink` (an Owner pressing "Accept the smaller document…" in a source panel, or the same admin API call) | Sources and Discovery queue pages, the admin API, and automatic approval |
 | `catalog.`, `report.resolve` | Moderation actions, merges, splits, corrections | Catalog and Reports pages |
 | `publication.` | `generate`, `rollback`, `unpin` | Publications page |
 | `job.` | `retry`, `cancel` | Jobs page |

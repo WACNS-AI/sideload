@@ -114,12 +114,31 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
   a row to resolve, so one slow sample does not page anyone. Thresholds: `Health:SourceFailureThreshold`,
   `Health:PublicationStaleHours`, `Health:BackupMaxAgeHours`. Open incidents are on the admin overview and
   `/api/v1/admin/incidents`.
-- Notifications go to the Telegram/Discord channels configured in the admin UI, through the database outbox
-  (`Notifications:*`). A channel names its bot token or webhook URL by a configuration key under `Notifications:`
-  (its `SecretRef`, `Notifications:SecretRefPrefix`); the secret itself is never stored in the database.
+- A **suspicious shrink** (a source document keeping less than `Ingestion:MinRetainedShare` of the previous listing
+  count, for a source that had at least 20) is not applied and does not count as a failure, so it opens no incident and
+  sends no alert: the source's fetch history shows Result Rejected with `suspicious_shrink`. The same document is applied
+  automatically after `Ingestion:ShrinkAutoAcceptObservations` identical fetches over `Ingestion:ShrinkAutoAcceptHours`,
+  or at once by an Owner with **Accept the smaller document…** in the admin source panel, shown while the newest fetch is
+  such a rejection. Its dialog shows the fetch time, the listing count of that document against the stored one, the size
+  and the content hash; it asks for a reason, is audited as `source.accept_shrink` and queues a fetch for a polled source
+  (`POST /api/v1/admin/sources/{id}/accept-shrink`, Owner sessions only; [admin guide 2.3.8](admin-guide/02-sources.md)).
+- Notifications go to the Telegram/Discord channels managed on the admin **Notifications** page, through the database
+  outbox (`Notifications:*`). Every admin role sees the channel list. An Owner can add a channel (kind, name, Telegram
+  chat id, the bot token or Discord webhook URL, and the events it receives), edit it, enable or disable it, replace its
+  secret, send a test message (the result is shown in the dialog) and delete it; every change asks for a reason and is
+  audited as `notification.channel.create`, `.update`, `.delete` or `.test`. Operators, Moderators and Auditors see the
+  list read-only, with a note that only owners can change it. Channels are rows of `NotificationChannels` (`Kind`
+  `Telegram` or `Discord`, `Name`, `Target`, `IsEnabled`) with `Subscriptions` rows naming the events
+  (`incident.opened`, `incident.resolved`; older rows may hold `incident.*` or `*`).
+  The secret is write-only: it is stored encrypted in `NotificationChannels.SecretCiphertext` with ASP.NET Core Data
+  Protection (the key ring under `{Storage:Root}/keys`, shared with the auth cookie and TOTP secrets) and the API and
+  page show only a short hint and when it was last replaced. If the key ring is lost, delivery fails with
+  `secret_undecryptable` until an Owner uses **Replace secret…**; restore `{Storage:Root}/keys` with the backups.
+  A channel set up before secrets were stored may instead name a configuration key under `Notifications:` in its legacy
+  `SecretRef` (`Notifications:SecretRefPrefix`), shown read-only on the page and used only when no stored secret works.
   `deploy/compose.yml` passes only the variables it lists to the container. It lists two optional notification
-  secrets, each empty unless its GitHub secret is set (see the table below and [deploy.md](deploy.md)), so a
-  channel's `SecretRef` must be exactly one of these keys:
+  secrets, each empty unless its GitHub secret is set (see the table below and [deploy.md](deploy.md)), so a legacy
+  `SecretRef`, or a configuration-only database alert channel (below), must be exactly one of these keys:
 
   | Channel `SecretRef` | Container variable (`deploy/compose.yml`) | `.env` value | GitHub secret (optional) | Shape |
   |---|---|---|---|---|
@@ -129,10 +148,8 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
   The deploy job writes the secrets into `/opt/sideload/.env` (refusing a value of the wrong shape) and the next
   deploy recreates the container with them. With a secret unset the variable is empty and a channel that names it
   fails with `secret_missing` (recorded on the outbox row, never the secret). Another key needs both a compose line
-  and a `.env` value, i.e. a change to `deploy/compose.yml` and the deploy job.
-  Channels are rows of `NotificationChannels` (`Kind` `Telegram` or `Discord`, `Name`, `SecretRef`, `Target`) with
-  `Subscriptions` rows naming the events (`incident.opened`, `incident.resolved`, `incident.*` or `*`); the admin UI
-  lists them (Notifications) read-only.
+  and a `.env` value, i.e. a change to `deploy/compose.yml` and the deploy job. A secret entered on the Notifications
+  page needs neither.
 - **Database outage alerts** (`Health:DatabaseAlerts:*`) do not depend on the database: the app probes it with
   `SELECT 1` every 30 s, declares an outage after 3 failed probes (about 90 s) and recovery after 2 good ones, and
   sends the messages directly, bypassing the outbox. Recipients are the channels listed in
@@ -143,7 +160,7 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
   default (`UseDatabaseChannels`), the enabled admin-UI channels subscribed to incident events, from a copy cached
   while the database was up (refreshed every `ChannelRefreshMinutes`). `deploy/compose.yml` does not set
   `Health__DatabaseAlerts__Channels__*`, so in production database alerts reach the admin-UI channels through that
-  cache, using the same `Notifications__TelegramBotToken` / `Notifications__DiscordWebhookUrl` secrets; a
+  cache, each with its own secret (the one stored on the Notifications page, or its legacy `SecretRef`); a
   configuration-only channel would need those three lines added to the compose `environment`. At most one message per channel per
   5 minutes (flapping coalesces), and a reminder every 6 hours while the outage lasts. With no channel at all, an
   outage is only visible as `/health/ready` 503 and the logs.

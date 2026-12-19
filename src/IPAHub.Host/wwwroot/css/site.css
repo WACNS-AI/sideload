@@ -34,6 +34,7 @@ body {
   background: var(--ih-bg);
   color: var(--ih-text);
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px));
@@ -90,6 +91,7 @@ code { color: inherit; background: var(--ih-surface-2); border-radius: 6px; padd
   outline-offset: 2px;
 }
 .modal-content { background: var(--ih-surface); border-radius: var(--ih-radius-lg); border-color: var(--ih-border); }
+/* Dialogs follow the visible area on phones: shared/css/dialogs.css (sizing) and shared/js/visual-viewport.js. */
 
 /* ---------- skip link, focus ---------- */
 /* Keep focused elements and in-page anchor targets clear of the sticky header and the fixed bottom navigation
@@ -229,9 +231,9 @@ main { flex: 1 0 auto; padding-top: 1.5rem; padding-bottom: 2.5rem; }
 .category-count { color: var(--ih-text-muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
 
 /* ---------- app cards and grids ---------- */
-.card-grid { display: grid; grid-template-columns: 1fr; gap: .75rem; }
-@media (min-width: 768px) { .card-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (min-width: 1440px) { .card-grid { grid-template-columns: repeat(3, 1fr); } }
+.card-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+@media (min-width: 768px) { .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 1440px) { .card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .app-card {
   position: relative;
   display: flex; gap: .9rem; align-items: flex-start;
@@ -245,7 +247,7 @@ main { flex: 1 0 auto; padding-top: 1.5rem; padding-bottom: 2.5rem; }
 .app-card:focus-within { box-shadow: var(--ih-focus); }
 .app-card .stretched-link:focus-visible { box-shadow: none; }
 .app-card-body { min-width: 0; flex: 1; }
-.app-card-title { font-size: 1rem; font-weight: 700; margin: 0 0 .1rem; }
+.app-card-title { font-size: 1rem; font-weight: 700; margin: 0 0 .1rem; overflow-wrap: anywhere; }
 .app-card-title a { color: var(--ih-text); text-decoration: none; }
 .app-card-sub { color: var(--ih-text-muted); font-size: .85rem; margin: 0 0 .25rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-card-desc {
@@ -338,7 +340,7 @@ svg.icon-inline { width: 1em; height: 1em; }
 .load-more-wrap { display: flex; justify-content: center; margin-top: 1rem; }
 
 /* ---------- updates feed ---------- */
-.update-list { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+.update-list { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .update-row {
   position: relative; display: flex; gap: .8rem; align-items: center;
   padding: .65rem .8rem; border-radius: var(--ih-radius-sm);
@@ -346,7 +348,7 @@ svg.icon-inline { width: 1em; height: 1em; }
 }
 .update-row:focus-within { box-shadow: var(--ih-focus); }
 .update-row .stretched-link:focus-visible { box-shadow: none; }
-.update-body { min-width: 0; }
+.update-body { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .update-title { font-weight: 700; color: var(--ih-text); text-decoration: none; }
 .update-meta { margin: 0; font-size: .85rem; color: var(--ih-text-muted); }
 .feed-day { font-size: 1rem; font-weight: 700; margin: 1.5rem 0 .5rem; color: var(--ih-text-muted); }
@@ -354,8 +356,8 @@ svg.icon-inline { width: 1em; height: 1em; }
 
 /* ---------- app detail ---------- */
 .app-header { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
-.app-header-body { flex: 1; min-width: 220px; }
-.app-title { font-weight: 800; letter-spacing: -.02em; font-size: clamp(1.5rem, 4vw, 2.2rem); margin-bottom: .25rem; }
+.app-header-body { flex: 1; min-width: min(220px, 100%); overflow-wrap: anywhere; }
+.app-title { font-weight: 800; letter-spacing: -.02em; font-size: clamp(1.5rem, 4vw, 2.2rem); margin-bottom: .25rem; overflow-wrap: anywhere; }
 .bundle-id { font-size: .82rem; }
 .tag-list { list-style: none; padding: 0; margin: .5rem 0 0; display: flex; flex-wrap: wrap; gap: .35rem; }
 .tag { display: inline-block; padding: .15rem .6rem; border-radius: 999px; background: var(--ih-surface-2); border: 1px solid var(--ih-border); color: var(--ih-text); font-size: .8rem; text-decoration: none; }
@@ -391,7 +393,7 @@ svg.icon-inline { width: 1em; height: 1em; }
 .source-card { position: relative; padding: 1rem; border-radius: var(--ih-radius); border: 1px solid var(--ih-border); background: var(--ih-surface); }
 .source-card:focus-within { box-shadow: var(--ih-focus); }
 .source-card .stretched-link:focus-visible { box-shadow: none; }
-.source-card-title { font-size: 1.05rem; font-weight: 700; margin: 0; }
+.source-card-title { font-size: 1.05rem; font-weight: 700; margin: 0; overflow-wrap: anywhere; }
 .source-card-title a { color: var(--ih-text); text-decoration: none; }
 .source-card-desc { font-size: .9rem; margin: 0; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .source-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem 1rem; margin: .75rem 0 0; }
@@ -453,3 +455,6 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
   .skeleton { animation: none; }
   .category-tile:hover { transform: none; }
 }
+
+/* Breadcrumb links ("← Explore"): a taller tap area without moving the layout. */
+nav[aria-label="Breadcrumb"] a { display: inline-block; padding-block: .6rem; margin-block: -.6rem; }

@@ -21,7 +21,7 @@ All four pages are visible to every admin role. The buttons that change somethin
 | **Resolve…** an incident | Yes | Yes | No | No | `admin.operate` |
 | Anything on **Backups** | There are no actions on this page for any role. | | | | |
 
-An API key's scope grants exactly one capability. A key with only `admin.publish` can generate and roll back publications, but it cannot retry jobs or resolve incidents; a key with only `admin.operate` cannot generate or roll back. (The scope help text on the API key form says `admin.publish` "also allows everything `admin.operate` allows". The server does not work that way.)
+An API key's scope grants exactly one capability. A key with only `admin.publish` can generate and roll back publications, but it cannot retry jobs or resolve incidents; a key with only `admin.operate` cannot generate or roll back. Tick each scope the key needs.
 
 ## How the action dialogs work
 

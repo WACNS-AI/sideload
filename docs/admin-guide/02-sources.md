@@ -159,11 +159,11 @@ The text under the title says: "Every repository Sideload reads. Listings are pu
 |---|---|---|---|---|---|
 | View the list, the source panel and the fetch history | yes | yes | yes | yes | any `admin.*` scope |
 | "Add source", edit, "Refresh now", bulk actions | yes | yes | no | no | `admin.operate` only |
-| Accept a suspicious shrink (API only, see 2.3.8) | yes | no | no | no | none: no API key can do it |
+| "Accept the smaller document…" (a suspicious shrink, see 2.3.8) | yes | no | no | no | none: no API key can do it |
 
-Moderators and Auditors see the same page without the "Add source" button, the selection checkboxes, the bulk bar, the "Edit source" form and the "Refresh now" button. Even if a button is shown, the server checks the role again.
+Moderators and Auditors see the same page without the "Add source" button, the selection checkboxes, the bulk bar, the "Edit source" form and the "Refresh now" button. Operators do not see "Accept the smaller document…". Even if a button is shown, the server checks the role again.
 
-An API key needs the `admin.operate` scope for source changes. The `admin.publish` scope does **not** allow them, although the scope help text on the "Users and API keys" page says it does. The server is the authority here.
+An API key needs the `admin.operate` scope for source changes. The `admin.publish` scope does **not** allow them: scopes never include one another.
 
 ### Reasons and the audit log
 
@@ -175,7 +175,7 @@ Every change on this page asks for a **"Reason"** of 3 to 1000 characters. The r
 | Save an edit | `source.update` | the source |
 | Refresh now | `source.refresh` | the source |
 | Bulk action | `source.bulk.enable`, `.disable`, `.quarantine`, `.retire` or `.refresh` | target ID `bulk`, with the list of affected source IDs |
-| Accept a shrink | `source.accept_shrink` | the source |
+| Accept the smaller document | `source.accept_shrink` | the source |
 
 Filtering the audit log by one source's ID does **not** find bulk changes, because their target ID is `bulk`. Filter by the action instead.
 
@@ -351,10 +351,11 @@ The newest 100 read attempts, newest first. "No fetches recorded yet." means the
 | "HTTP" | The HTTP status code, if one was received. |
 | "Duration" | How long the read took, in milliseconds. |
 | "Size" | Bytes downloaded. |
-| "Entries" | Apps in the applied content. |
+| "Entries" | Apps in the applied content. On a `suspicious_shrink` row: apps in the rejected content (rows recorded before this was added show none). |
 | "Error" | A short error code. Two codes matter for this page: `suspicious_shrink` (2.3.8) and `shrink_accepted` (a shrink was applied). |
+| "Content hash" | The first 12 characters of the SHA-256 hash of the content received; hover to see all 64. Empty when no content was received. Two rows with the same hash received exactly the same content. |
 
-Only the error code is shown here. The full error message and the content hash are stored but not shown on any admin page.
+Only the error code is shown here. The full error message is stored but not shown on any admin page. The content hash is shown only to signed-in admins: the public source health page and API do not include it.
 
 ### 2.3.6 "Edit source" form
 
@@ -422,7 +423,10 @@ Sometimes a repository suddenly lists far fewer apps, for example because the up
 The shrink is accepted, and the smaller content applied, in one of two ways:
 
 1. **Automatically**, when exactly the same shrunken content has been read several times in a row. The Settings items "Auto-accept a shrink after (fetches)" (default 3) and "Auto-accept a shrink after (hours)" (default 24) control this. With the defaults, the drop is applied after three identical reads spread over at least 24 hours. Setting the number of fetches to 0 turns automatic acceptance off.
-2. **By an Owner**, through the admin API: `POST /api/v1/admin/sources/{id}/accept-shrink` with the content hash of the exact shrunken document and a reason. There is **no button for this on the admin pages**. The 64-character content hash is not shown on any admin page; it is stored in the fetch history in the database and in the error message. Only an Owner's signed-in session can make this call. No API key can. The call writes the audit entry `source.accept_shrink` and, for a source that is read on a schedule, queues a read at once. That read applies the accepted content and records `shrink_accepted` in the fetch history.
+2. **By an Owner**, with the button **"Accept the smaller document…"** in the source panel. The button is shown only to Owners, and only while the **newest** row of the fetch history is Rejected with `suspicious_shrink` (it offers the content of that row). It stays after you accept until the queued read is recorded, and it comes back if a later read is rejected again; it is gone once the newest read is anything else. The dialog shows what you would accept: when it was read, the number of apps in that content and the number stored now, its size and its full 64-character content hash. Enter a reason and press **"Accept this document"**. The audit entry `source.accept_shrink` is written and the panel reloads.
+   - For a source that is read on a schedule (Active, Degraded, Offline, Validating) a read is queued at once; the message says "A fetch of … is queued". For any other status the message says the content is applied at the source's next read.
+   - The acceptance is for that exact content only (the content hash). The read that applies it records `shrink_accepted` in the fetch history. Apps missing from the accepted content are marked absent: they stay published for the Settings item "Days a removed listing stays" (default 7 days) and then leave the catalog and the public files.
+   - Only an Owner's signed-in session can do this. No API key can. The same action is available to scripts as `POST /api/v1/admin/sources/{id}/accept-shrink` with `{ "contentHash": "…", "reason": "…" }`.
 
 An acceptance applies only to the document with that exact hash. If the upstream changes again, the new content is checked again.
 
@@ -524,7 +528,7 @@ Shown only to Owner and Operator, and only on candidates in the Discovered, Vali
 | "Source name (optional)" | no | Prefilled with the detected name. At most 200 characters. When empty, the detected name is used, otherwise the host name. |
 | "Rights" | **yes, no default** | "Permitted: listings may be published", "Unknown: add the source but keep its listings unpublished", "Restricted: add the source, do not publish" or "Revoked: add the source, do not publish". |
 | "Rights evidence (optional)" | yes for Permitted | Where permission comes from: a link to the publisher's statement, a licence, a message. At most 2000 characters. The dialog requires it when Rights is Permitted. |
-| "Trust (optional)" | no | "Leave unreviewed" (the default), Publisher Verified or Community Reviewed. The list also offers Quarantined and Blocked, but the server refuses them with "A quarantined or blocked source cannot be approved; reject the candidate instead." |
+| "Trust (optional)" | no | "Leave unreviewed" (the default), Publisher Verified or Community Reviewed. Quarantined and Blocked are not offered: the help text says "To keep a candidate out, reject it instead." The server also refuses them with "A quarantined or blocked source cannot be approved; reject the candidate instead." |
 | "Reason" | yes | Saved as the candidate's "Review note" and in the audit log. |
 
 Pressing **"Approve"** does all of this in one step:
@@ -612,7 +616,7 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 
 1. Check the upstream repository. Did it really remove most of its apps?
 2. If it did, wait. With the default settings the drop is applied after three identical reads over at least 24 hours.
-3. If it must be applied sooner, an Owner can accept it through the admin API (2.3.8).
+3. If it must be applied sooner, an Owner opens the source panel and presses **"Accept the smaller document…"** (2.3.8).
 4. If the upstream file is broken, do nothing. The last good data stays published.
 
 ### Bring back a retired source

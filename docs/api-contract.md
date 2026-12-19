@@ -74,7 +74,9 @@ Sign-in lockout is separate from the `login` rate limit and is counted per accou
 coarser networks than the rate limits: IPv4 /24, IPv6 /64 (`LoginNetwork`, `LockoutPolicy`). After 5 consecutive
 failures from one network, that network is locked out of that account for 15 minutes, doubling per further failure up
 to 24 hours; other networks can still sign in. 20 failures across all networks within 24 hours restrict the account:
-a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code. A locked
+a network that failed recently and has not signed in within 90 days then needs the password and a TOTP code in the
+same request (it never gets `mfa_required`, which would confirm the password; the admin sign-in form therefore always
+shows an optional code field and sends `totpCode` only when one was typed). A locked
 or restricted attempt gets the same `401 invalid_credentials` as a wrong password. A successful sign-in clears the
 account counter and its own network's counter. A wrong current password at `POST /auth/password` counts as a failed
 sign-in, and a locked network cannot change the password either. Out of band: `--unlock-user <name>` (docs/runbooks.md).
@@ -116,9 +118,10 @@ The admin UI sends such a session to `/admin/account.html`.
 | PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears) |
 | POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (action: SourceBulkActions) |
 | POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
-| GET | /admin/sources/{id}/history | admin.read | FetchSampleDto[] |
+| GET | /admin/sources/{id}/history | admin.read | AdminFetchSampleDto[] `limit` (1–500, default 100), newest first: the public FetchSampleDto fields plus `contentHash` (64 lowercase hex characters of the document received, null when none or unknown). On a `suspicious_shrink` row `entryCount` is the listing count of the rejected document. The public source health API never carries the hash |
+| POST | /admin/sources/{id}/accept-shrink | admin.owner | AcceptShrinkRequest `{ contentHash, reason }` → ShrinkAcceptanceDto `{ sourceId, contentHash, fetchQueued }`. Accepts the suspicious shrink of exactly the document with that hash (from the history row): its next fetch is applied. `fetchQueued` is true when a fetch was queued at once (approved, polled sources); otherwise it applies at the next fetch. 400 for a malformed hash or reason, 404 for an unknown source. Audited as `source.accept_shrink` |
 | GET | /admin/candidates | admin.read | Page&lt;CandidateDto&gt; `state` |
-| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto |
+| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto (trust: ApprovalTrustStates, empty means Unreviewed; Quarantined and Blocked are refused) |
 | POST | /admin/candidates/{id}/reject | admin.operate | RejectCandidateRequest |
 | GET | /admin/catalog/apps/{id} | admin.read | AdminCatalogAppDto: any application, published or not, with every variant, eligibility counts and sources |
 | POST | /admin/catalog/moderate | admin.moderate | ModerationRequest → ModerationResultView (targetType: ModerationTargetTypes, action: ModerationActions) |
@@ -172,7 +175,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | IncidentSeverities | IncidentDto.Severity | `Warning`, `Major`, `Critical` |
 | BackupStates | BackupDto.State (deploy/backup.sh) | `Succeeded`, `Failed` |
 | RestoreStatuses | BackupDto.RestoreStatus (deploy/restore-drill.sh) | `Passed`, `Failed`; null = never restore-tested |
-| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read` (Auditor role), `admin.operate` (Operator), `admin.moderate` (Moderator), `admin.publish` (Operator); a key never carries Owner |
+| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`; every admin scope allows read, the other three each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
 | NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
 | LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
 | AuthErrors | `code` extension of problem details | `invalid_current_password`, `invalid_code`, `weak_password` (POST /auth/password; `weak_password` also from the user admin routes), `password_change_required` (403 from the must-change gate) |

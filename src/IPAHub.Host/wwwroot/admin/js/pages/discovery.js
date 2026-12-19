@@ -72,7 +72,8 @@
             { name: 'rightsEvidence', label: 'Rights evidence', type: 'textarea', rows: 3, maxLength: 2000,
               help: 'Where permission comes from: a link to the publisher\'s statement, a license, a message.',
               validate: function (v, all) { return all.rights === 'Permitted' && !v ? 'Record the evidence for Permitted.' : null; } },
-            { name: 'trust', label: 'Trust', type: 'select', options: C.trustStates.filter(function (t) { return t !== 'Unreviewed'; }), placeholderOption: 'Leave unreviewed' }
+            { name: 'trust', label: 'Trust', type: 'select', options: C.approvalTrustStates.filter(function (t) { return t !== 'Unreviewed'; }), placeholderOption: 'Leave unreviewed',
+              help: 'To keep a candidate out, reject it instead.' }
           ],
           submitLabel: 'Approve',
           onSubmit: function (v) {

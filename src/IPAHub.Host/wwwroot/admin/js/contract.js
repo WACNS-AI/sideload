@@ -17,11 +17,12 @@
     pageLimit: 50,
 
     roles: roles,
+    /* Each text must match Policies.cs and the page policies below (AdminContractParityTests.ScopeHelp). */
     roleHelp: Object.freeze({
-      Owner: 'Everything, including users, API keys, settings and backups.',
-      Operator: 'Sources, discovery, jobs, publications, incidents and moderation.',
-      Moderator: 'Catalog moderation and reports.',
-      Auditor: 'Read-only access to every admin view.'
+      Owner: 'Everything, including users, API keys, settings, notification channels and restarts.',
+      Operator: 'Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas.',
+      Moderator: 'Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys.',
+      Auditor: 'Read-only access to the admin pages, except Catalog and Users and API keys.'
     }),
 
     /* Policies.cs: Owner satisfies every policy. "signedIn" is any authenticated user (own account pages). */
@@ -84,6 +85,10 @@
     /* ListingEligibilities: eligibility of one version-source observation. */
     listingEligibilities: Object.freeze(['PendingReview', 'Eligible', 'Excluded', 'Absent', 'TakenDown']),
 
+    /* ApprovalTrustStates: the trust a candidate can be approved with (POST /admin/candidates/{id}/approve). Quarantined and
+       Blocked are refused: reject the candidate instead. */
+    approvalTrustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed']),
+
     /* SourceBulkActions: POST /admin/sources/bulk. */
     bulkActions: Object.freeze(['enable', 'disable', 'quarantine', 'retire', 'refresh']),
     bulkActionInfo: freezeMap({
@@ -139,14 +144,16 @@
     backupStates: Object.freeze(['Succeeded', 'Failed']),
     restoreStatuses: Object.freeze(['Passed', 'Failed']),
 
-    /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. */
+    /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. A key is authorized by its scopes alone (ApiKeyScopes.Grants): every
+       admin scope allows read-only admin access, each other admin scope allows only its own actions, scopes never include
+       one another, keys carry no roles and no key can do an Owner-only action. */
     apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish']),
     apiKeyScopeHelp: freezeMap({
       'quota.high': 'Higher rate limits on the public API. No admin access.',
-      'admin.read': 'Read every admin view (Auditor role).',
-      'admin.operate': 'Sources, discovery, jobs and incidents (Operator role).',
-      'admin.moderate': 'Catalog moderation and reports (Moderator role).',
-      'admin.publish': 'Generate and roll back publications. Carries the Operator role, so it also allows everything admin.operate allows.'
+      'admin.read': 'Read-only admin access. No changes.',
+      'admin.operate': 'Sources, discovery, jobs and incidents, plus read-only admin access.',
+      'admin.moderate': 'Catalog moderation and reports, plus read-only admin access.',
+      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.'
     }),
 
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
@@ -175,6 +182,9 @@
     notificationTelegramChatPattern: '^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$',
     notificationDiscordWebhookPattern: '^https://(discord\\.com|discordapp\\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$',
     notificationSecretMaxLength: 512,
+    /* NotificationLimits: the channel name column is VARCHAR(100), narrower than nameMaxLength. */
+    notificationNameMaxLength: 100,
+    notificationTargetMaxLength: 200,
     /* Short error categories of a failed test message (DeliveryResult.Error); http_NNN and network_* are prefixes. */
     notificationDeliveryErrorMessages: freezeMap({
       unsupported_channel_kind: 'This channel kind is not supported.',
@@ -192,7 +202,7 @@
     /* LoginErrors: LoginResponse.Error (sent with 401; a successful sign-in is 200 with success true). */
     loginErrors: Object.freeze(['invalid_credentials', 'mfa_required', 'invalid_code']),
     loginErrorMessages: freezeMap({
-      invalid_credentials: 'Sign-in failed. Check your user name and password.',
+      invalid_credentials: 'Sign-in failed. Check your user name and password. If two-factor sign-in is on for your account, enter the current code from your authenticator app together with your password.',
       mfa_required: 'Two-factor sign-in is on for this account. Enter the code from your authenticator app.',
       invalid_code: 'That code was not accepted. Wait for the next code and try again.'
     }),
@@ -214,6 +224,13 @@
        bundleId; the UI also asks for name). */
     sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
     sourceSettingsFormat: 'GitHubReleases',
+
+    /* IngestionService.SuspiciousShrink: the AdminFetchSampleDto.errorCode of a fetch whose document was not applied because
+       it lost too many listings. An Owner accepts it with POST /admin/sources/{id}/accept-shrink (admin.owner)
+       AcceptShrinkRequest { contentHash, reason } -> ShrinkAcceptanceDto { sourceId, contentHash, fetchQueued }, where
+       contentHash is that history row's contentHash (ShrinkAcceptanceService.ContentHashLength lowercase hex characters). */
+    shrinkErrorCode: 'suspicious_shrink',
+    contentHashLength: 64,
 
     /* SettingValues.Hidden: SettingDto.Value of a secret-looking key. */
     hiddenSettingValue: '(hidden)',

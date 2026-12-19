@@ -345,20 +345,24 @@ public sealed class AdminSourceService(
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.FetchSource), id, created));
     }
 
-    public async Task<AdminResult<IReadOnlyList<FetchSampleDto>>> HistoryAsync(long id, int? limit, CancellationToken ct)
+    /// <summary>Fetch history of one source, newest first, with the content hash of each received document (admin only;
+    /// the public health API returns <see cref="FetchSampleDto"/> without it).</summary>
+    public async Task<AdminResult<IReadOnlyList<AdminFetchSampleDto>>> HistoryAsync(long id, int? limit, CancellationToken ct)
     {
         var take = limit ?? 100;
-        if (take is < 1 or > 500) return AdminResult<IReadOnlyList<FetchSampleDto>>.Invalid("limit must be between 1 and 500.");
+        if (take is < 1 or > 500) return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.Invalid("limit must be between 1 and 500.");
         await using var c = await db.OpenAsync(ct);
         if (await c.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT Id FROM Sources WHERE Id = @id", new { id }, cancellationToken: ct)) is null)
-            return AdminResult<IReadOnlyList<FetchSampleDto>>.NotFound($"Source {id} not found.");
-        var rows = await c.QueryAsync<(DateTime StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode, int? EntryCount)>(
+            return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.NotFound($"Source {id} not found.");
+        var rows = await c.QueryAsync<(DateTime StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode, int? EntryCount,
+            string? ContentHash)>(
             new CommandDefinition("""
-                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount
+                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount, ContentHash
                 FROM SourceFetchHistory WHERE SourceId = @id ORDER BY StartedAt DESC, Id DESC LIMIT @take
                 """, new { id, take }, cancellationToken: ct));
-        return AdminResult<IReadOnlyList<FetchSampleDto>>.Ok(rows
-            .Select(r => new FetchSampleDto(AdminSupport.Utc(r.StartedAt), r.DurationMs, r.HttpStatus, r.Result, r.Bytes, r.ErrorCode, r.EntryCount))
+        return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.Ok(rows
+            .Select(r => new AdminFetchSampleDto(AdminSupport.Utc(r.StartedAt), r.DurationMs, r.HttpStatus, r.Result, r.Bytes, r.ErrorCode, r.EntryCount,
+                string.IsNullOrWhiteSpace(r.ContentHash) ? null : r.ContentHash))
             .ToList());
     }
 
@@ -409,6 +413,18 @@ public sealed class AdminSourceService(
             await AdminSupport.CatalogRevisionAsync(c, ct)));
     }
 
+    /// <summary>ApproveCandidateRequest.Trust: empty means Unreviewed; otherwise it must be one of
+    /// <see cref="ApprovalTrustStates.All"/>. Returns the error message, or null when <paramref name="trust"/> is set.</summary>
+    public static string? CheckApprovalTrust(string? value, out TrustState trust)
+    {
+        trust = TrustState.Unreviewed;
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!AdminValidation.TryParseName(value, out trust)) return "Unknown trust state.";
+        return ApprovalTrustStates.All.Contains(trust.ToString())
+            ? null
+            : "A quarantined or blocked source cannot be approved; reject the candidate instead.";
+    }
+
     /// <summary>Approval creates the source as Active with the stated rights and queues its first fetch (spec §5).</summary>
     public async Task<AdminResult<AdminSourceDto>> ApproveCandidateAsync(long id, ApproveCandidateRequest req, AdminActor actor, CancellationToken ct)
     {
@@ -416,11 +432,7 @@ public sealed class AdminSourceService(
         if (!AdminValidation.TryParseName<RightsState>(req.Rights, out var rights))
             return AdminResult<AdminSourceDto>.Invalid("rights is required: Unknown, Permitted, Restricted or Revoked.");
         if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
-        var trust = TrustState.Unreviewed;
-        if (!string.IsNullOrWhiteSpace(req.Trust) && !AdminValidation.TryParseName(req.Trust, out trust))
-            return AdminResult<AdminSourceDto>.Invalid("Unknown trust state.");
-        if (trust is TrustState.Quarantined or TrustState.Blocked)
-            return AdminResult<AdminSourceDto>.Invalid("A quarantined or blocked source cannot be approved; reject the candidate instead.");
+        if (CheckApprovalTrust(req.Trust, out var trust) is { } trustError) return AdminResult<AdminSourceDto>.Invalid(trustError);
         if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
 
         var now = clock.GetUtcNow();

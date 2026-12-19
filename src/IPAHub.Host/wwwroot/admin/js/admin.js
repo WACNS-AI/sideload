@@ -743,7 +743,7 @@
       $(ack).on('change', function () { closeBtn.disabled = !ack.checked; });
       var titleId = base + '-title';
       var modalEl = h('div', { 'class': 'modal fade', tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' },
-        h('div', { 'class': 'modal-dialog modal-lg' }, h('div', { 'class': 'modal-content' },
+        h('div', { 'class': 'modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down' }, h('div', { 'class': 'modal-content' },
           h('div', { 'class': 'modal-header' }, h('h2', { 'class': 'modal-title h5', id: titleId, text: opts.title })),
           h('div', { 'class': 'modal-body' },
             h('div', { 'class': 'alert alert-warning', role: 'alert' }, icon('TriangleAlert'), ' ',
@@ -751,9 +751,11 @@
               'Sideload stores only a hash of it. Copy it now into a password manager or secret store; if it is lost, revoke it and create a new one.'),
             opts.description ? h('p', { text: opts.description }) : null,
             h('label', { 'class': 'form-label', 'for': input.id, text: 'API key' }),
-            h('div', { 'class': 'input-group' }, input, copy), status,
-            h('div', { 'class': 'form-check mt-3' }, ack, h('label', { 'class': 'form-check-label', 'for': ack.id, text: 'I have stored this key somewhere safe.' }))),
-          h('div', { 'class': 'modal-footer' }, closeBtn))));
+            h('div', { 'class': 'input-group' }, input, copy), status),
+          // The confirmation sits next to Close in the footer, which stays in view while the body scrolls.
+          h('div', { 'class': 'modal-footer ih-secret-footer' },
+            h('div', { 'class': 'form-check me-auto' }, ack, h('label', { 'class': 'form-check-label', 'for': ack.id, text: 'I have stored this key somewhere safe.' })),
+            closeBtn))));
       var opener = document.activeElement;
       $(modalEl).on('shown.bs.modal', function () { input.focus(); input.select(); });
       $(modalEl).on('hidden.bs.modal', function () {
@@ -856,9 +858,13 @@
     var user = h('input', { 'class': 'form-control', id: base + '-user', name: 'userName', autocomplete: 'username', required: true, autocapitalize: 'none', spellcheck: 'false' });
     var pass = h('input', { 'class': 'form-control', id: base + '-pass', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     var totp = h('input', { 'class': 'form-control', id: base + '-totp', name: 'totpCode', autocomplete: 'one-time-code', inputmode: 'numeric', maxlength: '10', 'aria-describedby': base + '-totp-help' });
-    var totpWrap = h('div', { 'class': 'mb-3', hidden: true },
-      h('label', { 'class': 'form-label', 'for': totp.id, text: 'Authentication code' }), totp,
-      h('div', { 'class': 'form-text', id: base + '-totp-help', text: 'Enter the 6-digit code from your authenticator app.' }));
+    // Always shown and optional: while an account is restricted, a network with recent failures is answered "sign-in
+    // failed" (never "code needed") unless password and code arrive together, so the field cannot wait for that answer.
+    var totpWrap = h('div', { 'class': 'mb-3' },
+      h('label', { 'class': 'form-label', 'for': totp.id, text: 'Authentication code (only if two-factor sign-in is on)' }), totp,
+      h('div', { 'class': 'form-text', id: base + '-totp-help', text: 'The current 6-digit code from your authenticator app. Leave it empty if two-factor sign-in is off for your account. If it is on and sign-in failed from this network, enter the code together with your password.' }));
+    // Set only after the server answered mfaRequired: only then is an empty code refused without asking the server.
+    var mfaAsked = false;
     var submit = h('button', { type: 'submit', 'class': 'btn btn-primary w-100' }, 'Sign in');
     var form = h('form', { 'class': 'ih-login card', novalidate: true },
       h('div', { 'class': 'card-body' },
@@ -882,8 +888,8 @@
         (userName ? pass : user).focus();
         return;
       }
-      var code = totpWrap.hidden ? null : String(totp.value).replace(/\s+/g, '');
-      if (!totpWrap.hidden && !code) {
+      var code = String(totp.value).replace(/\s+/g, '') || null;
+      if (mfaAsked && !code) {
         fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: 'Enter the code from your authenticator app.' }));
         totp.focus();
         return;
@@ -909,7 +915,7 @@
           });
         }
         if (res.mfaRequired) {
-          totpWrap.hidden = false;
+          mfaAsked = true;
           if (code) fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: loginMessage(res.error) }));
           else fail(h('div', { 'class': 'alert alert-info', role: 'status', text: loginMessage('mfa_required') }));
           totp.value = '';
@@ -917,10 +923,12 @@
           return;
         }
         pass.value = '';
+        totp.value = '';
         fail(h('div', { 'class': 'alert alert-danger', role: 'alert', text: loginMessage(res.error) }));
         pass.focus();
       }).then(null, function (err) {
         pass.value = '';
+        totp.value = '';
         fail(problemNode(err));
       }).then(function () { submit.disabled = false; });
     });

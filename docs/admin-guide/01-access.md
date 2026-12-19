@@ -32,31 +32,38 @@ If the session check itself fails for another reason (server error, network prob
 |---|---|---|
 | **User name** | The account name. Leading and trailing spaces are removed. | The first account created by the system is always named `owner`. More than 100 characters is refused ("Invalid sign-in request"). |
 | **Password** | The account password. | It is cleared after every attempt. More than 256 characters is refused ("Invalid sign-in request"). There is no "forgot password" link and no "remember me" option. |
-| **Authentication code** | Hidden at first. It appears only when the account has two-factor sign-in turned on and the password was correct. Help text: "Enter the 6-digit code from your authenticator app." | Spaces are removed before sending. Each code can be used only once (see 1.7). |
-| **Sign in** | Sends the user name, password and (when shown) the code. | Disabled while the request is running. |
+| **Authentication code (only if two-factor sign-in is on)** | Always shown, and optional. Help text: "The current 6-digit code from your authenticator app. Leave it empty if two-factor sign-in is off for your account. If it is on and sign-in failed from this network, enter the code together with your password." | Spaces are removed before sending; an empty field sends no code. You may type the code on the first attempt together with the password; that saves the second step below and is **required** from a network the account is restricted on (see 1.9). An account without two-factor sign-in ignores a code. Each code can be used only once (see 1.7). The field is cleared after every attempt. |
+| **Sign in** | Sends the user name, password and the code if one was typed. | Disabled while the request is running. |
 
 The status line above the fields can show **"Your session has ended. Sign in again to continue."** (your session was
 ended, see 1.8) or **"You have signed out."** (after **Sign out**).
 
 ### The two-factor step
 
+The quickest way is to fill in **User name**, **Password** and **Authentication code** together and choose **Sign in**
+once. If you leave the code empty:
+
 1. Enter **User name** and **Password** and choose **Sign in**.
 2. If the account has two-factor sign-in, the server answers that a code is needed. The form shows the blue message
-   "Two-factor sign-in is on for this account. Enter the code from your authenticator app." and the
-   **Authentication code** field appears. This step does **not** count as a failed sign-in.
+   "Two-factor sign-in is on for this account. Enter the code from your authenticator app." and puts the cursor in
+   the **Authentication code** field. This step does **not** count as a failed sign-in.
 3. Type the current 6-digit code from your authenticator app and choose **Sign in** again. The password is sent again
    with the code, so leave it filled in. (The form clears the password field only after a failure that is not this
    step.)
 
-If you leave the code field empty the form says "Enter the code from your authenticator app." without contacting the
-server.
+After that answer, if you leave the code field empty the form says "Enter the code from your authenticator app."
+without contacting the server. Before it, an empty code field is simply not sent.
+
+From a network that recently had failed sign-ins while the account is restricted (1.9) the server never answers that a
+code is needed: it says "Sign-in failed" to a password alone, even the right one. There you must enter the password
+**and** the code in one attempt.
 
 ### Messages you can see
 
 | Message | Meaning | What to do |
 |---|---|---|
 | Enter your user name and password. | A field is empty. Nothing was sent. | Fill both fields. |
-| Sign-in failed. Check your user name and password. | Any of: unknown user name, wrong password, the account is disabled, your network is locked out of this account, or the account is restricted and this network needs a two-factor code (see 1.9). The server gives the same answer for all of these on purpose. | Check the user name and password. If you are sure they are right, read 1.9. |
+| Sign-in failed. Check your user name and password. If two-factor sign-in is on for your account, enter the current code from your authenticator app together with your password. | Any of: unknown user name, wrong password, the account is disabled, your network is locked out of this account, or the account is restricted and this network needs a two-factor code sent with the password (see 1.9). The server gives the same answer for all of these on purpose. | Check the user name and password. If your account has two-factor sign-in, enter the password and a fresh code together. If you are sure they are right, read 1.9. |
 | Two-factor sign-in is on for this account. Enter the code from your authenticator app. | Password correct, code needed. | Enter the code. |
 | That code was not accepted. Wait for the next code and try again. | The code was wrong, too old, or already used. This counts as a failed sign-in. | Wait for your app to show a new code. |
 | Too many requests (sometimes with "Try again in N seconds.") | The sign-in rate limit was reached (see below). | Wait. |
@@ -69,7 +76,8 @@ server.
 Sign-in requests are limited to **10 per 15 minutes** from one client address (one IPv4 address, or one IPv6 /64 block).
 The same budget is shared with **Change password** on Your account. Pitfalls:
 
-- With two-factor sign-in, one normal sign-in uses **two** requests (password, then password plus code).
+- With two-factor sign-in, a sign-in uses **two** requests when the code field is left empty at first (password, then
+  password plus code), and one request when the code is entered together with the password.
 - The rate limit is separate from the lockout in 1.9. It answers "Too many requests", not "Sign-in failed".
 - `--unlock-user` (1.9) does not lift it. It clears itself when the 15-minute window ends.
 
@@ -127,10 +135,10 @@ user**, **Roles…**).
 
 | Role | Intended for | Help text shown in the UI |
 |---|---|---|
-| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings and backups." |
-| **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, publications, incidents and moderation." |
-| **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports." |
-| **Auditor** | Read-only. | "Read-only access to every admin view." |
+| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings, notification channels and restarts." |
+| **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas." |
+| **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys." |
+| **Auditor** | Read-only. | "Read-only access to the admin pages, except Catalog and Users and API keys." |
 
 Points to know:
 
@@ -138,8 +146,7 @@ Points to know:
 - A user can hold several roles; they get the union of what each allows.
 - The admin pages require at least one role when you create a user or change roles. A user with no roles (possible
   only through the API) can still sign in, but sees only **Your account** and **Two-factor sign-in**.
-- The Auditor help text says "every admin view", but an Auditor cannot open the **Catalog** page or **Users and API
-  keys** (see the matrix).
+- An Auditor cannot open the **Catalog** page or **Users and API keys** (see the matrix); the help text says so.
 - At least one enabled Owner must always remain. The server refuses a role change or disable that would leave none
   ("At least one enabled Owner must remain").
 - A role change does not sign the user out. It reaches their session within about a minute (1.8). Their navigation and
@@ -203,6 +210,7 @@ to the roles marked "Yes"; the others do not see it.
 | Sources | **Add source** | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | Row checkboxes, **Preview and apply…** (bulk Enable, Disable, Quarantine, Retire, Refresh now), **Clear selection** | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | **Refresh now** (one source) | operate | Yes | Yes | No | No | `admin.operate` |
+| Sources | **Accept the smaller document…** (source panel, after a suspicious shrink) | owner | Yes | No | No | No | none |
 | Sources | Edit form of a source, **Save changes** | operate | Yes | Yes | No | No | `admin.operate` |
 | Discovery queue | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Discovery queue | **Approve…**, **Reject…** | operate | Yes | Yes | No | No | `admin.operate` |
@@ -227,11 +235,10 @@ to the roles marked "Yes"; the others do not see it.
 | Your account | View, **Change password** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
 | Two-factor sign-in | **Set up an authenticator app**, **Turn on two-factor sign-in**, **Turn off two-factor sign-in…** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
 
-Two server actions have no button in the admin pages and are available only through the API:
+One server action has no button in the admin pages and is available only through the API:
 
 | API action | Permission | API key scope |
 |---|---|---|
-| Accept a shrunken source document (`POST /api/v1/admin/sources/{id}/accept-shrink`) | owner | none (only a signed-in Owner) |
 | Compare two publications (`GET /api/v1/admin/publications/compare`) | read | any admin scope |
 
 Pages where a non-permitted user sees a hint instead of a button:
@@ -245,7 +252,7 @@ API keys are created by owners on **Users and API keys** (**Create API key**). A
 (in the `X-Api-Key` header or as `Authorization: Bearer …`). Keys are authorized **only by their scopes**; they never
 carry a role.
 
-| Scope | What the server actually allows |
+| Scope | What the server allows (the help text in the Create API key dialog says the same) |
 |---|---|
 | `quota.high` | Higher rate limits on the public API. **No admin access at all.** |
 | `admin.read` | Read every admin endpoint that needs the read permission. Not users, API keys or anything Owner-only. |
@@ -253,11 +260,11 @@ carry a role.
 | `admin.moderate` | Read, plus the moderate actions (catalog moderation and corrections, resolving reports). |
 | `admin.publish` | Read, plus the publish actions (generate, roll back, resume automatic publishing). **Not** the operate actions. |
 
-Pitfalls:
+Points to know:
 
-- **The help text in the Create API key dialog is wrong about `admin.publish`.** It says the scope "Carries the
-  Operator role, so it also allows everything admin.operate allows." The server does not do this: `admin.publish`
-  allows only publishing plus read. A key that must also refresh sources or retry jobs needs `admin.operate` as well.
+- Scopes never include one another. `admin.publish` allows only publishing plus read; a key that must also refresh
+  sources or retry jobs needs `admin.operate` as well. The dialog help says each scope's own actions "plus read-only
+  admin access", and nothing more.
 - Unlike the Operator role, `admin.operate` does not include moderation or publishing. Give a key each scope it needs.
 - No key can do anything that needs the Owner permission (settings changes, notification channel changes, users and
   keys, restart, accept-shrink).
@@ -507,11 +514,11 @@ parts of the address) or an IPv6 /64. Only the network prefix is stored, never t
    signed in successfully in the last 90 days must give the password **and** a two-factor code. An account without
    two-factor sign-in cannot sign in from such a network until the restriction ends. Networks you signed in from in
    the last 90 days, and networks with no recent failures, are not affected.
-   **Pitfall: in practice the sign-in form cannot send that code either.** The form shows the **Authentication code**
-   field only after the server answers "code needed", and from such a network the server answers "Sign-in failed"
-   instead. So the code field never appears on a fresh form, and even an account with two-factor sign-in cannot sign
-   in from that network through the admin page. Use a network you signed in from before, wait for the restriction to
-   end, or use the recovery paths below.
+   From such a network the server never answers "code needed" (that would tell an attacker the password was right):
+   a password alone, even the right one, gets "Sign-in failed" and is not counted. On the sign-in form, enter the
+   password **and** the current code in the **Authentication code** field together, then choose **Sign in**. A wrong
+   code there also gets "Sign-in failed" and counts as a failure. Without two-factor sign-in, use a network you signed
+   in from before, wait for the restriction to end, or use the recovery paths below.
 3. **Decay.** A counter restarts when its previous failure is more than 24 hours old.
 
 What counts as a failure:
@@ -533,8 +540,8 @@ What clears the counters:
 
 Pitfalls:
 
-- The sign-in form never says "locked". It says "Sign-in failed. Check your user name and password." for a locked
-  network too.
+- The sign-in form never says "locked". It says "Sign-in failed. Check your user name and password. …" for a locked
+  network too, and for a restricted network when the code was not entered with the password.
 - A locked network is also refused on **Your account** and the two-factor page: you see "Your current password is not
   correct", "Password is incorrect" or "Password or code is incorrect" even with the right password.
 - An owner's **Reset two-factor…** does not clear locks.

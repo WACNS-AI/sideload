@@ -87,6 +87,7 @@
     policy: 'read',
     init: function () {
       var canOperate = IH.can('operate');
+      var canAcceptShrink = IH.can('owner');
       var form = IH.byId('source-filters');
       var listHost = IH.byId('source-list');
       var selected = {};
@@ -305,6 +306,9 @@
         if (canOperate) {
           actions.appendChild(IH.button('Refresh now', { icon: 'RefreshCw', variant: 'btn-outline-primary', onClick: function () { refreshSource(s); } }));
         }
+        // Filled by loadHistory once the history shows a rejected shrink (Owner only); replaced, never appended, on reload.
+        var shrinkSlot = canAcceptShrink ? h('span') : null;
+        if (shrinkSlot) actions.appendChild(shrinkSlot);
         var history = h('div');
         IH.replace(panelBody,
           actions,
@@ -331,13 +335,29 @@
           canOperate ? editForm(s) : null,
           h('h3', { text: 'Fetch history' }),
           history);
-        loadHistory(s.id, history);
+        loadHistory(s, history, shrinkSlot);
       }
 
-      function loadHistory(id, host) {
+      /** The newest history row when it is a suspicious shrink with a known content hash, else null. Only the latest fetch
+          counts: an older rejection was followed by another fetch, so its document is not what the source serves now. */
+      function pendingShrink(rows) {
+        var r = rows.length ? rows[0] : null;
+        if (!r || r.errorCode !== C.shrinkErrorCode) return null;
+        return typeof r.contentHash === 'string' && r.contentHash.length === C.contentHashLength ? r : null;
+      }
+
+      function loadHistory(s, host, shrinkSlot) {
+        var my = panelSeq;
         IH.replace(host, IH.loadingNode('Loading fetch history…'));
-        IH.api('GET', '/admin/sources/' + id + '/history').then(function (rows) {
+        if (shrinkSlot) IH.clear(shrinkSlot);
+        IH.api('GET', '/admin/sources/' + s.id + '/history').then(function (rows) {
+          if (my !== panelSeq) return;
           rows = Array.isArray(rows) ? rows : [];
+          var shrink = pendingShrink(rows);
+          if (shrinkSlot && shrink) {
+            IH.replace(shrinkSlot, IH.button('Accept the smaller document…', { icon: 'Check', variant: 'btn-outline-warning',
+              onClick: function () { acceptShrink(s, shrink); } }));
+          }
           if (!rows.length) { IH.replace(host, IH.emptyNode('No fetches recorded yet.')); return; }
           IH.replace(host, IH.dataTable({
             caption: 'Fetch history',
@@ -349,12 +369,49 @@
               { header: 'Duration', className: 'ih-num', render: function (r) { return IH.isBlank(r.durationMs) ? null : Number(r.durationMs).toLocaleString() + ' ms'; } },
               { header: 'Size', className: 'ih-num', render: function (r) { return IH.fmtBytes(r.bytes); } },
               { header: 'Entries', className: 'ih-num', render: function (r) { return IH.fmtNumber(r.entryCount); } },
-              { header: 'Error', render: function (r) { return IH.isBlank(r.errorCode) ? null : h('code', { text: r.errorCode }); } }
+              { header: 'Error', render: function (r) { return IH.isBlank(r.errorCode) ? null : h('code', { text: r.errorCode }); } },
+              { header: 'Content hash', render: function (r) {
+                return IH.isBlank(r.contentHash) ? null : h('code', { 'class': 'ih-hash', title: r.contentHash, text: String(r.contentHash).slice(0, 12) + '…' });
+              } }
             ],
             rows: rows
           }));
         }, function (err) {
-          IH.replace(host, IH.errorNode(err, function () { loadHistory(id, host); }));
+          if (my !== panelSeq) return;
+          IH.replace(host, IH.errorNode(err, function () { loadHistory(s, host, shrinkSlot); }));
+        });
+      }
+
+      /** Owner only: POST accept-shrink with the content hash of the rejected document from the newest history row. */
+      function acceptShrink(s, row) {
+        var name = s.name || 'source #' + s.id;
+        IH.formDialog({
+          title: 'Accept the smaller document of ' + name,
+          size: 'lg',
+          danger: true,
+          intro: [
+            h('p', { 'class': 'fw-semibold', text: 'The newest fetch was not applied because the document lists far fewer apps than the data stored now.' }),
+            IH.definitionList([
+              ['Fetched', IH.fmtDate(row.startedAt)],
+              ['Entries in that document', IH.isBlank(row.entryCount) ? 'Not recorded for this fetch' : IH.fmtNumber(row.entryCount)],
+              ['Entries stored now', IH.fmtNumber(s.entryCount)],
+              ['Size', IH.fmtBytes(row.bytes)],
+              ['Content hash', h('code', { 'class': 'ih-hash', text: row.contentHash })]
+            ]),
+            h('p', { text: 'Accepting applies the next fetch of exactly this document (same content hash). Listings missing from it are marked absent: ' +
+              'they stay published for the "Days a removed listing stays" setting (7 days by default), then leave the catalog and the public files. ' +
+              'If the upstream serves a different document, it is checked again as usual.' })
+          ],
+          submitLabel: 'Accept this document',
+          onSubmit: function (v) {
+            return IH.api('POST', '/admin/sources/' + s.id + '/accept-shrink', { body: { contentHash: row.contentHash, reason: v.reason } });
+          }
+        }).then(function (r) {
+          if (!r) return;
+          IH.flash(r.fetchQueued
+            ? 'Accepted. A fetch of ' + name + ' is queued; it applies the smaller document if the upstream still serves it.'
+            : 'Accepted. ' + name + ' is not read on a schedule, so the smaller document is applied at its next fetch.');
+          openPanel(s.id);
         });
       }
 
@@ -430,7 +487,8 @@
           field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. ' + C.pollOverrideMin + ' to ' + C.pollOverrideMax + ' minutes.'),
           h('div', { 'class': 'form-check mb-3' }, clearPoll, h('label', { 'class': 'form-check-label', 'for': clearPoll.id, text: 'Remove the override and use adaptive polling' })),
           field('reason', 'Reason', reason, 'Recorded in the audit log. At least ' + C.reasonMinLength + ' characters.'),
-          save);
+          // Sticks to the bottom of the panel while the form is in view, so Save stays reachable on a phone.
+          h('div', { 'class': 'ih-form-actions-sticky' }, save));
 
         $(formEl).on('submit', function (ev) {
           ev.preventDefault();

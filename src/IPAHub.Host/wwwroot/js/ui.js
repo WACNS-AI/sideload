@@ -554,7 +554,13 @@
     var message = el('textarea', { cls: 'form-control', attrs: { id: uid + '-msg', rows: 5, required: true, maxlength: 4000, minlength: 10, 'aria-describedby': uid + '-msg-help' } });
     var contact = el('input', { cls: 'form-control', attrs: { id: uid + '-contact', type: 'text', maxlength: 200, autocomplete: 'email', 'aria-describedby': uid + '-contact-help' } });
     var submit = el('button', { cls: 'btn btn-primary', attrs: { type: 'submit' }, text: 'Send report' });
-    var form = el('form', { attrs: { novalidate: true } }, [
+    var titleId = uid + '-title';
+    // The form is the .modal-content, so with modal-dialog-scrollable the body scrolls and the footer stays in view.
+    var form = el('form', { cls: 'modal-content', attrs: { novalidate: true } }, [
+      el('div', { cls: 'modal-header' }, [
+        el('h2', { cls: 'modal-title h5', attrs: { id: titleId }, text: 'Report a problem' }),
+        el('button', { cls: 'btn-close', attrs: { type: 'button', 'data-bs-dismiss': 'modal', 'aria-label': 'Close' } })
+      ]),
       el('div', { cls: 'modal-body' }, [
         el('p', { cls: 'text-body-secondary', text: 'Reporting: ' + targetLabel }),
         alertBox,
@@ -573,17 +579,8 @@
         submit
       ])
     ]);
-    var titleId = uid + '-title';
     var modal = el('div', { cls: 'modal fade', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
-      el('div', { cls: 'modal-dialog modal-dialog-centered modal-fullscreen-sm-down' }, [
-        el('div', { cls: 'modal-content' }, [
-          el('div', { cls: 'modal-header' }, [
-            el('h2', { cls: 'modal-title h5', attrs: { id: titleId }, text: 'Report a problem' }),
-            el('button', { cls: 'btn-close', attrs: { type: 'button', 'data-bs-dismiss': 'modal', 'aria-label': 'Close' } })
-          ]),
-          form
-        ])
-      ])
+      el('div', { cls: 'modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down' }, [form])
     ]);
     document.body.appendChild(modal);
     var bsModal = new window.bootstrap.Modal(modal);
