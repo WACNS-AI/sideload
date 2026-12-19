@@ -7,8 +7,9 @@ namespace IPAHub.EndToEnd;
 /// <summary>
 /// Paging of /sources (contract section 8, criteria 8 to 11): "Load more" appends each page once for every sort, focus
 /// is never lost, a new filter starts again from the first page and supersedes the request in flight, and a later
-/// page that fails keeps the rows already shown. Live data; where the live list fits one page (or is empty) the tests
-/// assert that honest state: no "Load more", and a summary that says how many sources there are.
+/// page that fails keeps the rows already shown; the summary line follows every state (loading, counts, empty, error).
+/// Live data; where the live list fits one page (or is empty) the tests assert that honest state: no "Load more", and
+/// a summary that says how many sources there are. Failures are stubbed answers and named so.
 /// </summary>
 [Collection(LiveSiteCollection.Name)]
 public sealed class SourcesPaginationTests(BrowserFixture browser)
@@ -187,6 +188,63 @@ public sealed class SourcesPaginationTests(BrowserFixture browser)
                 && r.Contains("status=Degraded", StringComparison.Ordinal)),
             "The superseded /api/v1/sources?status=Degraded request was not aborted. Aborted: " + string.Join("; ", s.AbortedRequests));
         Assert.Empty(s.PageErrors);
+        Assert.Empty(s.BlockedWrites);
+    }
+
+    [LiveFact]
+    public async Task Summary_reads_loading_while_the_first_page_is_on_its_way_and_then_the_counts()
+    {
+        await using var s = await browser.OpenAsync();
+        // Hold the first page for two seconds before it goes to the site, so the loading state can be read.
+        await s.StubApiAsync(url => url.AbsolutePath == "/api/v1/sources" && string.IsNullOrEmpty(Dom.Query(url)["cursor"]) ? StubAnswer.DelayedLive(2_000) : null);
+        await s.Page.GotoAsync("/sources", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+
+        await Assertions.Expect(s.Page.Locator("#result-summary")).ToHaveTextAsync("Loading sources…");
+        await Assertions.Expect(s.Page.Locator("#source-list")).ToHaveAttributeAsync("aria-busy", "true");
+        Assert.Equal(0, await s.Page.Locator(SourcesPage.Rows).CountAsync());
+
+        // Then the list and its counts replace it.
+        await Assertions.Expect(s.Page.Locator("#result-summary")).Not.ToHaveTextAsync("Loading sources…", new LocatorAssertionsToHaveTextOptions { Timeout = 15_000 });
+        await s.SettleAsync();
+        var answer = await s.ApiResponseAsync("/sources") ?? throw new Xunit.Sdk.XunitException("/sources did not load /api/v1/sources.");
+        await SourcesPage.AssertShowsAsync(s, answer, filtered: false, "after loading");
+        var totals = await s.ApiResponseAsync("/sources/summary");
+        if (SourcesPage.Ids(answer).Length > 0 && totals is { } t)
+            SourcesPage.AssertLoadedSummary(await SourcesPage.SummaryAsync(s), SourcesPage.Ids(answer).Length, t.GetProperty("matching").GetInt64());
+        Problems.AssertNone("/sources loading state", await Problems.RuntimeAsync(s));
+    }
+
+    [LiveFact]
+    public async Task First_page_that_fails_with_a_stubbed_500_says_sources_could_not_be_loaded_and_try_again_recovers()
+    {
+        await using var s = await browser.OpenAsync();
+        var failing = true;
+        await s.StubApiAsync(url => failing && url.AbsolutePath == "/api/v1/sources"
+            ? StubAnswer.Problem(500, "Server error", "Stubbed failure of the first page.")
+            : null);
+        await s.GotoAsync("/sources");
+
+        // An error state in the list, the same in the summary line, and nothing that looks like a result.
+        Assert.Equal("Sources could not be loaded.", await SourcesPage.SummaryAsync(s));
+        var error = s.Page.Locator("#source-list .state-error");
+        await Assertions.Expect(error).ToBeVisibleAsync();
+        Assert.Equal(0, await s.Page.Locator(SourcesPage.Rows).CountAsync());
+        await Assertions.Expect(s.Page.Locator("#load-more")).ToBeHiddenAsync();
+        await Assertions.Expect(s.Page.Locator("#source-list")).ToHaveAttributeAsync("aria-busy", "false");
+
+        // A server error can be retried: once the stub lets requests through, "Try again" loads the list.
+        failing = false;
+        var retry = error.Locator("button");
+        await Assertions.Expect(retry).ToBeVisibleAsync();
+        var answer = await s.ActAndWaitForApiAsync("/sources", () => retry.ClickAsync());
+        Assert.Equal(200, answer.Status);
+        await SourcesPage.AssertShowsAsync(s, answer.Body, filtered: false, "after Try again");
+        Assert.NotEqual("Sources could not be loaded.", await SourcesPage.SummaryAsync(s));
+
+        // The stubbed 500 is logged by Chromium as a console error and listed as a failed request; nothing else may be.
+        Assert.Empty(s.PageErrors);
+        Assert.Empty(await s.UnhandledRejectionsAsync());
+        Assert.All(s.FailedRequests, r => Assert.Contains("-> 500", r, StringComparison.Ordinal));
         Assert.Empty(s.BlockedWrites);
     }
 

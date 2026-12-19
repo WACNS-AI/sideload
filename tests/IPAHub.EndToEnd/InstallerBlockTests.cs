@@ -447,6 +447,13 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.Contains("has not been tested on an iPhone", Normalize(await panel.InnerTextAsync()), StringComparison.Ordinal);
         await Assertions.Expect(panel.Locator("[data-feed-count]")).ToHaveTextAsync("This feed contains 3 app entries.");
         Assert.Equal("true", await dialog.GetAttributeAsync("aria-modal"));
+        // Next to the add link, what to do when nothing opens (ESign and Scarlet have no link and say so instead).
+        if (InstallerInfo.Get(installer).HasAddLink)
+        {
+            Assert.Equal(1, await panel.Locator("a[data-feed-add]").CountAsync());
+            Assert.Contains($"Nothing opened? Copy the URL and add it in {InstallerInfo.Get(installer).Label}.",
+                Normalize(await panel.Locator(".feed-help").InnerTextAsync()), StringComparison.Ordinal);
+        }
 
         // Escape closes it and focus is back on the button that opened it.
         await s.Page.Keyboard.PressAsync("Escape");
@@ -458,6 +465,8 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await open.ClickAsync();
         await s.Page.Locator(".modal.show select[data-feed-installer]").SelectOptionAsync("altstore");
         await Assertions.Expect(s.Page.Locator(".modal.show input[data-feed-url]")).ToHaveValueAsync(Feeds.OfSources("altstore", id));
+        await Assertions.Expect(s.Page.Locator(".modal.show .feed-help")).ToContainTextAsync("Nothing opened? Copy the URL and add it in AltStore.");
+        Assert.EndsWith("/install#install-altstore", await s.Page.Locator(".modal.show .feed-help a").First.GetAttributeAsync("href") ?? "", StringComparison.Ordinal);
         await s.Page.Keyboard.PressAsync("Escape");
         await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
         await Assertions.Expect(quick.Locator("a[data-feed-add]")).ToHaveTextAsync(new Regex("^Add to AltStore"));

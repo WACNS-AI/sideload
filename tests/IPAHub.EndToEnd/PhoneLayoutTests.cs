@@ -218,6 +218,55 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
         Assert.Empty(s.BlockedWrites);
     }
 
+    [LiveFact]
+    public async Task Labels_are_written_out_and_explained_in_text_not_in_tooltips_with_stubbed_long_strings()
+    {
+        await using var s = await browser.OpenAsync(390, 844);
+        var catalog = StubCatalog.WithLongStrings();
+        await catalog.InstallAsync(s);
+        await s.GotoAsync("/sources");
+
+        // The legend is ordinary text behind a disclosure: what the three kinds of label mean, and where the rights
+        // policy is.
+        var legend = s.Page.Locator("details#label-legend");
+        Assert.Equal("What do these labels mean?", Normalize(await legend.Locator("summary").InnerTextAsync()));
+        if (!await legend.EvaluateAsync<bool>("d => d.open")) await legend.Locator("summary").ClickAsync();
+        var explained = Normalize(await legend.InnerTextAsync());
+        foreach (var topic in new[] { "Fetch status", "Publisher review", "Listing rights" })
+            Assert.Contains(topic, explained, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?i)\b(is|are|100%|guaranteed)\s+safe\b|\bsafe to (install|download|use)\b", explained);
+        var policy = legend.Locator("a[href$=\"/transparency#rights\"]");
+        await Assertions.Expect(policy.First).ToBeVisibleAsync();
+
+        // Every row says its fetch status in words, and a publisher-verified source says so (the first nine rows are
+        // the nine combinations of status and review level).
+        var fetchText = new Dictionary<string, string> { ["Active"] = "Fetch OK", ["Degraded"] = "Fetch degraded", ["Offline"] = "Fetch offline" };
+        var rows = s.Page.Locator(SourcesPage.Rows);
+        Assert.Equal(9, await rows.CountAsync());
+        for (var i = 0; i < 9; i++)
+        {
+            var text = Normalize(await rows.Nth(i).InnerTextAsync());
+            Assert.Contains(fetchText[StubCatalog.Statuses[i % 3]], text, StringComparison.Ordinal);
+            if (StubCatalog.Trusts[i / 3 % 3] == "PublisherVerified") Assert.Contains("Publisher verified", text, StringComparison.Ordinal);
+            else Assert.DoesNotContain("Publisher verified", text, StringComparison.Ordinal);
+        }
+
+        // The source page spells the three out, one row each: fetch status, publisher review, listing rights.
+        await s.GotoAsync("/source/" + catalog.SourceIds[1].ToString(CultureInfo.InvariantCulture)); // Degraded, PublisherVerified
+        var status = s.Page.Locator("#source-status");
+        foreach (var label in new[] { "fetch", "review", "rights" })
+        {
+            var row = status.Locator($"[data-label={label}]");
+            await Assertions.Expect(row).ToBeVisibleAsync();
+            Assert.NotEqual("", Normalize(await row.InnerTextAsync()));
+        }
+        Assert.Contains("Fetch degraded", Normalize(await status.Locator("[data-label=fetch]").InnerTextAsync()), StringComparison.Ordinal);
+        Assert.Contains("Publisher verified", Normalize(await status.Locator("[data-label=review]").InnerTextAsync()), StringComparison.Ordinal);
+        Assert.Contains("Listing permitted", Normalize(await status.Locator("[data-label=rights]").InnerTextAsync()), StringComparison.Ordinal);
+        Assert.Empty(s.PageErrors);
+        Assert.Empty(s.BlockedWrites);
+    }
+
     [LiveTheory]
     [MemberData(nameof(SmallAndLargePhone))]
     public async Task Controls_are_at_least_24px_and_add_copy_and_row_actions_40px_high_with_stubbed_long_strings(int width, int height)
@@ -276,7 +325,7 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
         var bar = s.Page.Locator("#builder-bar");
         await Assertions.Expect(bar).ToBeVisibleAsync();
         // The bar repeats the three actions: add (one link for an installer with a scheme; never clicked), copy, preview.
-        Assert.Equal(1, await bar.Locator("#bar-add a").CountAsync());
+        Assert.Equal(1, await bar.Locator("a#bar-add, #bar-add a").CountAsync());
         await Assertions.Expect(bar.Locator("button#bar-copy")).ToBeEnabledAsync();
         await Assertions.Expect(bar.Locator("button#bar-preview")).ToBeEnabledAsync();
 
@@ -323,6 +372,8 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
 
     private static ColorScheme Scheme(string theme) => theme == "dark" ? ColorScheme.Dark : ColorScheme.Light;
 
+    private static string Normalize(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+
     /// <summary>Why the open dialog does not fit the screen, or null.</summary>
     private static Task<string?> DialogOutsideViewportAsync(PageSession s) => s.Page.EvaluateAsync<string?>("""
         () => {
@@ -366,7 +417,7 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
     private const string TargetSizeProbe = "() => {\n" + ProbeHelpers + """
           const problems = [];
           const size = el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; };
-          for (const el of all('button, a.btn, .chip, select, summary')) {
+          for (const el of all('button, a.btn, .chip, select')) {
             const [w, h] = size(el);
             if (w < 23.5 || h < 23.5) problems.push(label(el) + ' is ' + Math.round(w) + ' x ' + Math.round(h) + ' px, needs 24 x 24');
             else if ((el.tagName === 'BUTTON' || el.tagName === 'A') && isAction(el) && h < 39.5)

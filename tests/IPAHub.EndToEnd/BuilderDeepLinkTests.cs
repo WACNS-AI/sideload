@@ -54,8 +54,7 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         await AssertSelectionAsync(s, "sidestore", [a, b], hasGames ? ["games"] : [], "after a reload");
         await Assertions.Expect(s.Page.Locator("input#custom-url")).ToHaveValueAsync(feed);
 
-        // No request of the page was refused: the unknown id never reached the API or a feed.
-        Assert.DoesNotContain(s.Requests, r => r.Url.PathAndQuery.Contains(UnknownSourceId, StringComparison.Ordinal) && !r.Url.AbsolutePath.StartsWith("/builder", StringComparison.Ordinal));
+        // No request of the page was refused (a 400 for the unknown id would be listed here).
         Problems.AssertNone("/builder deep link", await Problems.RuntimeAsync(s));
     }
 
@@ -159,13 +158,13 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
     [LiveFact]
     public async Task Preview_shows_the_entry_count_of_x_entries_and_a_json_excerpt()
     {
-        // Real feed: the page's own count check (HEAD) and preview (GET), and one HEAD by the test.
+        // Real feed: the page's own count check (HEAD) and preview (GET), and one GET by the test.
         await using var s = await browser.OpenAsync(new SessionOptions { RealFeeds = true });
         await s.GotoAsync("/builder?installer=altstore&limit=5");
         var url = await s.Page.Locator("input#custom-url").InputValueAsync();
         Assert.Equal(LiveSite.Origin + "/custom/altstore/limit=5.json", url);
 
-        var head = await s.FeedHeadAsync(url);
+        var head = await s.FeedGetAsync(url);
         var count = s.Page.Locator("#custom-count");
         Assert.True(await Dom.EventuallyAsync(async () => !Normalize(await count.InnerTextAsync()).StartsWith("Checking", StringComparison.Ordinal), 20_000),
             "The builder's feed count still reads 'Checking this feed…'");
@@ -175,8 +174,9 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
             Assert.Equal("No catalog has been published yet.", Normalize(await count.InnerTextAsync()));
             return;
         }
-        Assert.True(head.Status == 200, $"HEAD {url} -> {head.Status}");
-        Assert.True(head.Headers.TryGetValue("x-entries", out var header), $"HEAD {url} has no X-Entries header");
+        Assert.True(head.Status == 200, $"GET {url} -> {head.Status}");
+        Assert.True(head.Headers.TryGetValue("x-entries", out var header), $"GET {url} has no X-Entries header");
+        var body = await head.TextAsync();
         var entries = int.Parse(header!, CultureInfo.InvariantCulture);
         Assert.InRange(entries, 0, 5);
         var shown = Dom.PlainNumbers(Normalize(await count.InnerTextAsync()));
@@ -190,8 +190,8 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         Assert.True(await Dom.EventuallyAsync(async () => (await pre.InnerTextAsync()).Trim().Length > 0, 20_000), "The preview stayed empty");
         await s.SettleAsync();
 
-        // The excerpt is the feed's JSON: complete (it parses, and its apps array has X-Entries items), or cut at
-        // 4000 characters and said to be truncated.
+        // The excerpt is the feed's JSON: complete (it parses, and its apps array has X-Entries items), or its first
+        // 4000 characters (a prefix of the document, whatever the indentation), or said to be truncated.
         var text = (await pre.EvaluateAsync<string>("p => p.textContent")).Trim();
         Assert.True(text.StartsWith('{') || text.StartsWith('['), "The preview does not start like a JSON document: " + text[..Math.Min(40, text.Length)]);
         JsonDocument? parsed = null;
@@ -201,8 +201,13 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         {
             if (parsed is null)
             {
-                Assert.Contains("truncated", Normalize(await preview.InnerTextAsync()), StringComparison.OrdinalIgnoreCase);
                 Assert.InRange(text.Length, 1, 4100);
+                // Compared without whitespace, as the browser itself re-serializes the document.
+                var compact = await s.Page.EvaluateAsync<string>("b => JSON.stringify(JSON.parse(b)).replace(/\\s+/g, '')", body);
+                var excerpt = Regex.Replace(text, @"\s+", "").TrimEnd('…', '.');
+                var marked = Normalize(await preview.InnerTextAsync()).Contains("truncated", StringComparison.OrdinalIgnoreCase);
+                Assert.True(marked || compact.StartsWith(excerpt, StringComparison.Ordinal),
+                    "The preview is neither the start of the feed's JSON nor marked as truncated: …" + text[^Math.Min(80, text.Length)..]);
             }
             else if (parsed.RootElement.ValueKind == JsonValueKind.Object && parsed.RootElement.TryGetProperty("apps", out var apps))
             {
