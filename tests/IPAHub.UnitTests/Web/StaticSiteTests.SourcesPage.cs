@@ -52,6 +52,22 @@ public sealed partial class StaticSiteTests
         return js[start..end];
     }
 
+    private const string SourcesPage_SiteStylesLink = @"<link rel=""stylesheet"" href=""/css/site.css"">";
+    private const string SourcesPage_PageStylesLink = @"<link rel=""stylesheet"" href=""/css/pages/sources.css"">";
+
+    /// <summary>
+    /// True when the page stylesheet is linked exactly once, in the head, somewhere after the shared one. Other
+    /// stylesheets may sit between the two (the shared contract only says "after /css/site.css").
+    /// </summary>
+    private static bool SourcesPage_PageStylesFollowSiteStyles(string html)
+    {
+        var site = html.IndexOf(SourcesPage_SiteStylesLink, StringComparison.Ordinal);
+        var page = html.IndexOf(SourcesPage_PageStylesLink, StringComparison.Ordinal);
+        var headEnd = html.IndexOf("</head>", StringComparison.Ordinal);
+        return site >= 0 && page > site && page < headEnd
+               && html.IndexOf(SourcesPage_PageStylesLink, page + 1, StringComparison.Ordinal) < 0;
+    }
+
     [Fact]
     public void SourcesPage_markup_has_the_contract_hooks()
     {
@@ -113,9 +129,29 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotContain(@"id=""label-legend""", html, StringComparison.Ordinal);
         SourcesPage_Tag(html, "label-legend-slot");
 
-        // The page stylesheet comes after the shared one.
-        Assert.Matches(@"<link rel=""stylesheet"" href=""/css/site\.css"">\s*<link rel=""stylesheet"" href=""/css/pages/sources\.css"">", html);
+        // The page stylesheet comes after the shared one (see SourcesPage_page_stylesheet_only_has_to_follow_the_shared_one).
+        Assert.True(SourcesPage_PageStylesFollowSiteStyles(html), "sources.html: /css/pages/sources.css must be linked once, in the head, after /css/site.css");
         Assert.Matches(@"<h1>Sources</h1>\s*<p>[^<]+</p>", html);
+    }
+
+    [Fact]
+    public void SourcesPage_page_stylesheet_only_has_to_follow_the_shared_one()
+    {
+        const string before = "<head>\n  <link rel=\"stylesheet\" href=\"/shared/css/tokens.css\">\n  ";
+        const string dialogs = @"<link rel=""stylesheet"" href=""/shared/css/dialogs.css"">";
+        const string after = "\n</head>\n<body></body>";
+
+        // Directly after site.css, and with another shared stylesheet on either side: every order a merge can produce.
+        Assert.True(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n  " + SourcesPage_PageStylesLink + after));
+        Assert.True(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n  " + dialogs + "\n  " + SourcesPage_PageStylesLink + after));
+        Assert.True(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n  " + SourcesPage_PageStylesLink + "\n  " + dialogs + after));
+
+        // Before site.css, missing, linked twice, or outside the head: rejected.
+        Assert.False(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_PageStylesLink + "\n  " + SourcesPage_SiteStylesLink + after));
+        Assert.False(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n  " + dialogs + after));
+        Assert.False(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_PageStylesLink + after));
+        Assert.False(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n  " + SourcesPage_PageStylesLink + "\n  " + SourcesPage_PageStylesLink + after));
+        Assert.False(SourcesPage_PageStylesFollowSiteStyles(before + SourcesPage_SiteStylesLink + "\n</head>\n<body>" + SourcesPage_PageStylesLink + "</body>"));
     }
 
     [Fact]
@@ -364,7 +400,7 @@ public sealed partial class StaticSiteTests
                      "var MAX_SELECTED = 50;",
                      "box.disabled = off;",
                      "box.setAttribute('aria-describedby', 'selection-limit')",
-                     // Restore after Back/Forward; nothing is loaded when the page comes from the back-forward cache.
+                     // Restore after Back/Forward (a page from the back-forward cache: SourcesPage_script_rereads_session_state_...).
                      "var RESTORE_LIMIT = 200;",
                      "if (type !== 'back_forward') return null;",
                      "view.search !== window.location.search",
@@ -376,13 +412,84 @@ public sealed partial class StaticSiteTests
                      "correctRestoredScroll();",
                      "window.addEventListener('pagehide', rememberView);",
                      "$list.on('click', '.source-card-title a', rememberView);",
-                     "window.addEventListener('pageshow', function (e) { if (e.persisted) renderSelection(); });",
+                     "window.addEventListener('pageshow', onPageShow);",
                  })
             Assert.Contains(rule, js, StringComparison.Ordinal);
 
         // A zero-count category can only stay chosen, not be chosen.
         Assert.Contains("option.disabled = item.count === 0 && item.slug !== state.category;", js, StringComparison.Ordinal);
         Assert.Contains("fmt.category(item.slug) + (item.count === null ? '' : ' (' + fmt.number(item.count) + ')')", js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_rereads_session_state_after_a_back_forward_cache_restore_and_requests_nothing()
+    {
+        var js = Script(SourcesPage_ScriptPath);
+        var handler = SourcesPage_WithoutComments(SourcesPage_Between(js, "function onPageShow(e)", "function keepFocusClear("));
+
+        // Only a persisted pageshow does anything: the ordinary one follows the first load, which read everything.
+        Assert.Matches(@"^function onPageShow\(e\) \{\s*if \(!e\.persisted\) return;", handler);
+
+        // Another Sources page of the tab may have changed the selection and the return address: both are refreshed
+        // before the bar, the boxes and the builder link are drawn from them.
+        var read = handler.IndexOf("selection = parseSelection(readStore(SELECTION_KEY));", StringComparison.Ordinal);
+        var remember = handler.IndexOf("ui.sourcesState.remember();", StringComparison.Ordinal);
+        var render = handler.IndexOf("renderSelection();", StringComparison.Ordinal);
+        Assert.True(read >= 0, "the stored selection is not read again");
+        Assert.True(remember > read, "the return address is not written again");
+        Assert.True(render > remember, "the selection is drawn before it is refreshed");
+
+        // Rows, scroll position and filters stay as the cache restored them: no request, no address change.
+        foreach (var call in new[] { "load(", "fromUrl(", "IH.api", "syncUrl(", "ui.setParams(", "scrollTo(", "showSkeleton(" })
+            Assert.DoesNotContain(call, handler, StringComparison.Ordinal);
+
+        // A selection this page could not store lives in memory only; an empty store must not wipe it.
+        Assert.Contains("if (selectionStored) selection = parseSelection(readStore(SELECTION_KEY));", handler, StringComparison.Ordinal);
+        Assert.Contains("selectionStored = selection.length ? writeStore(SELECTION_KEY, selection.join(',')) : clearStore(SELECTION_KEY);", js, StringComparison.Ordinal);
+        Assert.Contains("selectionStored = true,", js, StringComparison.Ordinal);
+        Assert.Equal(3, Regex.Matches(SourcesPage_WithoutComments(js), @"\bselectionStored\b").Count);
+
+        // The handler is the only pageshow listener, and the first load still reads the selection once.
+        Assert.Single(Regex.Matches(js, @"addEventListener\('pageshow'"));
+        Assert.Equal(2, Regex.Matches(js, @"parseSelection\(readStore\(SELECTION_KEY\)\)").Count);
+    }
+
+    [Fact]
+    public void SourcesPage_stylesheet_never_positions_the_selection_bar_itself()
+    {
+        var css = SourcesPage_WithoutComments(Asset(SourcesPage_StylesPath));
+
+        // The shared .sticky-actions rule decides where the bar sits (fixed below 992 px, static from 992 px). A bar
+        // made sticky here would float under the toast region on wide screens, where nothing lifts the toasts.
+        Assert.DoesNotMatch(@"position\s*:\s*(sticky|fixed|absolute)", css);
+        Assert.Equal(["relative"], Regex.Matches(css, @"position\s*:\s*([a-z-]+)").Select(m => m.Groups[1].Value));
+        foreach (Match rule in Regex.Matches(css, @"\.src-bar[\w-]*\s*\{(?<b>[^}]*)\}"))
+            Assert.DoesNotMatch(@"(?<![\w-])(position|z-index|top|right|bottom|left|inset[\w-]*)\s*:", rule.Groups["b"].Value);
+        Assert.Equal(1, Regex.Matches(css, @"z-index\s*:").Count); // the row actions, above the stretched link
+
+        // The bar is the shared component in the markup, and the script only toggles the shared body class.
+        Assert.Contains("class=\"sticky-actions src-bar\"", SourcesPage_Tag(Page("sources"), "selection-bar"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_row_link_keeps_a_focus_indicator_in_forced_colours_mode()
+    {
+        var css = SourcesPage_WithoutComments(Asset(SourcesPage_StylesPath));
+
+        // Normally the ring is a box-shadow on the link's stretched area, and the row's own focus-within ring is off.
+        Assert.Contains(".src-link:focus-visible::after { border-radius: var(--ih-radius); box-shadow: var(--ih-focus); }", css, StringComparison.Ordinal);
+
+        // Forced colours drop box-shadow, and the title's line clamp cuts off the link's own outline: the stretched
+        // area, which is positioned against the row, carries an outline inside the row's edge.
+        var forced = Regex.Match(css, @"@media \(forced-colors: active\) \{\s*\.src-link:focus-visible::after \{(?<b>[^}]*)\}\s*\}");
+        Assert.True(forced.Success, "no forced-colours focus rule for the row link");
+        Assert.Contains("outline: 2px solid var(--ih-focus-color);", forced.Groups["b"].Value, StringComparison.Ordinal);
+        Assert.Contains("outline-offset: -2px;", forced.Groups["b"].Value, StringComparison.Ordinal);
+
+        // The link is the stretched one the rule targets, inside the clamped title.
+        var js = Script(SourcesPage_ScriptPath);
+        Assert.Contains("el('h2', { cls: 'source-card-title clamp-2 src-title' }", js, StringComparison.Ordinal);
+        Assert.Contains("cls: 'stretched-link src-link'", js, StringComparison.Ordinal);
     }
 
     [Fact]

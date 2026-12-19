@@ -53,6 +53,12 @@
    stretched area); the other controls show their own ring. */
 .src-row:focus-within { box-shadow: none; }
 .src-link:focus-visible::after { border-radius: var(--ih-radius); box-shadow: var(--ih-focus); }
+/* Forced-colours mode does not paint box-shadow, and the link's own outline is cut off by the line clamp of the
+   title (overflow: hidden). The stretched area is positioned against the row, outside the clamp, so the outline is
+   drawn there, inside the row's edge. The system replaces the colour in that mode. */
+@media (forced-colors: active) {
+  .src-link:focus-visible::after { outline: 2px solid var(--ih-focus-color); outline-offset: -2px; }
+}
 .src-head { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; }
 .src-head-text { flex: 1 1 auto; min-width: 0; }
 .src-title { font-size: 1rem; line-height: 1.25; overflow-wrap: anywhere; }
@@ -99,17 +105,10 @@
 .src-sk-actions { width: 100%; height: 40px; }
 
 /* ---------- selection bar ---------- */
-/* One line: the count (it may wrap inside its own column) and the two buttons, so the bar stays low on a phone. */
+/* One line: the count (it may wrap inside its own column) and the two buttons, so the bar stays low on a phone.
+   Where the bar sits (fixed above the bottom navigation below 992 px, static from 992 px) is decided by the shared
+   .sticky-actions rule in site.css alone: nothing here positions it, so it never floats under the toasts. */
 .src-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .src-bar-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: .9rem; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .src-bar-limit { display: block; color: var(--ih-text-muted); font-size: .8rem; font-weight: 400; }
 .src-bar-actions { display: flex; flex: 0 0 auto; gap: 8px; }
-/* From 992 px the shared bar is static; here it stays in view under a long list. */
-@media (min-width: 992px) {
-  .src-bar {
-    position: sticky; bottom: 1rem; z-index: 1020;
-    margin-top: 1rem; padding: .75rem 1rem;
-    border: 1px solid var(--ih-border); border-radius: var(--ih-radius);
-    background: var(--ih-surface); box-shadow: var(--ih-shadow);
-  }
-}

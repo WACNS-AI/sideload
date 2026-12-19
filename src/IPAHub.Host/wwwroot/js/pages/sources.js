@@ -4,7 +4,9 @@
    and the facet summary (chip counts, category counts, the matching total). The summary is optional: without it the
    chips show no counts and the summary line has no total.
    Selected sources are kept for the builder in sessionStorage; coming back from a source restores the loaded rows and
-   the scroll position. Counts the API does not send are left out, never shown as zero. */
+   the scroll position. A page that returns from the back-forward cache reads the stored selection and writes its
+   return address again, because another Sources page of the same tab may have changed both meanwhile.
+   Counts the API does not send are left out, never shown as zero. */
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
@@ -24,7 +26,7 @@
   var cursor = null, loaded = 0, matching = null;
   var listSettled = false, summarySettled = false, announced = null;
   var controller = null, debounce = null, typing = false;
-  var facets = null, selection = [], lastBox = null, restored = null;
+  var facets = null, selection = [], selectionStored = true, lastBox = null, restored = null;
   var form, $list, $more;
 
   /* ---------- session storage (failure means "nothing stored") ---------- */
@@ -463,9 +465,10 @@
     $list.find('input.src-select').each(function () { syncBox(this); });
   }
 
+  /** selectionStored says whether the store holds what is in memory. It is false after a failed write: then the
+      selection lives in this page only, and must not be replaced by what the store has. */
   function storeSelection() {
-    if (selection.length) writeStore(SELECTION_KEY, selection.join(','));
-    else clearStore(SELECTION_KEY);
+    selectionStored = selection.length ? writeStore(SELECTION_KEY, selection.join(',')) : clearStore(SELECTION_KEY);
   }
 
   function onPick(box) {
@@ -487,6 +490,19 @@
     // The bar and its button are hidden now: focus returns to the box used last, or to the result line.
     if (lastBox && document.contains(lastBox)) lastBox.focus({ preventScroll: true });
     else focusQuietly(document.getElementById('result-summary'));
+  }
+
+  /** Back from the back-forward cache: rows, scroll position and controls are as they were left, so nothing is
+      requested. What lives in session storage may be stale, though: another Sources page opened in between in this
+      tab can have changed or cleared the selection, and has written its own address as the "back to sources" link.
+      The selection is read again (unless this page could not store its own), the return address is written again for
+      this page's filters, and the bar, the boxes and the builder link (the installer may have been chosen on the
+      other page) are redrawn. */
+  function onPageShow(e) {
+    if (!e.persisted) return;
+    if (selectionStored) selection = parseSelection(readStore(SELECTION_KEY));
+    ui.sourcesState.remember();
+    renderSelection();
   }
 
   /** The selection bar floats over the list: a control that takes focus underneath it is scrolled clear of it. */
@@ -518,9 +534,7 @@
     document.addEventListener('focusin', keepFocusClear);
     window.addEventListener('popstate', function () { fromUrl(false); });
     window.addEventListener('pagehide', rememberView);
-    // Back from the back-forward cache: rows, scroll position and controls are as they were left, so nothing is
-    // loaded. Only the builder link is refreshed, because the installer may have been chosen on the other page.
-    window.addEventListener('pageshow', function (e) { if (e.persisted) renderSelection(); });
+    window.addEventListener('pageshow', onPageShow);
 
     renderSelection();
     fromUrl(true);
