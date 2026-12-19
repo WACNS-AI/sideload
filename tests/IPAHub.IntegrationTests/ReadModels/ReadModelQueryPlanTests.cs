@@ -219,9 +219,15 @@ public sealed class ReadModelQueryPlanTests(QueryPlanFixture fixture, ITestOutpu
             var p = Params(query.Limit);
             var sql = CatalogQueries.BuildAppListSql(query, p, DateTimeOffset.UtcNow, QueryPlanFixture.Apps + 100L);
             var read = await RowsReadAsync(sql, p);
+            // The forced walk is only the yardstick printed below; nothing is asserted about it. It runs without the
+            // statement time limit of the real query: reading 160,000 to 640,000 rows takes longer than that limit
+            // on a busy test server, and the test then failed on its own yardstick while the real query read 109 rows.
+            var uncappedWalk = System.Text.RegularExpressions.Regex.Replace(CatalogQueries.IndexWalkHint, @"MAX_EXECUTION_TIME\(\d+\)\s*", "");
+            Assert.DoesNotContain("MAX_EXECUTION_TIME", uncappedWalk, StringComparison.Ordinal);
+            Assert.Contains("semijoin=off", uncappedWalk, StringComparison.Ordinal);
             var forced = sql.Contains("semijoin=off", StringComparison.Ordinal)
                 ? read
-                : await RowsReadAsync(sql.Replace(CatalogQueries.TimeLimitHint, CatalogQueries.IndexWalkHint, StringComparison.Ordinal)
+                : await RowsReadAsync(sql.Replace(CatalogQueries.TimeLimitHint, uncappedWalk, StringComparison.Ordinal)
                     .Replace("PublicAppStats st JOIN", "PublicAppStats st STRAIGHT_JOIN", StringComparison.Ordinal), p);
             output.WriteLine($"sort={sort} {label}: {read} rows read (forced index walk: {forced})");
             Assert.True(read < 3000, $"sort={sort} {label}: {read} rows read");
