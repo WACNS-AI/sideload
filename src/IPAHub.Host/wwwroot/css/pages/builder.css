@@ -1,12 +1,15 @@
-/* Repository builder (/builder). Every selector uses a bld- class; shared components (chips, the sticky bar, option
-   boxes, repository cards) are styled in site.css. Colours come from the --ih-* tokens only. Mobile first. */
+/* Repository builder (/builder). The only classes named here are the page's own (bld-); shared components (chips,
+   the sticky bar, option boxes, repository cards) are styled in site.css. Colours come from the --ih-* tokens only.
+   Mobile first. */
 
-/* Add, Copy, Preview, Reset, Clear and Retry are at least 40 px high. */
-.bld-page .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 40px; }
-.bld-page .input-group > .form-control { min-width: 0; min-height: 40px; }
+/* Add, Copy, Preview, Open, Reset, Clear and Retry are at least 40 px high. The page's own buttons and links carry
+   bld-btn; buttons built by shared helpers (Copy, Try again) are reached as elements. */
+.bld-btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 40px; }
+.bld-page button:not(.bld-chip) { min-height: 40px; }
+.bld-page input[readonly] { min-width: 0; min-height: 40px; }
 
 .bld-note:empty { display: none; }
-.bld-note .alert { margin-bottom: 1rem; overflow-wrap: anywhere; }
+.bld-note-text { overflow-wrap: anywhere; }
 
 /* ---------- option lists ---------- */
 .bld-options { min-width: 0; }
@@ -22,11 +25,11 @@
 .bld-source-name { display: block; overflow-wrap: anywhere; }
 .bld-source-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-top: .2rem; font-size: .82rem; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
 .bld-source-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
-.bld-source-tools .form-control { flex: 1 1 10rem; min-width: 0; min-height: 40px; }
+.bld-filter { flex: 1 1 10rem; min-width: 0; min-height: 40px; }
 .bld-filter-status { margin: 0 0 .5rem; }
 .bld-filter-status:empty { display: none; }
 .bld-reset { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
-.bld-reset .form-text { margin-top: 0; }
+.bld-reset-help { margin-top: 0; }
 
 /* ---------- output panel ---------- */
 .bld-output { min-width: 0; }
@@ -38,10 +41,10 @@
 .bld-more { align-self: center; font-size: .85rem; color: var(--ih-text-muted); }
 .bld-count { min-height: 1.5em; margin: .5rem 0 .75rem; overflow-wrap: anywhere; }
 .bld-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
-.bld-actions .btn { min-height: 44px; }
+.bld-actions .bld-btn { min-height: 44px; }
 .bld-add { display: flex; min-width: 0; }
 .bld-add:empty { display: none; }
-.bld-add .btn { white-space: normal; overflow-wrap: anywhere; }
+.bld-add .bld-btn { white-space: normal; overflow-wrap: anywhere; }
 .bld-fallback { overflow-wrap: anywhere; }
 
 /* ---------- preview ---------- */
@@ -69,9 +72,9 @@
 .bld-bar { display: block; }
 .bld-bar-text { margin: 0 0 .35rem; font-size: .8rem; line-height: 1.3; overflow-wrap: anywhere; }
 .bld-bar-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
-.bld-bar-actions .btn { flex: 0 0 auto; min-height: 40px; }
+.bld-bar-actions .bld-btn { flex: 0 0 auto; }
 .bld-bar-actions .bld-add { flex: 1 1 auto; }
-.bld-bar-actions .bld-add .btn { flex: 1 1 auto; }
+.bld-bar-actions .bld-add .bld-btn { flex: 1 1 auto; }
 @media (max-width: 991.98px) {
   /* A control scrolled into view by focus stops above the bar, not behind it. */
   html:has(.bld-bar) { scroll-padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px) + 9rem); }
@@ -84,5 +87,5 @@
 .bld-group:last-child { border-bottom: 1px solid var(--ih-border); }
 .bld-group-title { padding: .65rem 0; font-weight: 700; cursor: pointer; }
 .bld-group-count { font-weight: 400; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
-.bld-group .repo-list { padding-bottom: 1rem; }
-.bld-group .repo-card { min-width: 0; overflow-wrap: anywhere; }
+.bld-repo-list { padding-bottom: 1rem; }
+.bld-repo-card { min-width: 0; overflow-wrap: anywhere; }

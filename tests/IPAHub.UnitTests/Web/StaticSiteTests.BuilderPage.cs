@@ -126,7 +126,7 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotContain("role=", chips, StringComparison.Ordinal);
 
         // Categories and sources stay grouped and named.
-        Assert.Equal(2, Regex.Matches(html, @"<fieldset\b").Count);
+        Assert.Equal(2, Regex.Count(html, @"<fieldset\b"));
         Assert.Matches(@"<legend[^>]*>Categories</legend>", html);
         Assert.Matches(@"<legend[^>]*>Sources ", html);
 
@@ -175,7 +175,7 @@ public sealed partial class StaticSiteTests
             Assert.Contains(call, js, StringComparison.Ordinal);
 
         Assert.Contains("return ui.feeds.url(form.elements.installer.value, filtersOf(limit, sources));", js, StringComparison.Ordinal);
-        Assert.Contains("ui.feeds.addLink(installer, url, { cls: 'btn btn-primary', scope: SCOPE })", js, StringComparison.Ordinal);
+        Assert.Contains("ui.feeds.addLink(installer, url, { cls: 'btn btn-primary bld-btn', scope: SCOPE })", js, StringComparison.Ordinal);
         Assert.Contains("var SCOPE = 'your filtered selection';", js, StringComparison.Ordinal);
 
         // The feed address is no longer assembled here: no path literal, no query string, no deep-link scheme.
@@ -207,11 +207,42 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotContain("replaceState", js, StringComparison.Ordinal);
         Assert.DoesNotContain("location.href", js, StringComparison.Ordinal);
 
-        // The first update must not wipe a selection whose list is still loading, and an invalid form is not written.
+        // An invalid form is not written: the URL keeps the last valid state.
         var sync = BuilderPage_Function(js, "syncUrl");
-        Assert.Contains("if (!state.ok) return;", sync, StringComparison.Ordinal);
-        Assert.Contains("if (!restored())", sync, StringComparison.Ordinal);
-        Assert.True(sync.IndexOf("if (!restored())", StringComparison.Ordinal) < sync.IndexOf("ui.setParams(", StringComparison.Ordinal));
+        var guard = sync.IndexOf("if (!state.ok) return;", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < sync.IndexOf("ui.setParams(", StringComparison.Ordinal));
+        // Nothing is written on load unless the link carried something that had to be dropped.
+        Assert.Contains("if (noteText()) syncUrl(state);", BuilderPage_Function(js, "applyLists"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// /builder?sources=3,12 must offer the feed of sources 3 and 12 from the first paint, also while (or if) the source
+    /// list cannot be loaded: a wider feed than the link describes is never offered. The selection of the URL therefore
+    /// counts as selected until its list arrives and turns it into checkboxes.
+    /// </summary>
+    [Fact]
+    public void BuilderPage_a_selection_from_the_url_counts_before_its_list_has_loaded()
+    {
+        var js = BuilderPage_Js();
+        var selected = BuilderPage_Function(js, "selectedValues");
+        var waiting = selected.IndexOf("if (Array.isArray(pending[name])) return pending[name].slice();", StringComparison.Ordinal);
+        Assert.True(waiting >= 0 && waiting < selected.IndexOf(":checked", StringComparison.Ordinal));
+        Assert.Contains("pending = { categories: filters.categories.slice(), sources: filters.sources.map(String) };", js, StringComparison.Ordinal);
+
+        // The filters of the feed, the 50 cap and the page URL all read the selection through that one function.
+        Assert.Contains("categories: selectedValues('categories'),", BuilderPage_Function(js, "filtersOf"), StringComparison.Ordinal);
+        Assert.Contains("var sources = selectedValues('sources');", BuilderPage_Function(js, "update"), StringComparison.Ordinal);
+        // Chips, Clear and Reset change it wherever it lives.
+        var deselect = BuilderPage_Function(js, "deselect");
+        Assert.Contains("if (Array.isArray(pending[name]))", deselect, StringComparison.Ordinal);
+        foreach (var call in new[] { "deselect(kind, value);", "deselect('sources');", "deselect('categories');" })
+            Assert.Contains(call, js, StringComparison.Ordinal);
+        // The list arriving consumes it exactly once.
+        var apply = BuilderPage_Function(js, "applyLists");
+        Assert.Contains("pending.categories = null;", apply, StringComparison.Ordinal);
+        Assert.Contains("pending.sources = null;", apply, StringComparison.Ordinal);
+        // The count waits for a loading list (ids may still be dropped) but not for a failed one.
+        Assert.Contains("if (repoState === 'loading' || catState === 'loading' || srcState === 'loading') return;", js, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -323,7 +354,7 @@ public sealed partial class StaticSiteTests
         Assert.Contains("var $bar = $('#bar-add').empty();", add, StringComparison.Ordinal);
         Assert.Contains("if (!url) return false;", add, StringComparison.Ordinal);
         // One link per slot: a node cannot sit in two places.
-        Assert.Equal(2, Regex.Matches(add, @"ui\.feeds\.addLink\(").Count);
+        Assert.Equal(2, Regex.Count(add, @"ui\.feeds\.addLink\("));
         // The bar's Copy falls back to the URL field, which is always on the page.
         Assert.Contains("ui.copy(current.url, { input: document.getElementById('custom-url') });", js, StringComparison.Ordinal);
         Assert.Contains("ui.copyField('custom-url', 'Custom repository URL', '')", js, StringComparison.Ordinal);
@@ -383,7 +414,7 @@ public sealed partial class StaticSiteTests
         var handler = js[start..js.IndexOf("$('#selection-chips').on('click'", start, StringComparison.Ordinal)];
         foreach (var line in new[]
                  {
-                     "$(form).find('input[name=\"categories\"], input[name=\"sources\"]').prop('checked', false);",
+                     "deselect('categories');", "deselect('sources');",
                      "form.elements.limit.value = '';", "form.elements.updatedWithin.value = '';", "form.elements.minScore.value = '';",
                      "form.elements.verified.checked = false;", "changed();",
                  })
@@ -402,7 +433,7 @@ public sealed partial class StaticSiteTests
         Assert.Contains("groups[repoGroup(repo)].push(repoCard(repo, i));", load, StringComparison.Ordinal);
         Assert.Contains("'No repositories published yet'", load, StringComparison.Ordinal);
         Assert.Contains("ui.errorState($box, err, loadRepositories);", load, StringComparison.Ordinal);
-        Assert.Contains("el('article', { cls: 'repo-card' }", BuilderPage_Function(js, "repoCard"), StringComparison.Ordinal);
+        Assert.Contains("el('article', { cls: 'repo-card bld-repo-card' }", BuilderPage_Function(js, "repoCard"), StringComparison.Ordinal);
         // The grid moved to the groups: #repositories itself is no longer the two-column list.
         Assert.DoesNotContain("repo-list", BuilderPage_Tag(BuilderPage_Html(), "repositories"), StringComparison.Ordinal);
     }
@@ -426,20 +457,30 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotMatch(@"\b(rgb|rgba|hsl|hsla)\(", css);
         Assert.Matches(@"var\(--ih-[a-z0-9-]+\)", css);
 
-        // Every selector carries the page prefix, so the file cannot restyle a shared component on its own.
+        // Every selector is anchored on a class of this page, and names no class of anything else: a shared component
+        // (.btn, .chip, .repo-card, .form-control ...) is never restyled from here, not even under a bld- ancestor.
         var selectors = Regex.Matches(css, @"(?<sel>[^{}]+)\{[^{}]*\}").Select(m => m.Groups["sel"].Value.Trim()).ToList();
-        Assert.NotEmpty(selectors);
+        Assert.True(selectors.Count > 20, "builder.css: rules not found");
+        var classes = 0;
         foreach (var selector in selectors)
-        foreach (var part in selector.Split(','))
         {
-            var one = part.Trim();
-            var at = one.LastIndexOf('{'); // the first rule inside an @media block
-            if (at >= 0) one = one[(at + 1)..].Trim();
-            Assert.True(one.Contains(".bld-", StringComparison.Ordinal), $"builder.css: selector \"{one}\" has no bld- class");
+            Assert.False(selector.StartsWith('@'), $"builder.css: unexpected at-rule body \"{selector}\"");
+            foreach (var part in selector.Split(','))
+            {
+                var one = part.Trim();
+                Assert.True(one.Contains(".bld-", StringComparison.Ordinal), $"builder.css: selector \"{one}\" has no bld- class");
+                foreach (Match cls in Regex.Matches(one, @"\.(?<name>-?[A-Za-z_][\w-]*)"))
+                {
+                    classes++;
+                    Assert.True(cls.Groups["name"].Value.StartsWith("bld-", StringComparison.Ordinal),
+                        $"builder.css: selector \"{one}\" names .{cls.Groups["name"].Value}, which is not a class of this page");
+                }
+
+                Assert.DoesNotContain("#", one, StringComparison.Ordinal); // no id selectors either
+            }
         }
 
-        foreach (Match cls in Regex.Matches(css, @"\.(?<name>bld-[a-z0-9-]+)"))
-            Assert.StartsWith("bld-", cls.Groups["name"].Value, StringComparison.Ordinal);
+        Assert.True(classes > 20);
     }
 
     [Fact]
@@ -449,8 +490,15 @@ public sealed partial class StaticSiteTests
         // Option boxes take at least half the screen below 576 px.
         Assert.Matches(@"@media \(max-width: 575\.98px\) \{[^}]*\.bld-options \{[^}]*min-height: 50vh;", css);
         // Action buttons are at least 40 px high, in the page and in the bar.
-        Assert.Matches(@"\.bld-page \.btn \{[^}]*min-height: 40px;", css);
-        Assert.Matches(@"\.bld-bar-actions \.btn \{[^}]*min-height: 40px;", css);
+        Assert.Matches(@"\.bld-btn \{[^}]*min-height: 40px;", css);
+        Assert.Matches(@"\.bld-page button:not\(\.bld-chip\) \{ min-height: 40px; \}", css);
+        Assert.Matches(@"\.bld-page input\[readonly\] \{[^}]*min-height: 40px;", css);
+        // Every button and button-like link the page itself creates carries the class (the bar's three included).
+        var markup = BuilderPage_Html();
+        foreach (var id in new[] { "clear-sources", "reset-builder", "custom-preview-btn", "custom-open", "bar-copy", "bar-preview" })
+            Assert.Contains("bld-btn", BuilderPage_Tag(markup, id), StringComparison.Ordinal);
+        foreach (Match made in Regex.Matches(BuilderPage_Js(), @"cls: '(?<cls>btn [^']*)'"))
+            Assert.Contains("bld-btn", made.Groups["cls"].Value, StringComparison.Ordinal);
         // Checkboxes are 24 px targets; rows, chips and the bar's buttons wrap.
         Assert.Matches(@"\.bld-check \{[^}]*width: 1\.5rem; height: 1\.5rem;", css);
         Assert.Matches(@"\.bld-source-meta \{[^}]*flex-wrap: wrap;", css);

@@ -29,7 +29,6 @@
   var pending = { categories: null, sources: null };
   var note = { ignored: [], sources: 0, categories: 0 };
   var installerInUrl = false; // the page URL names an installer, or the user has changed something since
-  var unsynced = false;       // a user change could not be written to the page URL yet (lists still loading)
   var current = null;         // what update() last showed: { ok, url, installer, label, filters }
   var lastFeed = null;        // installer and feed URL of the last update()
   var chipKey = null;
@@ -38,8 +37,20 @@
 
   /* ---------- reading the form ---------- */
 
+  /** The checked values of a list. A selection named by the page URL counts before its list has loaded, and when it
+      never does: the feed offered for a link is the feed that link describes, not a wider one. */
   function selectedValues(name) {
+    if (Array.isArray(pending[name])) return pending[name].slice();
     return $(form).find('input[name="' + name + '"]:checked').map(function () { return this.value; }).get();
+  }
+
+  /** Removes values from a list's selection, wherever it currently lives (its checkboxes, or the waiting URL selection). */
+  function deselect(name, value) {
+    if (Array.isArray(pending[name])) {
+      pending[name] = pending[name].filter(function (v) { return value !== undefined && v !== value; });
+      return;
+    }
+    $(form).find('input[name="' + name + '"]').filter(function () { return value === undefined || this.value === value; }).prop('checked', false);
   }
 
   function limitValue() {
@@ -137,10 +148,10 @@
     var $panel = $('#custom-add').empty();
     var $bar = $('#bar-add').empty();
     if (!url) return false;
-    var link = ui.feeds.addLink(installer, url, { cls: 'btn btn-primary', scope: SCOPE });
+    var link = ui.feeds.addLink(installer, url, { cls: 'btn btn-primary bld-btn', scope: SCOPE });
     if (!link) return false;
     $panel.append(link);
-    $bar.append(ui.feeds.addLink(installer, url, { cls: 'btn btn-primary btn-sm', scope: SCOPE }));
+    $bar.append(ui.feeds.addLink(installer, url, { cls: 'btn btn-primary btn-sm bld-btn', scope: SCOPE }));
     return true;
   }
 
@@ -303,7 +314,7 @@
       el('ul', { cls: 'bld-error-list' }, lines.map(function (line) { return el('li', { text: line }); }))
     ]);
     if (retry) {
-      var again = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button' } }, [ui.icon('rotate-cw', 'icon-inline'), ' Retry']);
+      var again = el('button', { cls: 'btn btn-outline-primary btn-sm bld-btn', attrs: { type: 'button' } }, [ui.icon('rotate-cw', 'icon-inline'), ' Retry']);
       again.addEventListener('click', function () {
         nodes.heading.focus(); // the button is about to be replaced by the loading state
         loadPreview(url);
@@ -424,15 +435,10 @@
 
   /* ---------- page URL state ---------- */
 
-  function restored() {
-    return categoryList !== null && sourceList !== null && pending.categories === null && pending.sources === null;
-  }
-
-  /** Writes the form to the page URL. Always replaces the history entry: the builder adds none of its own. */
+  /** Writes the selection to the page URL. Always replaces the history entry: the builder adds none of its own.
+      state.filters includes a URL selection whose list is still loading, so writing never drops it. */
   function syncUrl(state) {
-    if (!state.ok) return;
-    if (!restored()) { unsynced = true; return; } // would drop the selection the URL still holds for a loading list
-    unsynced = false;
+    if (!state.ok) return; // the URL keeps the last valid state
     var values = ui.feeds.toParams(form.elements.installer.value, state.filters);
     if (!installerInUrl) delete values.installer; // a default or remembered installer is not written into a link
     ui.setParams(values, false);
@@ -465,7 +471,7 @@
     var text = noteText();
     if (host.textContent === text) return;
     $(host).empty();
-    if (text) host.appendChild(el('p', { cls: 'alert alert-info small', text: text }));
+    if (text) host.appendChild(el('p', { cls: 'alert alert-info small bld-note-text', text: text }));
   }
 
   /** A value the page URL carries but the control does not offer is dropped and named, never silently changed. */
@@ -499,8 +505,8 @@
     }
     var state = update();
     renderNote();
-    // The URL is rewritten without being asked only to remove what was dropped, or to catch up with an earlier change.
-    if (restored() && (unsynced || noteText())) syncUrl(state);
+    // The URL is rewritten without being asked only to remove what was dropped from it.
+    if (noteText()) syncUrl(state);
     refreshCount();
   }
 
@@ -512,7 +518,6 @@
     (read.dropped || []).forEach(ignore);
     pending = { categories: filters.categories.slice(), sources: filters.sources.map(String) };
     installerInUrl = !!read.installer;
-    unsynced = false;
     // An installer in the URL wins and is not stored; otherwise the remembered one is offered first.
     var installer = read.installer || ui.installers.preferred();
     if (installer && hasOption(form.elements.installer, installer)) form.elements.installer.value = installer;
@@ -649,8 +654,8 @@
 
   function repoCard(repo, index) {
     var url = ui.safeUrl(repo.url);
-    var add = url ? ui.feeds.addLink(String(repo.key || '').replace(/^repo\./, ''), url, { scope: 'ready-made repository' }) : null;
-    return el('article', { cls: 'repo-card' }, [
+    var add = url ? ui.feeds.addLink(String(repo.key || '').replace(/^repo\./, ''), url, { cls: 'btn btn-primary btn-sm bld-btn', scope: 'ready-made repository' }) : null;
+    return el('article', { cls: 'repo-card bld-repo-card' }, [
       el('h3', { cls: 'h6 mb-1', text: repo.title }),
       repo.description ? el('p', { cls: 'small text-body-secondary mb-1', text: repo.description }) : null,
       el('p', { cls: 'small mb-2', text: fmt.format(repo.format) + ' format · ' + fmt.number(repo.entries) + ' entries · ' + fmt.bytes(repo.sizeBytes) }),
@@ -680,7 +685,7 @@
         if (!cards.length) return;
         $box.append(el('details', { cls: 'bld-group', attrs: { open: wide } }, [
           el('summary', { cls: 'bld-group-title' }, [REPO_GROUPS[g], ' ', el('span', { cls: 'bld-group-count', text: '(' + fmt.number(cards.length) + ')' })]),
-          el('div', { cls: 'repo-list' }, cards)
+          el('div', { cls: 'repo-list bld-repo-list' }, cards)
         ]));
       });
       ui.icons();
@@ -728,22 +733,20 @@
       if (e.key === 'Enter') e.preventDefault(); // Enter in the filter must not submit (copy) the form
     });
     $('#clear-sources').on('click', function () {
-      $(form).find('input[name="sources"]').prop('checked', false);
+      deselect('sources');
       applySourceFilter();
       changed();
     });
     $('#reset-builder').on('click', function () {
-      $(form).find('input[name="categories"], input[name="sources"]').prop('checked', false);
+      deselect('categories');
+      deselect('sources');
       form.elements.limit.value = '';
       form.elements.updatedWithin.value = '';
       form.elements.minScore.value = '';
       form.elements.verified.checked = false;
       document.getElementById('source-filter').value = '';
       note = { ignored: [], sources: 0, categories: 0 };
-      // A selection from the page URL that still waits for its list is cleared as well.
-      if (pending.categories !== null) pending.categories = [];
-      if (pending.sources !== null) pending.sources = [];
-      else if (sourceList !== null) renderSources([]);
+      if (sourceList !== null && pending.sources === null) renderSources([]); // back to the order by name
       var state = changed();
       renderNote();
       ui.announce('All filters cleared. The installer stays ' + (current ? current.label : '') + '.');
@@ -754,7 +757,7 @@
       var value = this.getAttribute('data-value');
       if (kind !== 'sources' && kind !== 'categories') return;
       var index = $('#selection-chips button').index(this);
-      $(form).find('input[name="' + kind + '"]').filter(function () { return this.value === value; }).prop('checked', false);
+      deselect(kind, value);
       changed();
       // The chips were rebuilt: focus goes to the chip now in that place, or to the summary when none is left.
       var $chips = $('#selection-chips button');

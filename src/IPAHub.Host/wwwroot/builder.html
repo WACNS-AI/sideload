@@ -75,8 +75,8 @@
               <p id="b-sources-help" class="form-text mt-0">Up to 50 sources. None selected means all approved sources. Selected sources stay listed while you filter.</p>
               <div class="bld-source-tools">
                 <label class="visually-hidden" for="source-filter">Filter the source list</label>
-                <input id="source-filter" class="form-control" type="search" placeholder="Filter sources" autocomplete="off" aria-describedby="source-filter-status">
-                <button id="clear-sources" class="btn btn-outline-secondary text-nowrap" type="button">Clear<span class="visually-hidden"> the source selection</span></button>
+                <input id="source-filter" class="form-control bld-filter" type="search" placeholder="Filter sources" autocomplete="off" aria-describedby="source-filter-status">
+                <button id="clear-sources" class="btn btn-outline-secondary text-nowrap bld-btn" type="button">Clear<span class="visually-hidden"> the source selection</span></button>
               </div>
               <p id="source-filter-status" class="form-text bld-filter-status" role="status"></p>
               <div id="source-options" class="option-box bld-options" aria-busy="true"></div>
@@ -116,8 +116,8 @@
                 </div>
               </div>
               <div class="col-12 bld-reset">
-                <button id="reset-builder" class="btn btn-outline-secondary" type="button">Reset all</button>
-                <span id="reset-builder-help" class="form-text">Clears every filter. The installer stays as it is.</span>
+                <button id="reset-builder" class="btn btn-outline-secondary bld-btn" type="button">Reset all</button>
+                <span id="reset-builder-help" class="form-text bld-reset-help">Clears every filter. The installer stays as it is.</span>
               </div>
             </div>
           </form>
@@ -134,8 +134,8 @@
             <p id="custom-count" class="small bld-count" role="status"></p>
             <div class="bld-actions">
               <div id="custom-add" class="bld-add"></div>
-              <button id="custom-preview-btn" class="btn btn-outline-secondary" type="button">Preview</button>
-              <a id="custom-open" class="btn btn-outline-secondary" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Open full JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
+              <button id="custom-preview-btn" class="btn btn-outline-secondary bld-btn" type="button">Preview</button>
+              <a id="custom-open" class="btn btn-outline-secondary bld-btn" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Open full JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
             </div>
             <p id="custom-fallback" class="form-text bld-fallback"></p>
             <p class="form-text mb-0">Adding this URL adds a feed to your installer. It does not install an app. The feed updates as the catalog changes.</p>
@@ -152,8 +152,8 @@
         <p class="bld-bar-text"><strong id="bar-installer"></strong> <span id="bar-count"></span></p>
         <div class="bld-bar-actions">
           <div id="bar-add" class="bld-add"></div>
-          <button id="bar-copy" class="btn btn-outline-primary btn-sm" type="button">Copy<span class="visually-hidden"> the feed URL</span></button>
-          <button id="bar-preview" class="btn btn-outline-secondary btn-sm" type="button">Preview<span class="visually-hidden"> the feed</span></button>
+          <button id="bar-copy" class="btn btn-outline-primary btn-sm bld-btn" type="button">Copy<span class="visually-hidden"> the feed URL</span></button>
+          <button id="bar-preview" class="btn btn-outline-secondary btn-sm bld-btn" type="button">Preview<span class="visually-hidden"> the feed</span></button>
         </div>
       </div>
       <section class="section" aria-labelledby="static-title">
