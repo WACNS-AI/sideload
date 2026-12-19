@@ -82,7 +82,9 @@ public sealed partial class StaticSiteTests
         Assert.Contains("var url = ok ? buildUrl(limit, sources) : '';", js, StringComparison.Ordinal);
         Assert.Contains("$('#custom-url-slot button').prop('disabled', !ok);", js, StringComparison.Ordinal);
         Assert.Contains("open.removeAttribute('href');", js, StringComparison.Ordinal);
-        Assert.Contains("if (state.ok) { ui.copy(state.url); return; }", js, StringComparison.Ordinal);
+        // Every copy path names the URL field, so a refused copy leaves it focused and selected (also after Enter).
+        Assert.Contains("if (state.ok) { ui.copy(state.url, { input: document.getElementById('custom-url') }); return; }", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("ui.copy(state.url);", js, StringComparison.Ordinal);
         // A number input with unparseable text reports value '' and must not pass as "no limit".
         Assert.Contains("input.validity.badInput", js, StringComparison.Ordinal);
         // Errors are visible (not only aria-invalid) and announced once when the form becomes invalid.

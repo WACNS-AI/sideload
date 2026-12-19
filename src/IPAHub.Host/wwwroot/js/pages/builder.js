@@ -846,7 +846,8 @@
     $(form).on('submit', function (e) {
       e.preventDefault();
       var state = update();
-      if (state.ok) { ui.copy(state.url); return; }
+      // Enter copies, like the Copy buttons: when the copy is refused, the URL field is focused with its text selected.
+      if (state.ok) { ui.copy(state.url, { input: document.getElementById('custom-url') }); return; }
       if (!state.limitOk) form.elements.limit.focus();
       else $('#source-options input[name="sources"]:checked').first().trigger('focus');
     });
