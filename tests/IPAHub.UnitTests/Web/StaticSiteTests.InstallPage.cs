@@ -296,8 +296,14 @@ public sealed partial class StaticSiteTests
         Assert.Contains(
             "Your theme choice and, if you pick one, your installer are kept in your browser's local storage. " +
             "The Sources page keeps your last filters, scroll position and builder selection in session storage for the open tab. " +
-            "None of this is sent to the server.",
+            "No cookie carries these values and they are not uploaded as stored values. " +
+            "What they describe is part of the addresses your browser requests: the installer you chose and a feed's filters are in that " +
+            "feed's address (for example /custom/sidestore/limit=1000_sources=12.json), which a page with an Add to installer block " +
+            "requests once to count the feed's entries, and your Sources filters and selected sources are in page and API addresses.",
             text, StringComparison.Ordinal);
+        // The feed address, with the installer in its path, is requested and logged: the notice may not say nothing is sent.
+        Assert.DoesNotContain("None of this is sent to the server", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("never sent to the server", html, StringComparison.Ordinal);
         Assert.Contains("installer", text, StringComparison.Ordinal);
         Assert.Contains("session storage", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Your theme choice is kept", html, StringComparison.Ordinal);
