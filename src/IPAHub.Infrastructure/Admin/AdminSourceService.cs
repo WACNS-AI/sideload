@@ -409,6 +409,18 @@ public sealed class AdminSourceService(
             await AdminSupport.CatalogRevisionAsync(c, ct)));
     }
 
+    /// <summary>ApproveCandidateRequest.Trust: empty means Unreviewed; otherwise it must be one of
+    /// <see cref="ApprovalTrustStates.All"/>. Returns the error message, or null when <paramref name="trust"/> is set.</summary>
+    public static string? CheckApprovalTrust(string? value, out TrustState trust)
+    {
+        trust = TrustState.Unreviewed;
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        if (!AdminValidation.TryParseName(value, out trust)) return "Unknown trust state.";
+        return ApprovalTrustStates.All.Contains(trust.ToString())
+            ? null
+            : "A quarantined or blocked source cannot be approved; reject the candidate instead.";
+    }
+
     /// <summary>Approval creates the source as Active with the stated rights and queues its first fetch (spec §5).</summary>
     public async Task<AdminResult<AdminSourceDto>> ApproveCandidateAsync(long id, ApproveCandidateRequest req, AdminActor actor, CancellationToken ct)
     {
@@ -416,11 +428,7 @@ public sealed class AdminSourceService(
         if (!AdminValidation.TryParseName<RightsState>(req.Rights, out var rights))
             return AdminResult<AdminSourceDto>.Invalid("rights is required: Unknown, Permitted, Restricted or Revoked.");
         if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
-        var trust = TrustState.Unreviewed;
-        if (!string.IsNullOrWhiteSpace(req.Trust) && !AdminValidation.TryParseName(req.Trust, out trust))
-            return AdminResult<AdminSourceDto>.Invalid("Unknown trust state.");
-        if (trust is TrustState.Quarantined or TrustState.Blocked)
-            return AdminResult<AdminSourceDto>.Invalid("A quarantined or blocked source cannot be approved; reject the candidate instead.");
+        if (CheckApprovalTrust(req.Trust, out var trust) is { } trustError) return AdminResult<AdminSourceDto>.Invalid(trustError);
         if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
 
         var now = clock.GetUtcNow();

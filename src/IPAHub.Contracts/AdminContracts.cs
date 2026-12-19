@@ -92,7 +92,8 @@ public sealed record CandidateDto(
     DateTimeOffset FirstSeenAt,
     DateTimeOffset LastSeenAt);
 
-/// <summary>Approving creates the source. Rights must be stated explicitly; Unknown keeps listings unpublished.</summary>
+/// <summary>Approving creates the source. Rights must be stated explicitly; Unknown keeps listings unpublished.
+/// Trust is empty (Unreviewed) or one of <see cref="ApprovalTrustStates"/>.</summary>
 public sealed record ApproveCandidateRequest(string Reason, string Rights, string? RightsEvidence, string? Trust, string? Name);
 
 public sealed record RejectCandidateRequest(string Reason);
@@ -300,6 +301,18 @@ public static class ModerationActions
     public const string Restore = "restore";
 
     public static readonly IReadOnlyList<string> All = [Exclude, Include, Takedown, Restore];
+}
+
+/// <summary>The trust states a discovery candidate can be approved with (ApproveCandidateRequest.Trust; empty means
+/// <see cref="Unreviewed"/>). Names of the TrustState enum. Quarantined and Blocked are not among them: a candidate that
+/// must be kept out is rejected instead.</summary>
+public static class ApprovalTrustStates
+{
+    public const string Unreviewed = "Unreviewed";
+    public const string PublisherVerified = "PublisherVerified";
+    public const string CommunityReviewed = "CommunityReviewed";
+
+    public static readonly IReadOnlyList<string> All = [Unreviewed, PublisherVerified, CommunityReviewed];
 }
 
 /// <summary>BulkSourceRequest.Action.</summary>

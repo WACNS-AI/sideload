@@ -85,6 +85,10 @@
     /* ListingEligibilities: eligibility of one version-source observation. */
     listingEligibilities: Object.freeze(['PendingReview', 'Eligible', 'Excluded', 'Absent', 'TakenDown']),
 
+    /* ApprovalTrustStates: the trust a candidate can be approved with (POST /admin/candidates/{id}/approve). Quarantined and
+       Blocked are refused: reject the candidate instead. */
+    approvalTrustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed']),
+
     /* SourceBulkActions: POST /admin/sources/bulk. */
     bulkActions: Object.freeze(['enable', 'disable', 'quarantine', 'retire', 'refresh']),
     bulkActionInfo: freezeMap({
