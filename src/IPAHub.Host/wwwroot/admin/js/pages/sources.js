@@ -399,7 +399,8 @@
               ['Content hash', h('code', { 'class': 'ih-hash', text: row.contentHash })]
             ]),
             h('p', { text: 'Accepting applies the next fetch of exactly this document (same content hash). Listings missing from it are marked absent: ' +
-              'they leave the catalog and the public files at the next publication. If the upstream serves a different document, it is checked again as usual.' })
+              'they stay published for the "Days a removed listing stays" setting (7 days by default), then leave the catalog and the public files. ' +
+              'If the upstream serves a different document, it is checked again as usual.' })
           ],
           submitLabel: 'Accept this document',
           onSubmit: function (v) {

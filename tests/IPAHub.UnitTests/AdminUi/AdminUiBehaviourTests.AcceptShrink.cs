@@ -77,6 +77,7 @@ public partial class AdminUiBehaviourTests
         Assert.Contains("['Size', IH.fmtBytes(row.bytes)]", fn, StringComparison.Ordinal);
         Assert.Contains("['Content hash', h('code', { 'class': 'ih-hash', text: row.contentHash })]", fn, StringComparison.Ordinal);
         Assert.Contains("Listings missing from it are marked absent", fn, StringComparison.Ordinal);
+        Assert.Contains("Days a removed listing stays", fn, StringComparison.Ordinal);
         Assert.DoesNotContain(".html(", SourcesAdminScript, StringComparison.Ordinal);
     }
 
