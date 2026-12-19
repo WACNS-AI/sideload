@@ -83,6 +83,9 @@ only when an upstream source stated one. Today the only stated channel is beta. 
 - Observed (downloaded) hashes. No job computes them, so "identical file confirmed" cannot appear yet.
 - Aligning the public listing rule with the exports' Offline freshness rule.
 - Adding Install to the mobile bottom navigation.
+- The installer name and the feed count in the builder's sticky bar (section 7). The bar ships with its three buttons
+  only. The shared script now sizes the room for the bar from its real height, so a one-line status is possible; it
+  was not added in this release.
 
 ## 4. Prioritized changes
 
@@ -244,8 +247,8 @@ taller on phones.
 As built, the bar is one row with the three buttons only. The Add button names the installer where the installer has
 an add link; the feed count and the texts for an empty or invalid feed stay in the output panel, whose status region
 announces them. A text row above the buttons made the bar 96 to 112 px high, more than the room the shared bar kept
-free, so it was taken out while the page was built (`BuilderPage_bar_is_one_row_of_three_actions`). A one-line status
-in the bar remains open as a later change.
+free, so it was taken out while the page was built (`BuilderPage_bar_is_one_row_of_three_actions`). This is a
+deviation from the paragraph above that was kept at integration; see section 3.6.
 
 The legend "What do these labels mean?" sits under the source list, for the badges on its rows.
 
