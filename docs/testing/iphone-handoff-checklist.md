@@ -81,7 +81,7 @@ Then carry on with section C for the same feed, so the copy path is tested for i
 
 | # | Step | Expected |
 |---|---|---|
-| B1 | Uninstall or use a phone without {Installer}, then tap "Add to {Installer}" on `/install`. | Not known. Record what Safari shows. The page keeps the URL field and the fallback line visible, so the URL can still be copied. |
+| B1 | Uninstall or use a phone without {Installer}, then tap "Add to {Installer}" on `/install`. | Not known. Record what Safari shows. The page keeps the URL field visible, so the URL can still be copied. |
 
 ### C. Copy and paste
 
@@ -126,7 +126,7 @@ items are the reproduction. They matter most for AltStore and SideStore; run the
 | # | Step | Expected |
 |---|---|---|
 | X1 | Open `/install`. Look at `#install-esign` and `#install-scarlet`. | No "Add to" link. The URL field and "Copy" are there. |
-| X2 | On a source page and in the builder, choose ESign, then Scarlet, in the installer select. | No Add link. The block says "{Installer} has no add link. Copy the URL and add it in {Installer}." |
+| X2 | On a source page and in the builder, choose ESign, then Scarlet, in the installer select. | No Add link on either page. On the source page the block says "{Installer} has no add link. Copy the URL and add it in {Installer}." The URL field and "Copy" stay. |
 | X3 | Copy the URL and add it inside the installer (items C1 to C4). | The feed is added and lists apps. |
 | X4 | Add two source feeds by pasting (items D1 to D5). | Both stay separate. Record what D5 does. |
 | X5 | Add a feed with zero entries by pasting (items E1 and E2). | Not known. Record the installer's message. |
@@ -300,7 +300,7 @@ Installed version: ____ · iOS: ____ · Device: ____ · Date: ____ · Tester: __
 | Item | Result | Notes |
 |---|---|---|
 | X1 No Add link on `/install` | Not yet run | |
-| X2 No Add link in the shared block, with the sentence | Not yet run | |
+| X2 No Add link on a source page (with the sentence) and in the builder | Not yet run | |
 | X3 Copy and paste | Not yet run | |
 | X4 Two source feeds stay separate | Not yet run | |
 | X5 Feed with zero entries | Not yet run | |
@@ -313,7 +313,7 @@ Installed version: ____ · iOS: ____ · Device: ____ · Date: ____ · Tester: __
 | Item | Result | Notes |
 |---|---|---|
 | X1 No Add link on `/install` | Not yet run | |
-| X2 No Add link in the shared block, with the sentence | Not yet run | |
+| X2 No Add link on a source page (with the sentence) and in the builder | Not yet run | |
 | X3 Copy and paste | Not yet run | |
 | X4 Two source feeds stay separate | Not yet run | |
 | X5 Feed with zero entries | Not yet run | |
@@ -349,6 +349,8 @@ iOS: ____ · Device: ____ · Browser: ____ · Date: ____ · Tester: ____
    KSign, under "Feather and KSign".
 6. Do not change the matrix column "Real-device import tested" on the strength of this checklist alone. That column is
    about importing a file, and it changes only when the installer version, the iOS version, the file and the date of
-   an import are written down, as "Updating this document" in that file says. Items C2 and D1 are such imports: when
-   they were run and recorded, the matching matrix row may be updated with exactly what was imported.
+   an import are written down, as "Updating this document" in that file says. Adding the URL shown on `/install` (A1,
+   or C2 with that URL) is such an import of a matrix file: when it was run and recorded, the matching matrix row may
+   be updated with exactly what was imported. A `/custom/…` feed is not one of the matrix's files; what was seen with
+   one goes under "Custom repositories".
 7. Until an item has been run, its cell stays "Not yet run" here and "No" or "Not tested" there.

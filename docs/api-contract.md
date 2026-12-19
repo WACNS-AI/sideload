@@ -115,8 +115,8 @@ Why they can differ:
 - **The Offline freshness window applies to exports only.** The listings of an Offline source leave the exports when
   its last successful fetch is older than `Catalog:OfflineFreshnessDays` (`CatalogReader.OfflineFresh`). The public
   API does not apply that window (`PublishedFilter`): such a source keeps its apps and its `publishedAppCount` in the
-  API while a feed has no entries from it. This is the one exception to "same eligibility as exports" above. It was
-  found by reading the SQL, not by a test.
+  API while a feed has no entries from it. This is an exception to "same eligibility as exports" above. It was found
+  by reading the SQL, not by a test.
 - **Each format's own rules.** AltStore and SideStore keep one entry per bundle ID. Formats that need dates drop
   undated listings. `limit` (1000 by default) caps every `/custom` output. See docs/compatibility.md.
 - **Publication time.** Feeds are built from the current publication, the API reads the live catalog, so a feed can
