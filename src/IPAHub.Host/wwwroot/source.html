@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="/shared/css/tokens.css">
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
+  <link rel="stylesheet" href="/css/pages/source.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -40,9 +41,31 @@
   </header>
   <main id="main" tabindex="-1">
     <div class="container-xxl">
-      <nav aria-label="Breadcrumb" class="mb-3"><a href="/sources">&larr; Sources</a></nav>
-      <div id="source-header" class="app-header" aria-busy="true"></div>
-      <div id="source-content" class="d-none">
+      <nav aria-label="Breadcrumb" class="mb-2"><a id="source-back" class="sd-back" href="/sources">&larr; Sources</a></nav>
+      <div id="source-header" aria-busy="true"></div>
+      <div id="source-content">
+        <section class="sd-block" aria-labelledby="status-title">
+          <div class="panel">
+            <h2 id="status-title" class="section-title">Status and review</h2>
+            <div id="source-status" aria-busy="true"></div>
+            <p id="source-counts" class="sd-counts d-none"></p>
+            <div id="source-legend" class="sd-legend"></div>
+          </div>
+        </section>
+        <section id="source-feed" class="sd-block" aria-labelledby="feed-title">
+          <div class="panel">
+            <h2 id="feed-title" class="section-title">Add to your installer</h2>
+            <div id="source-feed-panel" class="sd-feed" aria-busy="true"></div>
+            <p class="sd-note">This adds a feed to your installer. The app cards below open pages on Sideload.</p>
+          </div>
+        </section>
+        <section id="source-upstream" class="sd-block" aria-labelledby="upstream-title">
+          <div class="panel">
+            <h2 id="upstream-title" class="section-title">Publisher's original feed</h2>
+            <p class="small text-body-secondary">This is the publisher's own file. It is not filtered by Sideload's publication rules.</p>
+            <div id="source-upstream-body" aria-busy="true"></div>
+          </div>
+        </section>
         <div class="row g-3 section">
           <section class="col-12 col-lg-7" aria-labelledby="fresh-title">
             <div class="panel h-100">
@@ -66,9 +89,32 @@
         </section>
         <section class="section" aria-labelledby="source-apps-title">
           <h2 id="source-apps-title">Apps from this source</h2>
-          <div id="source-apps" class="card-grid" aria-busy="true"></div>
-          <div class="load-more-wrap"><button id="apps-more" class="btn btn-outline-primary d-none" type="button">Load more</button></div>
+          <div class="sd-filters" role="group" aria-label="Filter the apps of this source">
+            <div>
+              <label class="form-label sd-filter-label" for="sa-category">Category</label>
+              <select class="form-select" id="sa-category" name="category">
+                <option value="">All categories</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label sd-filter-label" for="sa-modification">Build type</label>
+              <select class="form-select" id="sa-modification" name="modification">
+                <option value="">Any</option>
+                <option value="Original">Original</option>
+                <option value="OpenSource">Open source</option>
+                <option value="Modified">Modified</option>
+                <option value="Unknown">Not stated</option>
+              </select>
+            </div>
+          </div>
+          <p id="apps-note" class="small text-body-secondary mb-0">Version and variant counts on these cards cover all sources of the app.</p>
+          <p id="apps-summary" class="result-summary"></p>
+          <div id="source-apps" class="card-grid sd-apps" aria-busy="true"></div>
+          <div class="load-more-wrap"><button id="apps-more" class="btn btn-outline-primary sd-action d-none" type="button">Load more</button></div>
         </section>
+        <div class="sd-report">
+          <button id="source-report" class="btn btn-outline-secondary sd-action" type="button" disabled><i data-lucide="flag" class="icon-inline" aria-hidden="true"></i> Report this source</button>
+        </div>
       </div>
     </div>
   </main>
