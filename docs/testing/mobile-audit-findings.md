@@ -36,7 +36,7 @@ and fixed what it confirmed.
 
 | # | Severity | Status | What was found | Fix |
 |---|---|---|---|---|
-| F1 | High (the reported problem) | **Confirmed, fixed** | With the keyboard over the page (iOS Safari, and Chrome's default), every admin dialog and the public report dialog kept its full-screen height: Save / Confirm / Cancel sat at 586–624 px while only 352 px were visible, so they were behind the keyboard and could not be scrolled into view (35 of 35 dialogs at 360×640). With a resizing keyboard the footers stayed visible. | `interactive-widget=resizes-content` in the viewport tag of all 34 pages (Chrome on Android resizes the page). New `shared/js/visual-viewport.js` (loaded on every page, no inline script) sets `--ih-vvh`/`--ih-vvt` and `.ih-vv-shrunk` on `<html>` while `visualViewport` is smaller than the page and keeps the focused field of a dialog in view; new `shared/css/dialogs.css` sizes `.modal` to `100dvh` (fallback `100%`) and, while shrunk, to the visible area, and does the same for side panels. Footers of full-screen dialogs get `env(safe-area-inset-bottom)` padding. After: 0 of 38 fail at 320, 360, 375, 390, 412 px and landscape 844×390. |
+| F1 | High (the reported problem) | **Confirmed, fixed** | With the keyboard over the page (iOS Safari, and Chrome's default), every admin dialog and the public report dialog kept its full-screen height: Save / Confirm / Cancel sat at 586–624 px while only 352 px were visible, so they were behind the keyboard and could not be scrolled into view (35 of 35 dialogs at 360×640). With a resizing keyboard the footers stayed visible. | `interactive-widget=resizes-content` in the viewport tag of all 34 pages (Chrome on Android resizes the page). New `shared/js/visual-viewport.js` (loaded on every page, no inline script) sets `--ih-vvh`/`--ih-vvt` and `.ih-vv-shrunk` on `<html>` while `visualViewport` is smaller than the page and keeps the focused field of a dialog in view; new `shared/css/dialogs.css` sizes `.modal` to `100dvh` (fallback `100%`) and, while shrunk, to the visible area, and does the same for side panels. Footers of full-screen dialogs get `env(safe-area-inset-bottom)` padding. After: 0 of 38 fail at 320, 360, 375, 390, 412 px and landscape 844×390, and 0 of 34 admin dialogs on a 768×1024 tablet. |
 | F2 | Medium | **Confirmed, fixed** | The one-time API key dialog was `modal-lg` only: on a phone the whole modal scrolled and the "I have stored this key" box and Close sat at the bottom of the body. | `modal-dialog-scrollable modal-fullscreen-sm-down`; the confirmation checkbox moved into the footer next to Close, so both stay in view. |
 | F3 | Medium | **Confirmed, fixed** | Public report dialog: not scrollable, and its `<form>` sat between `.modal-content` and the body, so even with `modal-dialog-scrollable` the body could not scroll. With the keyboard open Cancel and Send report were at 598–636 px with 352 px visible. A long source name in "Reporting: …" also widened the dialog to 471 px on a 360 px screen. | The form is now the `.modal-content` (header, body, footer inside it) and the dialog is `modal-dialog-scrollable`. Dialog and panel bodies use `overflow-wrap: break-word`. |
 | F4 | Low | Fixed (not separately measurable in Chromium) | `100vh` page heights. | `min-height: 100dvh` after the `100vh` line in `site.css` and `admin.css`, also for the admin layout and sidebar heights. |
@@ -63,11 +63,12 @@ and fixed what it confirmed.
 
 ## Not done yet
 
-1. Tablet 768×1024 admin pages: the last run was stopped by the sign-in rate limit (too many sign-ins from the audit's
-   parallel browsers). Public pages at 768×1024 passed. Rerun the admin part at 768×1024.
-2. A real iPhone (Safari) and a real Android phone (Chrome): the keyboard was simulated, not a real one. Check one
+1. A real iPhone (Safari) and a real Android phone (Chrome): the keyboard was simulated, not a real one. Check one
    admin dialog with the Reason box focused on each.
-3. N4 (44 px touch targets in the admin) and N5 (landscape with keyboard) are open decisions, not bugs.
-4. Admin dialogs that need data not seeded here were not opened: Correct metadata / Merge / Split / Moderate in the
+2. N4 (44 px touch targets in the admin) and N5 (landscape with keyboard) are open decisions, not bugs.
+3. Admin dialogs that need data not seeded here were not opened: Correct metadata / Merge / Split / Moderate in the
    catalog (the app detail opens through a link), settings Save and Reset (Save is disabled until a value changes),
    Restart, Roll back and Resume publishing (no publication existed), Retry job.
+
+Note for a rerun: the sign-in is rate limited per address. Several audit browsers signing in at once hit the limit
+(429 for 15 minutes, extended by further attempts); restarting the local dev server clears it.
