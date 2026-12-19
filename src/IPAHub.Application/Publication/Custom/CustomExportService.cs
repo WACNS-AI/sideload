@@ -32,7 +32,8 @@ public enum CustomExportStatus
 }
 
 /// <summary>One built custom repository. <see cref="ETag"/> is strong and derived from the generation, the canonical
-/// query and the content.</summary>
+/// query and the content. <see cref="Entries"/> is the number of app entries written to <see cref="Body"/> (after the
+/// exporter's own rules), which equals the length of the entry array(s) in it.</summary>
 public sealed record CustomExport(CustomExportStatus Status, string? Generation, byte[] Body, string? ETag, int Entries, DateTimeOffset BuiltAt)
 {
     public static CustomExport NoPublication { get; } = new(CustomExportStatus.NoPublication, null, [], null, 0, default);
@@ -121,11 +122,27 @@ public sealed class CustomExportService : IDisposable
         var identity = Identity(query);
         var sourceUrl = SourceUrl(query);
 
+        // The entries the file holds, not the listings handed to the exporter: AltStore-family formats keep one listing
+        // per bundle ID and, where dates are required, drop undated ones (the rule of PublicationService.WriteEdition).
         byte[] body;
+        int entries;
         using (var ms = new MemoryStream())
         {
-            if (exporter is ISourceUrlExporter withUrl) withUrl.Write(ms, apps, identity, view, sourceUrl);
-            else exporter.Write(ms, apps, identity, view);
+            switch (exporter)
+            {
+                case ICountingCatalogExporter counting:
+                    entries = counting.WriteCounted(ms, apps, identity, view, sourceUrl);
+                    break;
+                case ISourceUrlExporter withUrl:
+                    withUrl.Write(ms, apps, identity, view, sourceUrl);
+                    entries = apps.Count;
+                    break;
+                default:
+                    exporter.Write(ms, apps, identity, view);
+                    entries = apps.Count;
+                    break;
+            }
+
             body = ms.ToArray();
         }
 
@@ -133,11 +150,11 @@ public sealed class CustomExportService : IDisposable
         var tag = SHA256.HashData(Encoding.UTF8.GetBytes(generation + "\n" + query.CacheKey + "\n" + contentHash));
         var etag = "\"" + Convert.ToHexStringLower(tag)[..32] + "\"";
         Interlocked.Increment(ref _builtCount);
-        _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} from the {Origin} catalog (revision {Revision}): {Listings} listings, {Bytes} bytes, {Ms} ms",
+        _log.LogInformation("Built custom repository {Installer}?{Query} for generation {Generation} from the {Origin} catalog (revision {Revision}): {Listings} listings, {Entries} written, {Bytes} bytes, {Ms} ms",
             query.Installer, query.CanonicalQuery, generation, published ? lease.Streamed ? "published (streamed)" : "published" : "live",
-            snapshot.CatalogRevision, apps.Count, body.Length,
+            snapshot.CatalogRevision, apps.Count, entries, body.Length,
             (int)_clock.GetElapsedTime(started).TotalMilliseconds);
-        return new CustomExport(CustomExportStatus.Ok, generation, body, etag, apps.Count, published ? snapshot.GeneratedAt : now);
+        return new CustomExport(CustomExportStatus.Ok, generation, body, etag, entries, published ? snapshot.GeneratedAt : now);
     }
 
     /// <summary>Attempts at reading a generation's stored snapshot within one build before it answers

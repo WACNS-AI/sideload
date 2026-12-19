@@ -15,12 +15,21 @@ namespace IPAHub.Host.Api;
 /// The filters are validated first (400 problem details with per-parameter errors, 404 for an unknown installer); the
 /// output comes from <see cref="CustomExportService"/>; 503 before the first publication, and 503 with Retry-After when
 /// the published snapshot cannot be read just now (never other content under the published X-Generation). ETag covers generation, canonical query and content, so a
-/// matching If-None-Match gets 304. Rate-limited with the <c>custom-repo</c> policy.
+/// matching If-None-Match gets 304. Every 200 and 304 (GET and HEAD) carries <c>X-Entries</c>, the number of app entries in
+/// the output, exposed to cross-origin readers together with <c>X-Generation</c>. Rate-limited with the
+/// <c>custom-repo</c> policy.
 /// </summary>
 public static partial class CustomRepoEndpoints
 {
     /// <summary>Retry-After of a 503 answered while the stored snapshot cannot be read.</summary>
     public const int RetryAfterSeconds = 5;
+
+    /// <summary>Response header: the number of app entries written to this output (<see cref="CustomExport.Entries"/>),
+    /// which equals the length of the entry array(s) in the body.</summary>
+    public const string EntriesHeader = "X-Entries";
+
+    /// <summary>Response header: the publication generation the output was built from.</summary>
+    public const string GenerationHeader = "X-Generation";
 
     /// <summary>Registers the custom repository builder. Safe to call more than once.</summary>
     public static IServiceCollection AddCustomRepos(this IServiceCollection services)
@@ -88,7 +97,11 @@ public static partial class CustomRepoEndpoints
         headers.LastModified = export.BuiltAt;
         ctx.Response.Headers.CacheControl = "public, max-age=" + (int)service.MaxAge.TotalSeconds;
         ctx.Response.Headers.AccessControlAllowOrigin = "*";
-        ctx.Response.Headers["X-Generation"] = export.Generation;
+        ctx.Response.Headers[GenerationHeader] = export.Generation;
+        // How many app entries this output holds (after the exporter's own rules), readable by a page on another origin
+        // (and by this site's builder) from a HEAD: set before the conditional check so 200, 304 and HEAD all carry it.
+        ctx.Response.Headers[EntriesHeader] = export.Entries.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        ctx.Response.Headers.AccessControlExposeHeaders = EntriesHeader + ", " + GenerationHeader;
         ctx.Response.Headers.Link = "<" + service.SourceUrl(parsed.Query!) + ">; rel=\"canonical\"";
 
         var ifNoneMatch = ctx.Request.GetTypedHeaders().IfNoneMatch;

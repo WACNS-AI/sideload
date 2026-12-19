@@ -123,19 +123,38 @@ public sealed record UpdatesQuery(AppCategory? Category, int? Days, PageCursor? 
     }
 }
 
-/// <summary>Validated filters for /sources (approved sources only).</summary>
-public enum SourceSort { Name, EntriesDesc, EntriesAsc }
+/// <summary>Allowlisted orders of /sources. <see cref="Name"/> is the default. The entry-count sorts order by the
+/// upstream's own entry count; the app-count sorts by the published applications of the source (what the directory
+/// shows); <see cref="ChangedDesc"/> by the last content change, newest first, sources that never changed last. Every
+/// order ends with the id, and each has its own cursor namespace.</summary>
+public enum SourceSort { Name, EntriesDesc, EntriesAsc, ChangedDesc, AppsDesc, AppsAsc }
 
+/// <summary>Validated filters for /sources and /sources/summary (approved sources only).</summary>
 public sealed record SourcesQuery(SourceStatus? Status, string? LikeText, PageCursor? Cursor, int Limit,
-    TrustState? Trust = null, SourceSort Sort = SourceSort.Name)
+    TrustState? Trust = null, SourceSort Sort = SourceSort.Name, AppCategory? Category = null)
 {
     public string CursorSort => CursorSortFor(Sort);
 
-    public static SourcesQuery Parse(string? status, string? q, string? cursor, string? limit, string? trust = null, string? sort = null)
+    public static SourcesQuery Parse(string? status, string? q, string? cursor, string? limit, string? trust = null, string? sort = null,
+        string? category = null)
     {
         var order = QueryParams.Enum<SourceSort>(sort, "sort") ?? SourceSort.Name;
         return new(QueryParams.Enum(status, "status", PublishedFilter.SourceStatuses), QueryParams.LikeText(q, "q"),
-            PageCursor.Decode(cursor, CursorSortFor(order)), QueryParams.Limit(limit), QueryParams.Enum<TrustState>(trust, "trust"), order);
+            PageCursor.Decode(cursor, CursorSortFor(order)), QueryParams.Limit(limit), QueryParams.Enum<TrustState>(trust, "trust"), order,
+            ParseCategory(category));
+    }
+
+    /// <summary>The filters of /sources/summary: the same parsing and errors as <see cref="Parse"/>, without paging.</summary>
+    public static SourcesQuery ParseFilters(string? status, string? q, string? trust, string? category) =>
+        Parse(status, q, cursor: null, limit: null, trust, sort: null, category);
+
+    /// <summary>A category slug as /apps and /updates accept it; an unknown slug is a 400 naming <c>category</c>.</summary>
+    private static AppCategory? ParseCategory(string? category)
+    {
+        if (string.IsNullOrWhiteSpace(category)) return null;
+        if (!Classifier.TryParseSlug(category, out var c))
+            throw new QueryValidationException("category", $"Unknown category '{AppListQuery.Short(category)}'. See /api/v1/categories for the slugs.");
+        return c;
     }
 
     private static string CursorSortFor(SourceSort sort) => $"sources:{sort.ToString().ToLowerInvariant()}";
