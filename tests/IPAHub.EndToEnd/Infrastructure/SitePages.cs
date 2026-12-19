@@ -9,6 +9,21 @@ namespace IPAHub.EndToEnd.Infrastructure;
 /// <summary>Small helpers for reading a page: URL state, history, digits, polling.</summary>
 public static class Dom
 {
+    /// <summary>
+    /// Presses Escape in the open dialog and waits until it has closed. Bootstrap handles the key on the dialog and
+    /// ignores it until the dialog has finished opening, which is also when it moves focus into the dialog. So the key
+    /// is sent once focus is inside: pressed straight after the click that opens the dialog, it was now and then lost
+    /// and the dialog stayed open.
+    /// </summary>
+    public static async Task CloseDialogWithEscapeAsync(IPage page)
+    {
+        await page.WaitForFunctionAsync(
+            "() => { const m = document.querySelector('.modal.show'); return !!m && m.contains(document.activeElement); }",
+            null, new PageWaitForFunctionOptions { Timeout = 5_000 });
+        await page.Keyboard.PressAsync("Escape");
+        await Assertions.Expect(page.Locator(".modal.show")).ToHaveCountAsync(0);
+    }
+
     public static string Digits(string text) => new(text.Where(char.IsAsciiDigit).ToArray());
 
     /// <summary>Removes thousands separators between digits ("1,234" → "1234"), so a formatted count compares as a number.</summary>

@@ -238,8 +238,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
             {
                 await appQuick.Locator("button[data-feed-more]").ClickAsync();
                 await Assertions.Expect(s.Page.Locator(".modal.show select[data-feed-installer]")).ToHaveValueAsync("sidestore");
-                await s.Page.Keyboard.PressAsync("Escape");
-                await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
+                await Dom.CloseDialogWithEscapeAsync(s.Page);
             }
         }
 
@@ -535,8 +534,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.StartsWith("Add feed", Normalize(await open.InnerTextAsync()), StringComparison.Ordinal);
         await open.ClickAsync();
         await Assertions.Expect(s.Page.Locator(".modal.show select[data-feed-installer]")).ToHaveValueAsync(installer.Key);
-        await s.Page.Keyboard.PressAsync("Escape");
-        await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
+        await Dom.CloseDialogWithEscapeAsync(s.Page);
         return false;
     }
 
@@ -585,8 +583,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         }
 
         // Escape closes it and focus is back on the button that opened it.
-        await s.Page.Keyboard.PressAsync("Escape");
-        await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
+        await Dom.CloseDialogWithEscapeAsync(s.Page);
         Assert.True(await Dom.EventuallyAsync(() => open.EvaluateAsync<bool>("b => document.activeElement === b")),
             $"After closing the dialog focus is on {await Dom.ActiveElementAsync(s.Page)}, expected the row's 'Add feed' button");
 
@@ -597,8 +594,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await Assertions.Expect(s.Page.Locator(".modal.show .feed-help")).ToContainTextAsync("Nothing opened? Copy the URL and add it in AltStore.");
         Assert.EndsWith("/install#install-altstore", await s.Page.Locator(".modal.show .feed-help a").First.GetAttributeAsync("href") ?? "", StringComparison.Ordinal);
         Assert.True(await Dom.EventuallyAsync(async () => await StoredAsync(s) == "altstore"), "Choosing AltStore in the dialog did not store ih-installer=altstore");
-        await s.Page.Keyboard.PressAsync("Escape");
-        await Assertions.Expect(s.Page.Locator(".modal.show")).ToHaveCountAsync(0);
+        await Dom.CloseDialogWithEscapeAsync(s.Page);
 
         // The row follows the choice: the direct link with "More" beside it, or (a row the page gives no direct
         // link) the one "Add feed" button it had. Either way the dialog stays one tap away.

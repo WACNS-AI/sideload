@@ -54,7 +54,7 @@ public sealed class DiscoveryPhoneLayoutTests(BrowserFixture browser)
         await Assertions.Expect(s.Page.Locator(".modal.show .feed-panel")).ToBeVisibleAsync();
         await CheckAsync("/sources feed dialog");
         if (await DialogOutsideViewportAsync(s) is { } outside) problems.Add("/sources feed dialog: " + outside);
-        await s.Page.Keyboard.PressAsync("Escape");
+        await Dom.CloseDialogWithEscapeAsync(s.Page);
 
         // /source/{id}: a 60-character unbroken name (never fetched) and a 200-character name.
         foreach (var id in ids.Take(2))
