@@ -1,0 +1,88 @@
+/* Repository builder (/builder). Every selector uses a bld- class; shared components (chips, the sticky bar, option
+   boxes, repository cards) are styled in site.css. Colours come from the --ih-* tokens only. Mobile first. */
+
+/* Add, Copy, Preview, Reset, Clear and Retry are at least 40 px high. */
+.bld-page .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 40px; }
+.bld-page .input-group > .form-control { min-width: 0; min-height: 40px; }
+
+.bld-note:empty { display: none; }
+.bld-note .alert { margin-bottom: 1rem; overflow-wrap: anywhere; }
+
+/* ---------- option lists ---------- */
+.bld-options { min-width: 0; }
+@media (max-width: 575.98px) {
+  /* A 280 px window is too small to pick from on a phone: the boxes take at least half the screen. */
+  .bld-options { min-height: 50vh; max-height: 70vh; }
+}
+.bld-option { display: flex; align-items: flex-start; gap: .6rem; min-height: 40px; padding: .3rem 0; }
+.bld-check { flex: 0 0 auto; width: 1.5rem; height: 1.5rem; margin-top: .1rem; }
+.bld-option-label { flex: 1 1 auto; min-width: 0; padding-top: .1rem; overflow-wrap: anywhere; }
+.bld-cat-note { color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+.bld-option-muted .bld-cat-name { color: var(--ih-text-muted); }
+.bld-source-name { display: block; overflow-wrap: anywhere; }
+.bld-source-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-top: .2rem; font-size: .82rem; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+.bld-source-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.bld-source-tools .form-control { flex: 1 1 10rem; min-width: 0; min-height: 40px; }
+.bld-filter-status { margin: 0 0 .5rem; }
+.bld-filter-status:empty { display: none; }
+.bld-reset { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.bld-reset .form-text { margin-top: 0; }
+
+/* ---------- output panel ---------- */
+.bld-output { min-width: 0; }
+.bld-summary-text { margin: 0 0 .5rem; font-weight: 600; overflow-wrap: anywhere; }
+.bld-chips { margin-bottom: .75rem; }
+.bld-chips:empty { display: none; }
+.bld-chip { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.bld-chip svg { flex: 0 0 auto; }
+.bld-more { align-self: center; font-size: .85rem; color: var(--ih-text-muted); }
+.bld-count { min-height: 1.5em; margin: .5rem 0 .75rem; overflow-wrap: anywhere; }
+.bld-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.bld-actions .btn { min-height: 44px; }
+.bld-add { display: flex; min-width: 0; }
+.bld-add:empty { display: none; }
+.bld-add .btn { white-space: normal; overflow-wrap: anywhere; }
+.bld-fallback { overflow-wrap: anywhere; }
+
+/* ---------- preview ---------- */
+.bld-preview { min-width: 0; margin-top: 1.5rem; }
+.bld-preview-facts { margin-bottom: .5rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bld-names { margin-bottom: .75rem; padding-left: 1.25rem; columns: 14rem; column-gap: 2.5rem; overflow-wrap: anywhere; }
+.bld-names li { break-inside: avoid; }
+.bld-error-list { margin: 0 0 .75rem; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.bld-json {
+  max-width: 100%;
+  max-height: 50vh;
+  margin: .75rem 0 0;
+  padding: .75rem;
+  overflow: auto;
+  border: 1px solid var(--ih-border);
+  border-radius: var(--ih-radius-sm);
+  background: var(--ih-surface-2);
+  color: var(--ih-text);
+  font-size: .8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- sticky action bar (shown below 992 px; position and colours come from .sticky-actions) ---------- */
+.bld-bar { display: block; }
+.bld-bar-text { margin: 0 0 .35rem; font-size: .8rem; line-height: 1.3; overflow-wrap: anywhere; }
+.bld-bar-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.bld-bar-actions .btn { flex: 0 0 auto; min-height: 40px; }
+.bld-bar-actions .bld-add { flex: 1 1 auto; }
+.bld-bar-actions .bld-add .btn { flex: 1 1 auto; }
+@media (max-width: 991.98px) {
+  /* A control scrolled into view by focus stops above the bar, not behind it. */
+  html:has(.bld-bar) { scroll-padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px) + 9rem); }
+  /* The bar has two rows (text, then buttons), so the end of the page needs room for both. */
+  body:has(.bld-bar) { padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px) + 9rem); }
+}
+
+/* ---------- ready-made repositories ---------- */
+.bld-group { border-top: 1px solid var(--ih-border); }
+.bld-group:last-child { border-bottom: 1px solid var(--ih-border); }
+.bld-group-title { padding: .65rem 0; font-weight: 700; cursor: pointer; }
+.bld-group-count { font-weight: 400; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+.bld-group .repo-list { padding-bottom: 1rem; }
+.bld-group .repo-card { min-width: 0; overflow-wrap: anywhere; }
