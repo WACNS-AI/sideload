@@ -135,10 +135,10 @@ user**, **Roles…**).
 
 | Role | Intended for | Help text shown in the UI |
 |---|---|---|
-| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings and backups." |
-| **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, publications, incidents and moderation." |
-| **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports." |
-| **Auditor** | Read-only. | "Read-only access to every admin view." |
+| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings, notification channels and restarts." |
+| **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas." |
+| **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys." |
+| **Auditor** | Read-only. | "Read-only access to the admin pages, except Catalog and Users and API keys." |
 
 Points to know:
 
@@ -146,8 +146,7 @@ Points to know:
 - A user can hold several roles; they get the union of what each allows.
 - The admin pages require at least one role when you create a user or change roles. A user with no roles (possible
   only through the API) can still sign in, but sees only **Your account** and **Two-factor sign-in**.
-- The Auditor help text says "every admin view", but an Auditor cannot open the **Catalog** page or **Users and API
-  keys** (see the matrix).
+- An Auditor cannot open the **Catalog** page or **Users and API keys** (see the matrix); the help text says so.
 - At least one enabled Owner must always remain. The server refuses a role change or disable that would leave none
   ("At least one enabled Owner must remain").
 - A role change does not sign the user out. It reaches their session within about a minute (1.8). Their navigation and
@@ -253,7 +252,7 @@ API keys are created by owners on **Users and API keys** (**Create API key**). A
 (in the `X-Api-Key` header or as `Authorization: Bearer …`). Keys are authorized **only by their scopes**; they never
 carry a role.
 
-| Scope | What the server actually allows |
+| Scope | What the server allows (the help text in the Create API key dialog says the same) |
 |---|---|
 | `quota.high` | Higher rate limits on the public API. **No admin access at all.** |
 | `admin.read` | Read every admin endpoint that needs the read permission. Not users, API keys or anything Owner-only. |
@@ -261,11 +260,11 @@ carry a role.
 | `admin.moderate` | Read, plus the moderate actions (catalog moderation and corrections, resolving reports). |
 | `admin.publish` | Read, plus the publish actions (generate, roll back, resume automatic publishing). **Not** the operate actions. |
 
-Pitfalls:
+Points to know:
 
-- **The help text in the Create API key dialog is wrong about `admin.publish`.** It says the scope "Carries the
-  Operator role, so it also allows everything admin.operate allows." The server does not do this: `admin.publish`
-  allows only publishing plus read. A key that must also refresh sources or retry jobs needs `admin.operate` as well.
+- Scopes never include one another. `admin.publish` allows only publishing plus read; a key that must also refresh
+  sources or retry jobs needs `admin.operate` as well. The dialog help says each scope's own actions "plus read-only
+  admin access", and nothing more.
 - Unlike the Operator role, `admin.operate` does not include moderation or publishing. Give a key each scope it needs.
 - No key can do anything that needs the Owner permission (settings changes, notification channel changes, users and
   keys, restart, accept-shrink).

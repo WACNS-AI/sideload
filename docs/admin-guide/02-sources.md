@@ -163,7 +163,7 @@ The text under the title says: "Every repository Sideload reads. Listings are pu
 
 Moderators and Auditors see the same page without the "Add source" button, the selection checkboxes, the bulk bar, the "Edit source" form and the "Refresh now" button. Even if a button is shown, the server checks the role again.
 
-An API key needs the `admin.operate` scope for source changes. The `admin.publish` scope does **not** allow them, although the scope help text on the "Users and API keys" page says it does. The server is the authority here.
+An API key needs the `admin.operate` scope for source changes. The `admin.publish` scope does **not** allow them: scopes never include one another.
 
 ### Reasons and the audit log
 

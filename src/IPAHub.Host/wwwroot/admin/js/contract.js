@@ -17,11 +17,12 @@
     pageLimit: 50,
 
     roles: roles,
+    /* Each text must match Policies.cs and the page policies below (AdminContractParityTests.ScopeHelp). */
     roleHelp: Object.freeze({
-      Owner: 'Everything, including users, API keys, settings and backups.',
-      Operator: 'Sources, discovery, jobs, publications, incidents and moderation.',
-      Moderator: 'Catalog moderation and reports.',
-      Auditor: 'Read-only access to every admin view.'
+      Owner: 'Everything, including users, API keys, settings, notification channels and restarts.',
+      Operator: 'Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas.',
+      Moderator: 'Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys.',
+      Auditor: 'Read-only access to the admin pages, except Catalog and Users and API keys.'
     }),
 
     /* Policies.cs: Owner satisfies every policy. "signedIn" is any authenticated user (own account pages). */
@@ -139,14 +140,16 @@
     backupStates: Object.freeze(['Succeeded', 'Failed']),
     restoreStatuses: Object.freeze(['Passed', 'Failed']),
 
-    /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. */
+    /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. A key is authorized by its scopes alone (ApiKeyScopes.Grants): every
+       admin scope allows read-only admin access, each other admin scope allows only its own actions, scopes never include
+       one another, keys carry no roles and no key can do an Owner-only action. */
     apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish']),
     apiKeyScopeHelp: freezeMap({
       'quota.high': 'Higher rate limits on the public API. No admin access.',
-      'admin.read': 'Read every admin view (Auditor role).',
-      'admin.operate': 'Sources, discovery, jobs and incidents (Operator role).',
-      'admin.moderate': 'Catalog moderation and reports (Moderator role).',
-      'admin.publish': 'Generate and roll back publications. Carries the Operator role, so it also allows everything admin.operate allows.'
+      'admin.read': 'Read-only admin access. No changes.',
+      'admin.operate': 'Sources, discovery, jobs and incidents, plus read-only admin access.',
+      'admin.moderate': 'Catalog moderation and reports, plus read-only admin access.',
+      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.'
     }),
 
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
