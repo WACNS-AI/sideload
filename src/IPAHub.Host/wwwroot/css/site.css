@@ -455,3 +455,6 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
   .skeleton { animation: none; }
   .category-tile:hover { transform: none; }
 }
+
+/* Breadcrumb links ("← Explore"): a taller tap area without moving the layout. */
+nav[aria-label="Breadcrumb"] a { display: inline-block; padding-block: .6rem; margin-block: -.6rem; }
