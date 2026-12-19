@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using IPAHub.Contracts;
 
@@ -8,7 +11,9 @@ namespace IPAHub.UnitTests.Web;
 /// Static checks of the install page (/install): one section per installer with steps that match what the section
 /// offers (an "Add to" button only where the installer has an add link), the remembered installer shown first through
 /// the shared <c>ui.installers</c> helpers, the page stylesheet's rules, and the privacy notice that says what the
-/// browser keeps. What the page does in a browser is checked by the end-to-end tests.
+/// browser keeps. The last tests run the real script under Node against a small page model, for what text checks
+/// cannot show: a control that was just used keeps its place on screen when its section moves first. What the page
+/// does in a browser is checked by the end-to-end tests.
 /// </summary>
 public sealed partial class StaticSiteTests
 {
@@ -209,9 +214,16 @@ public sealed partial class StaticSiteTests
         Assert.Contains("placeMarker(yours ? first : null);", apply, StringComparison.Ordinal);
         Assert.Contains("renderNote(yours ? first : null);", apply, StringComparison.Ordinal);
         Assert.Contains("list.insertBefore(s, list.children[i] || null)", apply, StringComparison.Ordinal);
-        // Moving a section must not drop the focus of the control that was just used inside it.
+        // Moving a section must not lose the reader's place (what keepPlace does is run in the tests at the end).
         Assert.Contains("keepPlace(function () {", apply, StringComparison.Ordinal);
-        Assert.Contains("held.focus({ preventScroll: true })", JsFunction(js, "keepPlace"), StringComparison.Ordinal);
+        // The control comes from the click itself, in the capture phase: before the handlers that move the section.
+        Assert.Contains("document.addEventListener('click', notePressed, true);", JsFunction(js, "initOrder"), StringComparison.Ordinal);
+        Assert.Contains("target.closest('a, button')", JsFunction(js, "notePressed"), StringComparison.Ordinal);
+        // No scroll in this script is left to the page's smooth scrolling.
+        Assert.Equal(1, InstallPage_Count(js, "window.scrollBy({ top: top, left: 0, behavior: 'instant' })"));
+        Assert.Equal(2, InstallPage_Count(js, "scrollBy("));
+        Assert.Equal(2, InstallPage_Count(js, "scrollIntoView("));
+        Assert.DoesNotContain("scrollTo(", js, StringComparison.Ordinal);
 
         Assert.Contains("el('span', { cls: 'ins-yours', text: 'Your installer' })", js, StringComparison.Ordinal);
         Assert.Contains("'Showing ' + labelOf(section) + ' first because you chose it on this device.'", JsFunction(js, "renderNote"), StringComparison.Ordinal);
@@ -372,5 +384,391 @@ public sealed partial class StaticSiteTests
 
         Assert.True(styled.SetEquals(used),
             "styled only: " + string.Join(", ", styled.Except(used).Order()) + "; used only: " + string.Join(", ", used.Except(styled).Order()));
+    }
+
+    /* ---------- the reader's place when a section moves (run under Node) ---------- */
+
+    /// <summary>
+    /// A page model for the real install.js: seven sections in the list, each with a Copy button, an Add link and a
+    /// builder link, and a layout in which the top of a section follows from its place in the list and from the note
+    /// above it. Clicks go through capture, target and bubble phases; taking a section out of the list drops focus
+    /// inside it, as a browser does. Prints what each scenario observed.
+    /// </summary>
+    private const string InstallPage_Model = """
+    'use strict';
+    // Runs the real install.js against a small page model: seven sections in a list, a Copy button and an Add link in
+    // each, and a layout in which a section's top depends on its place in the list and on the note above it.
+    const fs = require('fs');
+    const vm = require('vm');
+    const source = fs.readFileSync(process.argv[2], 'utf8');
+    const KEYS = ['altstore', 'sidestore', 'livecontainer', 'feather', 'esign', 'ksign', 'scarlet'];
+    const LIST_TOP = 500, NOTE_HEIGHT = 60, SECTION_HEIGHT = 300, GAP = 16, CONTROL_TOP = 180;
+
+    function page(opts) {
+      const w = { scrollY: 0, stored: opts.stored || null, scrolls: [], focuses: [], views: [], announced: [], byId: {} };
+
+      function listen(node, type, fn, capture) { node.listeners.push({ type: type, fn: fn, capture: !!capture }); }
+      function fire(node, e, phase) {
+        node.listeners.slice().forEach(function (l) {
+          if (l.type !== e.type) return;
+          if (phase === 'capture' ? l.capture : phase === 'bubble' ? !l.capture : true) l.fn(e);
+        });
+      }
+      function dispatch(target, type, detail) {
+        const path = [];
+        for (let n = target === document ? null : target.parentNode; n; n = n.parentNode) path.unshift(n);
+        if (target !== document) path.unshift(document);
+        const e = { type: type, target: target, detail: detail };
+        path.forEach(function (n) { fire(n, e, 'capture'); });
+        fire(target, e, 'target');
+        path.reverse().forEach(function (n) { fire(n, e, 'bubble'); });
+      }
+
+      class El {
+        constructor(tag) {
+          const classes = new Set();
+          this.nodeType = 1; this.tagName = tag.toUpperCase(); this.id = ''; this.textContent = '';
+          this.children = []; this.parentNode = null; this.attrs = {}; this.listeners = [];
+          this.classList = {
+            toggle: function (c, on) { if (on) classes.add(c); else classes.delete(c); },
+            contains: function (c) { return classes.has(c); }
+          };
+        }
+        setAttribute(n, v) { this.attrs[n] = String(v); if (n === 'id') { this.id = String(v); w.byId[this.id] = this; } }
+        getAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n) ? this.attrs[n] : null; }
+        hasAttribute(n) { return Object.prototype.hasOwnProperty.call(this.attrs, n); }
+        contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+        appendChild(n) { return this.insertBefore(n, null); }
+        insertBefore(n, ref) {
+          if (n.parentNode) n.parentNode.removeChild(n);
+          this.children.splice(ref ? this.children.indexOf(ref) : this.children.length, 0, n);
+          n.parentNode = this;
+          return n;
+        }
+        removeChild(n) {
+          this.children.splice(this.children.indexOf(n), 1);
+          n.parentNode = null;
+          // A browser drops focus when the focused element, or a section around it, is taken out of the page.
+          if (n.nodeType === 1 && n.contains(document.activeElement)) document.activeElement = document.body;
+          return n;
+        }
+        querySelector(tag) {
+          for (const c of this.children) {
+            if (c.nodeType !== 1) continue;
+            if (c.tagName === tag.toUpperCase()) return c;
+            const inner = c.querySelector(tag);
+            if (inner) return inner;
+          }
+          return null;
+        }
+        closest(selector) {
+          const tags = selector.split(',').map(function (t) { return t.trim().toUpperCase(); });
+          for (let n = this; n && n.nodeType === 1; n = n.parentNode) if (tags.indexOf(n.tagName) >= 0) return n;
+          return null;
+        }
+        addEventListener(type, fn, capture) { listen(this, type, fn, capture); }
+        focus(o) { w.focuses.push({ id: this.id, preventScroll: !!(o && o.preventScroll) }); document.activeElement = this; }
+        scrollIntoView(o) {
+          w.views.push({ id: this.id, options: o === undefined ? null : o });
+          if (o && opts.oldEngine && o.behavior === 'instant') throw new TypeError("'instant' is not a valid ScrollBehavior");
+        }
+        getBoundingClientRect() { return { top: w.top(this) - w.scrollY }; }
+      }
+
+      function make(tag, id, parent) {
+        const e = new El(tag);
+        if (id) e.setAttribute('id', id);
+        if (parent) parent.appendChild(e);
+        return e;
+      }
+
+      const document = {
+        listeners: [], body: null, activeElement: null,
+        getElementById: function (id) { const e = w.byId[id]; return e && document.body.contains(e) ? e : null; },
+        createTextNode: function (text) { return { nodeType: 3, textContent: text, parentNode: null }; },
+        addEventListener: function (type, fn, capture) { listen(document, type, fn, capture); }
+      };
+      document.body = make('body', '', null);
+      document.activeElement = document.body;
+      make('nav', 'installer-toc', document.body);
+      const box = make('div', '', document.body);
+      make('p', 'your-installer-note', box);
+      const list = make('div', 'installer-list', document.body);
+
+      // Document position of a section, or of a control inside one: both depend on the order and on the note.
+      w.top = function (node) {
+        let section = node;
+        while (section && section.parentNode !== list) section = section.parentNode;
+        if (!section) return 0;
+        const note = box.classList.contains('ins-note-on') ? NOTE_HEIGHT : 0;
+        return LIST_TOP + note + list.children.indexOf(section) * (SECTION_HEIGHT + GAP) + (node === section ? 0 : CONTROL_TOP);
+      };
+
+      const window = {
+        listeners: [], document: document, location: { hash: opts.hash || '', search: opts.search || '' },
+        addEventListener: function (type, fn, capture) { listen(window, type, fn, capture); },
+        scrollBy: function (a, b) {
+          const options = typeof a === 'object' && a !== null;
+          w.scrolls.push(options ? { top: a.top, left: a.left, behavior: a.behavior } : { x: a, y: b });
+          if (options && opts.oldEngine && a.behavior === 'instant') throw new TypeError("'instant' is not a valid ScrollBehavior");
+          w.scrollY = Math.max(0, w.scrollY + (options ? a.top : b));
+        }
+      };
+
+      const installers = {
+        preferred: function () { return w.stored; },
+        label: function (key) { return key ? key.toUpperCase() : ''; },
+        get: function (key) { return KEYS.indexOf(key) >= 0 ? { key: key } : null; },
+        remember: function (key) { w.stored = key; dispatch(document, 'ih:installer', { key: key }); return true; },
+        forget: function () { w.stored = null; dispatch(document, 'ih:installer', { key: null }); }
+      };
+      const ui = {
+        installers: installers,
+        el: function (tag, o, kids) {
+          const e = new El(tag);
+          o = o || {};
+          (o.cls || '').split(' ').filter(Boolean).forEach(function (c) { e.classList.toggle(c, true); });
+          if (o.text) e.textContent = o.text;
+          Object.keys(o.attrs || {}).forEach(function (n) { e.setAttribute(n, o.attrs[n]); });
+          (kids || []).forEach(function (k) { if (typeof k === 'string') e.textContent += k; else e.appendChild(k); });
+          return e;
+        },
+        srOnly: function (text) { const e = new El('span'); e.textContent = text; return e; },
+        params: function () { return new URLSearchParams(window.location.search); },
+        focusInto: function (node) { if (!node) return false; node.focus(); return true; },
+        announce: function (text) { w.announced.push(text); },
+        toast: function () {}, icons: function () {}, busy: function () {}, skeletonLines: function () {},
+        safeUrl: function (u) { return u; }
+      };
+
+      // What the page puts into a section's slot: Copy remembers the installer of its section, and so does the Add link.
+      KEYS.forEach(function (key) {
+        const section = make('section', 'install-' + key, list);
+        section.setAttribute('data-installer', key);
+        make('h2', '', section);
+        const copy = make('button', 'copy-' + key, section);
+        const add = make('a', 'add-' + key, section);
+        make('span', 'add-text-' + key, add);
+        make('a', 'builder-' + key, section);
+        [copy, add].forEach(function (c) { c.addEventListener('click', function () { installers.remember(key); }); });
+      });
+
+      const ready = [];
+      const jQuery = function (arg) {
+        if (typeof arg === 'function') { ready.push(arg); return undefined; }
+        return { each: function () { return this; } }; // no slots: this run is about the order, not about the feeds
+      };
+      window.jQuery = jQuery;
+      window.IPAHub = { ui: ui, fmt: {}, api: { get: function () { return new Promise(function () {}); } } };
+      vm.runInNewContext(source, { window: window, document: document, URL: URL, URLSearchParams: URLSearchParams });
+      ready.forEach(function (fn) { fn(); });
+
+      w.el = function (id) { return w.byId[id]; };
+      /** Scrolls so that the element sits at this distance from the top of the viewport. */
+      w.place = function (id, top) { w.scrollY = w.top(w.el(id)) - top; };
+      w.focusOn = function (id) { document.activeElement = w.el(id); };
+      w.click = function (id) { dispatch(w.el(id), 'click'); };
+      w.restore = function () { fire(window, { type: 'pageshow', persisted: true }, 'target'); };
+      w.report = function (id) {
+        return {
+          top: id ? w.el(id).getBoundingClientRect().top : null,
+          order: list.children.map(function (s) { return s.getAttribute('data-installer'); }),
+          scrolls: w.scrolls.slice(), focuses: w.focuses.slice(), views: w.views.slice(), announced: w.announced.length,
+          active: document.activeElement === document.body ? 'body' : document.activeElement.id,
+          note: box.classList.contains('ins-note-on'), stored: w.stored
+        };
+      };
+      return w;
+    }
+
+    const out = {};
+    let p;
+
+    // iPhone: a tap focuses nothing. Copy in the sixth section.
+    p = page({}); p.place('copy-ksign', 400); p.click('copy-ksign'); out.tapCopy = p.report('copy-ksign');
+
+    // The same for the Add link, tapped on the text inside it.
+    p = page({}); p.place('add-ksign', 400); p.click('add-text-ksign'); out.tapAdd = p.report('add-ksign');
+
+    // A browser that focuses the button it clicks.
+    p = page({}); p.place('copy-ksign', 400); p.focusOn('copy-ksign'); p.click('copy-ksign'); out.focusedClick = p.report('copy-ksign');
+
+    // Keyboard focus rests in one section while another section's button is tapped: the tapped one is held.
+    p = page({}); p.place('copy-ksign', 400); p.focusOn('copy-feather'); p.click('copy-ksign'); out.tapWhileFocusElsewhere = p.report('copy-ksign');
+
+    // An engine whose scrollBy does not take behavior: 'instant'.
+    p = page({ oldEngine: true }); p.place('copy-ksign', 400); p.click('copy-ksign'); out.oldEngine = p.report('copy-ksign');
+
+    // The installer that is already first: nothing moves, nothing scrolls.
+    p = page({ stored: 'ksign' }); p.place('copy-ksign', 300); p.click('copy-ksign'); out.alreadyFirst = p.report('copy-ksign');
+
+    // "Change" after a tap in the list: the earlier tap is not held any more.
+    p = page({ stored: 'ksign' }); p.place('copy-esign', 400); p.click('copy-esign');
+    out.beforeChange = p.report('copy-esign'); p.click('forget-installer'); out.afterChange = p.report(null);
+
+    // Back-forward cache: the choice changed on another page. No click counts; a focused control is held.
+    p = page({}); p.place('builder-altstore', 400); p.click('builder-altstore'); p.stored = 'scarlet'; p.restore(); out.restoredAfterClick = p.report('builder-altstore');
+    p = page({}); p.place('copy-feather', 400); p.focusOn('copy-feather'); p.stored = 'feather'; p.restore(); out.restoredWithFocus = p.report('copy-feather');
+
+    // First view: remembered installer first, nothing pressed or focused; with a fragment, the moved section is shown.
+    p = page({ stored: 'ksign' }); out.firstView = p.report(null);
+    p = page({ stored: 'ksign', hash: '#install-ksign' }); out.firstViewWithFragment = p.report(null);
+    p = page({ stored: 'ksign', hash: '#install-ksign', oldEngine: true }); out.firstViewWithFragmentOldEngine = p.report(null);
+
+    process.stdout.write(JSON.stringify(out));
+    """;
+
+    private static readonly Lazy<JsonNode> InstallPage_ModelRun = new(() =>
+    {
+        var psi = new ProcessStartInfo("node")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("-"); // the script comes from standard input
+        psi.ArgumentList.Add(Path.Combine(WebRoot, "js", "pages", "install.js"));
+
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("node did not start");
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        using (var stdin = new StreamWriter(p.StandardInput.BaseStream, new UTF8Encoding(false)))
+            stdin.Write(InstallPage_Model);
+        if (!p.WaitForExit(60_000))
+        {
+            p.Kill(entireProcessTree: true);
+            throw new TimeoutException("the install page model did not finish in 60 s");
+        }
+
+        Assert.True(p.ExitCode == 0, "the install page model failed:\n" + stderr.Result);
+        return JsonNode.Parse(stdout.Result) ?? throw new InvalidOperationException("empty output of the install page model");
+    });
+
+    private static JsonNode InstallPage_Scenario(string name) =>
+        InstallPage_ModelRun.Value[name] ?? throw new InvalidOperationException($"scenario {name} is missing");
+
+    private static double InstallPage_Top(JsonNode scenario) => scenario["top"]!.GetValue<double>();
+
+    private static List<string> InstallPage_Order(JsonNode scenario) => scenario["order"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
+
+    /// <summary>The one scroll of a scenario: the options form, not animated, by exactly this much.</summary>
+    private static void InstallPage_AssertOneInstantScroll(JsonNode scenario, double top)
+    {
+        var scroll = Assert.Single(scenario["scrolls"]!.AsArray())!;
+        Assert.Equal("instant", scroll["behavior"]?.GetValue<string>());
+        Assert.Equal(0, scroll["left"]!.GetValue<double>());
+        Assert.Equal(top, scroll["top"]!.GetValue<double>());
+    }
+
+    // In the model a section with the gap below it is 316 px and the note above the list is 60 px, so the sixth section
+    // moving first while the note appears takes a control in it 5 * 316 - 60 = 1520 px up the page.
+    [NodeFact]
+    public void InstallPage_a_tapped_control_stays_where_it_is_when_nothing_has_focus()
+    {
+        // Safari does not focus a button or link that is tapped: document.activeElement is <body> throughout.
+        // The Copy button, then the Add link tapped on the text inside it.
+        foreach (var name in new[] { "tapCopy", "tapAdd" })
+        {
+            var s = InstallPage_Scenario(name);
+            Assert.Equal("ksign", InstallPage_Order(s)[0]);
+            Assert.True(s["note"]!.GetValue<bool>());
+            Assert.Equal(400, InstallPage_Top(s)); // where it was before the tap
+            InstallPage_AssertOneInstantScroll(s, -1520);
+            // Focus is not pushed onto a control that did not have it.
+            Assert.Empty(s["focuses"]!.AsArray());
+            Assert.Equal("body", s["active"]!.GetValue<string>());
+        }
+    }
+
+    [NodeFact]
+    public void InstallPage_a_focused_control_keeps_focus_and_place_and_a_tap_elsewhere_wins_over_focus()
+    {
+        // A browser that focuses what it clicks: moving the section drops focus, and the control gets it back unscrolled.
+        var clicked = InstallPage_Scenario("focusedClick");
+        Assert.Equal(400, InstallPage_Top(clicked));
+        InstallPage_AssertOneInstantScroll(clicked, -1520);
+        Assert.Equal("copy-ksign", clicked["active"]!.GetValue<string>());
+        var focus = Assert.Single(clicked["focuses"]!.AsArray())!;
+        Assert.Equal("copy-ksign", focus["id"]!.GetValue<string>());
+        Assert.True(focus["preventScroll"]!.GetValue<bool>());
+
+        // Keyboard focus rests in Feather while KSign's Copy is tapped: the tapped button is held, focus stays put.
+        var elsewhere = InstallPage_Scenario("tapWhileFocusElsewhere");
+        Assert.Equal(400, InstallPage_Top(elsewhere));
+        InstallPage_AssertOneInstantScroll(elsewhere, -1520);
+        Assert.Equal("copy-feather", elsewhere["active"]!.GetValue<string>());
+        Assert.Empty(elsewhere["focuses"]!.AsArray());
+    }
+
+    [NodeFact]
+    public void InstallPage_scrolling_after_a_move_is_not_animated_and_survives_an_engine_without_instant()
+    {
+        // scrollBy({ behavior: 'instant' }) throws there: the plain form follows, and the control still keeps its place.
+        var old = InstallPage_Scenario("oldEngine");
+        Assert.Equal(400, InstallPage_Top(old));
+        var scrolls = old["scrolls"]!.AsArray();
+        Assert.Equal(2, scrolls.Count);
+        Assert.Equal("instant", scrolls[0]!["behavior"]?.GetValue<string>());
+        Assert.Equal(0, scrolls[1]!["x"]!.GetValue<double>());
+        Assert.Equal(-1520, scrolls[1]!["y"]!.GetValue<double>());
+
+        // A fragment (#install-ksign) whose section moved first is brought back into view, also without animation.
+        var view = Assert.Single(InstallPage_Scenario("firstViewWithFragment")["views"]!.AsArray())!;
+        Assert.Equal("install-ksign", view["id"]!.GetValue<string>());
+        Assert.Equal("instant", view["options"]!["behavior"]!.GetValue<string>());
+        Assert.Equal("start", view["options"]!["block"]!.GetValue<string>());
+        var views = InstallPage_Scenario("firstViewWithFragmentOldEngine")["views"]!.AsArray();
+        Assert.Equal(2, views.Count);
+        Assert.Equal("instant", views[0]!["options"]!["behavior"]!.GetValue<string>());
+        Assert.Null(views[1]!["options"]);
+        Assert.Empty(InstallPage_Scenario("firstViewWithFragment")["scrolls"]!.AsArray());
+    }
+
+    [NodeFact]
+    public void InstallPage_nothing_scrolls_when_nothing_moved_or_no_control_was_used()
+    {
+        // Copy in the section that is already first.
+        var same = InstallPage_Scenario("alreadyFirst");
+        Assert.Equal(300, InstallPage_Top(same));
+        Assert.Empty(same["scrolls"]!.AsArray());
+
+        // First view with a remembered installer: the page stays at the top.
+        var first = InstallPage_Scenario("firstView");
+        Assert.Equal("ksign", InstallPage_Order(first)[0]);
+        Assert.Empty(first["scrolls"]!.AsArray());
+        Assert.Empty(first["views"]!.AsArray());
+
+        // "Change" is outside the list: the control tapped before it is not held again when the served order returns.
+        var before = InstallPage_Scenario("beforeChange");
+        Assert.Equal("esign", InstallPage_Order(before)[0]);
+        Assert.Equal(400, InstallPage_Top(before));
+        InstallPage_AssertOneInstantScroll(before, -1580); // five places up (KSign was first); the note was already showing
+        var after = InstallPage_Scenario("afterChange");
+        Assert.Equal(InstallerKeys.All, InstallPage_Order(after));
+        Assert.False(after["note"]!.GetValue<bool>());
+        Assert.Single(after["scrolls"]!.AsArray()); // still only the scroll of the tap
+        Assert.Equal("installer-toc", after["active"]!.GetValue<string>());
+        Assert.Equal(1, after["announced"]!.GetValue<int>());
+    }
+
+    [NodeFact]
+    public void InstallPage_restored_page_holds_the_focused_control_but_not_a_click_from_before_leaving()
+    {
+        // The choice changed on another page. The link that was clicked to leave says nothing about the reader's place now.
+        var clicked = InstallPage_Scenario("restoredAfterClick");
+        Assert.Equal("scarlet", InstallPage_Order(clicked)[0]);
+        Assert.Empty(clicked["scrolls"]!.AsArray());
+        Assert.Empty(clicked["focuses"]!.AsArray());
+
+        // A control that has keyboard focus is where the reader is: it keeps its place and its focus.
+        var focused = InstallPage_Scenario("restoredWithFocus");
+        Assert.Equal("feather", InstallPage_Order(focused)[0]);
+        Assert.Equal(400, InstallPage_Top(focused));
+        InstallPage_AssertOneInstantScroll(focused, -(3 * 316 - 60));
+        Assert.Equal("copy-feather", focused["active"]!.GetValue<string>());
+        Assert.True(Assert.Single(focused["focuses"]!.AsArray())!["preventScroll"]!.GetValue<bool>());
     }
 }

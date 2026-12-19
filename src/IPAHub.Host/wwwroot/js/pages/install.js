@@ -5,7 +5,8 @@
    The section of the installer named by ?installer=, else of the installer remembered on this device
    (ui.installers), is shown first. Only the remembered one is marked "Your installer"; a URL parameter never changes
    what is remembered. Using Copy or the Add link in a section remembers that installer, and from then on that choice
-   decides the order instead of the URL parameter. */
+   decides the order instead of the URL parameter. The section then moves to the top while the control that was used
+   stays where it is on screen. */
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
@@ -16,6 +17,7 @@
   var marker = null;     // span.ins-yours, placed in the heading of the remembered installer
   var markerGap = null;  // the space before it, so the heading reads "SideStore Your installer"
   var changeButton = null;
+  var pressed = null;    // the link or button in the list that the reader's last click on this page was on
 
   function pathOf(url) {
     var s = ui.safeUrl(url);
@@ -100,18 +102,41 @@
   }
 
   /**
-   * Runs change() without losing the reader's place: a control inside a section that moves (the Copy button or Add
-   * link that was just used) keeps keyboard focus and stays where it is on screen.
+   * Records the link or button a click is on, or nothing for a click outside the list. Capture phase on the document:
+   * it runs before the Copy and Add handlers, which remember the installer and so move the section.
+   */
+  function notePressed(e) {
+    var target = e.target;
+    var control = target && target.closest ? target.closest('a, button') : null;
+    pressed = control && list.contains(control) ? control : null;
+  }
+
+  /** Scrolls at once. Bootstrap sets scroll-behavior: smooth on the page, and a scroll without options follows it. */
+  function scrollNow(top) {
+    try {
+      window.scrollBy({ top: top, left: 0, behavior: 'instant' });
+    } catch (e) {
+      window.scrollBy(0, top); // an older engine that does not take 'instant'
+    }
+  }
+
+  /**
+   * Runs change() without losing the reader's place: the control that was just used inside a section that moves (the
+   * Copy button or Add link) stays where it is on screen. That control is the one the last click was on, not the
+   * focused one: Safari does not focus a button or link that is tapped or clicked, so on an iPhone nothing has focus.
+   * Without a click (a page restored from the back-forward cache) the focused control is held instead. Moving a
+   * section drops keyboard focus inside it; a control that had focus gets it back, one that did not is left alone.
    */
   function keepPlace(change) {
     var active = document.activeElement;
-    var held = active && active !== list && list.contains(active) ? active : null;
+    var focused = active && active !== list && list.contains(active) ? active : null;
+    var held = pressed && list.contains(pressed) ? pressed : focused;
     var before = held ? held.getBoundingClientRect().top : 0;
     change();
+    if (focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
     if (!held) return;
-    if (document.activeElement !== held) held.focus({ preventScroll: true });
     var shift = held.getBoundingClientRect().top - before;
-    if (shift) window.scrollBy(0, shift);
+    if (shift) scrollNow(shift);
   }
 
   function placeMarker(section) {
@@ -180,7 +205,12 @@
   function scrollToHashTarget() {
     var id = (window.location.hash || '').slice(1);
     var target = id ? sections.filter(function (s) { return s.id === id; })[0] : null;
-    if (target) target.scrollIntoView();
+    if (!target) return;
+    try {
+      target.scrollIntoView({ behavior: 'instant', block: 'start' }); // not animated, for the same reason as scrollNow
+    } catch (e) {
+      target.scrollIntoView();
+    }
   }
 
   function initOrder() {
@@ -193,13 +223,19 @@
     changeButton = el('button', { cls: 'btn btn-outline-primary btn-sm ins-change', attrs: { type: 'button', id: 'forget-installer' } }, ['Change', ui.srOnly(' installer')]);
     changeButton.addEventListener('click', forgetInstaller);
     if (applyOrder()) scrollToHashTarget();
+    document.addEventListener('click', notePressed, true);
     document.addEventListener('ih:installer', function (e) {
       // An installer chosen on this page (Copy or Add) takes over from ?installer=, which only sets the first view.
       if (e && e.detail && e.detail.key) urlKey = null;
       applyOrder();
     });
-    // A page restored from the back-forward cache may be showing a choice that was changed on another page.
-    window.addEventListener('pageshow', function (e) { if (e.persisted) applyOrder(); });
+    // A page restored from the back-forward cache may be showing a choice that was changed on another page. A click
+    // from before the reader left says nothing about where they are now.
+    window.addEventListener('pageshow', function (e) {
+      if (!e.persisted) return;
+      pressed = null;
+      applyOrder();
+    });
   }
 
   $(function () {
