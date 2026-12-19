@@ -162,6 +162,9 @@ public sealed partial class StaticSiteTests
         foreach (var cls in new[] { "app-title", "source-card-title", "variant-label", "version-title", "break-anywhere", "clamp-2", "clamp-3", "feed-scope" })
             Assert.True(titles.Any(r => SharedUi_Selects(r.Selector, cls)), $".{cls} does not set overflow-wrap: anywhere");
 
+        // An app card's facts are flex items: a long unbroken version string must be able to shrink and wrap.
+        Assert.Matches(@"min-width:\s*0;\s*overflow-wrap:\s*anywhere", SharedUi_Rule(".app-meta li"));
+
         Assert.Matches(@"line-clamp:\s*2\b", SharedUi_Rule(".clamp-2"));
         Assert.Matches(@"line-clamp:\s*3\b", SharedUi_Rule(".clamp-3"));
         Assert.Matches(@"overflow:\s*hidden", SharedUi_Rule(".clamp-2, .clamp-3"));

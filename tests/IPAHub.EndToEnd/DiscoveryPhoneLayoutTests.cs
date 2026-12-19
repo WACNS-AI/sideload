@@ -267,6 +267,48 @@ public sealed class DiscoveryPhoneLayoutTests(BrowserFixture browser)
         Assert.Empty(s.BlockedWrites);
     }
 
+    /// <summary>
+    /// App cards are a shared component (Explore, the category pages, Home, a source's apps). A card whose name,
+    /// developer and version are long unbroken strings must wrap inside the card on Explore too, where no page
+    /// stylesheet helps. Stubbed data: one app in the /apps answer.
+    /// </summary>
+    [LiveTheory]
+    [MemberData(nameof(SmallAndLargePhone))]
+    public async Task App_cards_with_stubbed_long_unbroken_strings_do_not_widen_explore(int width, int height)
+    {
+        await using var s = await browser.OpenAsync(width, height);
+        var app = new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = StubCatalog.AppId,
+            ["name"] = LongStrings.Name60,
+            ["bundleId"] = LongStrings.BundleId100,
+            ["developer"] = LongStrings.Name60,
+            ["subtitle"] = LongStrings.Name200,
+            ["iconUrl"] = null,
+            ["category"] = "utilities",
+            ["latestVersion"] = "2026.12.18.1234567890-beta.42+build.9876543210.stubbed.abcdef0123456789",
+            ["latestReleaseDate"] = null,
+            ["variantCount"] = 3,
+            ["sourceCount"] = 3,
+            ["verified"] = false,
+            ["qualityScore"] = null,
+            ["updatedAt"] = "2026-12-18T12:00:00.000Z",
+        };
+        var page = new System.Text.Json.Nodes.JsonObject
+        {
+            ["items"] = new System.Text.Json.Nodes.JsonArray(app),
+            ["nextCursor"] = null,
+            ["catalogRevision"] = 1,
+        };
+        var body = page.ToJsonString();
+        await s.StubApiAsync(url => url.AbsolutePath == "/api/v1/apps" ? StubAnswer.Json(body) : null);
+
+        await s.GotoAsync("/explore");
+        Assert.Equal(1, await s.Page.Locator("main .app-card").CountAsync());
+        await s.AssertNoHorizontalOverflowAsync($"/explore at {width} px with one long-named app");
+        Problems.AssertNone($"/explore at {width} px", await Problems.RuntimeAsync(s));
+    }
+
     [LiveTheory]
     [MemberData(nameof(SmallAndLargePhone))]
     public async Task Controls_are_at_least_24px_and_add_copy_and_row_actions_40px_high_with_stubbed_long_strings(int width, int height)

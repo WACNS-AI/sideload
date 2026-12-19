@@ -454,6 +454,9 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
 /* Names, labels and descriptions come from upstream feeds. A long word or an unbroken token wraps inside its box and
    never widens the page (no horizontal scrolling at 320 px). */
 .app-title, .app-card-title, .source-card-title, .variant-label, .version-title { overflow-wrap: anywhere; }
+/* The facts of an app card (category, version, date, sources) are flex items: one with an unbroken version string
+   ("1.0.0-rc.1+build.2026...") may shrink below its text and wrap, on every page that lists app cards. */
+.app-meta li { min-width: 0; overflow-wrap: anywhere; }
 /* A card's title link is its tap target for assistive technology and for tools that measure it: at least 24 px high
    (WCAG 2.5.8), whatever the heading's line height. The stretched link still covers the whole card. */
 .app-card-title a, .source-card-title a { display: inline-block; min-height: 24px; }
