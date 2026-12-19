@@ -110,7 +110,7 @@ Send a test message afterwards to check it."
 | Field | What to enter | Rules and checks |
 |---|---|---|
 | **Kind** | `Telegram` or `Discord`. | Changing it switches the labels and help below it. |
-| **Name** | A label for this admin only, for example "Ops Telegram group". | Required. The box accepts up to 200 characters, but the server rejects names longer than **100** characters. Keep it short. |
+| **Name** | A label for this admin only, for example "Ops Telegram group". | Required. At most 100 characters: the box stops there, and the server enforces the same limit. |
 | **Chat id** (Telegram only) | A numeric chat id such as `-1001234567890`, or the `@name` of a public channel or group. | Required for Telegram; hidden for Discord. A number (optionally starting with `-`, up to 20 digits), or `@` followed by 5 to 32 letters, digits or `_`, starting with a letter. The bot must be a member of that chat. |
 | **Bot token** (Telegram) or **Webhook URL** (Discord) | The secret. A password-style box: what you type is hidden. | Required. Telegram: digits, a colon, then 30 to 64 letters, digits, `-` or `_`. Discord: a URL that starts with `https://discord.com/api/webhooks/` (or `discordapp.com`) followed by the webhook number and token, with nothing after the token. At most 512 characters. |
 | **Events** | Tick the events to receive. Both are ticked by default. | The dialog needs at least one. |
@@ -177,7 +177,7 @@ instead."
 
 | Field | Behaviour |
 |---|---|
-| **Name** | Prefilled. Required. At most 100 characters (the server's limit). |
+| **Name** | Prefilled. Required. At most 100 characters, the same limit as when adding. |
 | **Chat id** | Telegram only. Prefilled. Same rules as when adding. |
 | **Events** | Prefilled with the current events. If the channel already has events, at least one must stay ticked. If it has none, the help says: "This channel has no events and receives nothing. Leave them all unticked to keep it that way; ticking an event starts sending those alerts to it." |
 | **Replace secret** | Always starts empty. **Leave it empty to keep the current secret.** Whatever you type replaces the stored secret, and the old one cannot be recovered. |

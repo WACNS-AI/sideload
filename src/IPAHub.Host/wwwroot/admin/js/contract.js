@@ -175,6 +175,9 @@
     notificationTelegramChatPattern: '^(-?[0-9]{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31})$',
     notificationDiscordWebhookPattern: '^https://(discord\\.com|discordapp\\.com)/api/webhooks/[0-9]{1,25}/[A-Za-z0-9_-]{20,100}$',
     notificationSecretMaxLength: 512,
+    /* NotificationLimits: the channel name column is VARCHAR(100), narrower than nameMaxLength. */
+    notificationNameMaxLength: 100,
+    notificationTargetMaxLength: 200,
     /* Short error categories of a failed test message (DeliveryResult.Error); http_NNN and network_* are prefixes. */
     notificationDeliveryErrorMessages: freezeMap({
       unsupported_channel_kind: 'This channel kind is not supported.',
