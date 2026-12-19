@@ -1242,6 +1242,17 @@
    * render() rebuilds the installer-dependent parts and checks the feed once; a block that is not live (its dialog is
    * closed) only notes an installer change and renders when it is shown.
    */
+  /**
+   * Added to the "empty" line of a feed limited to chosen sources. A feed carries one link per version (the catalog's
+   * preferred one), so a source whose versions are all listed by another source too can have an empty feed while its
+   * page lists apps. '' for a feed with no source filter.
+   */
+  var FEED_EMPTY_SOURCES_NOTE = ' A feed carries one link per version, so a version that another source also lists can appear under that source instead.';
+  function feedEmptyNote(filters) {
+    var sources = feedNormalize(filters).sources;
+    return sources && sources.length ? FEED_EMPTY_SOURCES_NOTE : '';
+  }
+
   function feedPanelController(opts) {
     opts = opts || {};
     var prefix = String(opts.idPrefix || 'feed');
@@ -1306,7 +1317,7 @@
         pending = null;
         if (info.entries === null) { setCount('unknown', ''); return; } // the count was not sent: say nothing, not zero
         if (info.entries === 0) {
-          setCount('empty', 'This feed is currently empty. Some installers reject an empty feed.');
+          setCount('empty', 'This feed is currently empty. Some installers reject an empty feed.' + feedEmptyNote(filters));
           if (addLink) { addLink.classList.remove('btn-primary'); addLink.classList.add('btn-outline-primary'); }
           return;
         }
@@ -1820,6 +1831,7 @@
       builderHref: feedBuilderHref,
       addLink: feedAddLink,
       info: feedInfo,
+      emptyNote: feedEmptyNote,
       preview: feedPreview,
       panel: feedPanel,
       dialog: feedDialog,

@@ -28,6 +28,8 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
 {
     private const string Panel = "#source-feed .feed-panel";
     private const string StorageKey = "ih-installer";
+    /// <summary>What the block adds to the "empty" line of a feed limited to chosen sources (the source page).</summary>
+    private const string SourceFeedEmptyNote = " A feed carries one link per version, so a version that another source also lists can appear under that source instead.";
 
     [LiveFact]
     public async Task Source_page_block_offers_all_seven_installers_and_each_choice_updates_the_feed_url_and_the_links_around_it()
@@ -402,7 +404,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.True(head.Headers.TryGetValue("x-entries", out var header), $"HEAD {url} has no X-Entries header");
         var entries = int.Parse(header!, CultureInfo.InvariantCulture);
         if (entries == 0)
-            Assert.Equal("This feed is currently empty. Some installers reject an empty feed.", shown);
+            Assert.Equal("This feed is currently empty. Some installers reject an empty feed." + SourceFeedEmptyNote, shown);
         else
             Assert.Matches($@"^This feed contains {entries} app entr(y|ies)\.$", shown);
         Assert.Contains("X-Entries", head.Headers.TryGetValue("access-control-expose-headers", out var exposed) ? exposed : "", StringComparison.OrdinalIgnoreCase);
@@ -433,7 +435,7 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         await s.StubFeedsAsync(_ => StubAnswer.Feed(0));
         if (await OpenSourceAsync(s) is null) return;
         var panel = s.Page.Locator(Panel);
-        await Assertions.Expect(panel.Locator("[data-feed-count]")).ToHaveTextAsync("This feed is currently empty. Some installers reject an empty feed.");
+        await Assertions.Expect(panel.Locator("[data-feed-count]")).ToHaveTextAsync("This feed is currently empty. Some installers reject an empty feed." + SourceFeedEmptyNote);
         // Still addable: the choice is the user's.
         await Assertions.Expect(panel.Locator("button[data-feed-copy]")).ToBeEnabledAsync();
         Problems.AssertNone("/source stubbed empty feed", await Problems.RuntimeAsync(s));

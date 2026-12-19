@@ -211,7 +211,7 @@ together.
 | Not found | "Source not found" with "All sources" |
 | Feed count loading | "Checking this feed…" |
 | Feed has entries | "This feed contains N app entries." |
-| Feed empty | "This feed is currently empty. Some installers reject an empty feed." Add becomes a secondary button; Copy stays |
+| Feed empty | "This feed is currently empty. Some installers reject an empty feed." A feed limited to chosen sources adds "A feed carries one link per version, so a version that another source also lists can appear under that source instead." Add becomes a secondary button; Copy stays |
 | Feed check fails or is rate-limited | "Could not check this feed right now." Add and Copy stay usable |
 | No publication yet (503) | "No catalog has been published yet." |
 | Health fails | Error with retry in the health panel only; the status block still shows what the detail response gave |
@@ -566,6 +566,7 @@ ui.feeds.addLink(installer, url, opts)
 ui.repositoryAddLink(installer, value)     // unchanged: same as ui.feeds.addLink(installer, value)
 ui.feeds.info(url, signal)    // HEAD. Promise<{ entries: number|null, generation: string|null,
                               //   lastModified: Date|null, bytes: number|null }>; rejects with an IH.api.ApiError
+ui.feeds.emptyNote(filters)   // '' or the sentence added to the "empty" line of a feed limited to chosen sources
 ui.feeds.preview(url, signal) // GET. Promise<{ entries: number|null, bytes: number, names: string[] (first 20 app
                               //   names, [] when the format has no apps array), excerpt: string (pretty-printed,
                               //   at most 4000 characters), truncated: boolean }>; rejects with an ApiError

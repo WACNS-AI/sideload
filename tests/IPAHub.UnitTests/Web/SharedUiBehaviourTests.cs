@@ -797,7 +797,9 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal("This feed contains 1 app entry.", Text("one"));
         Assert.Equal("This feed contains 1000 app entries.", Text("many"));
 
-        Assert.Equal("This feed is currently empty. Some installers reject an empty feed.", Text("empty"));
+        // The harness panel is limited to one source, so the line also says why such a feed can be empty.
+        Assert.Equal("This feed is currently empty. Some installers reject an empty feed. A feed carries one link per version, "
+                     + "so a version that another source also lists can appear under that source instead.", Text("empty"));
         Assert.Contains("btn-outline-primary", AddClass("empty"), StringComparison.Ordinal); // no longer the primary action
         Assert.DoesNotMatch(@"\bbtn-primary\b", AddClass("empty")!);
         Assert.Matches(@"\bbtn-primary\b", AddClass("many")!);

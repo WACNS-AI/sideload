@@ -28,7 +28,7 @@ public sealed partial class StaticSiteTests
     private static readonly string[] SharedUi_FeedMembers =
     [
         "MAX_LIMIT", "MAX_SOURCES", "MAX_UPDATED_WITHIN", "normalize", "isFiltered", "canonical", "url", "fromParams", "toParams", "builderHref",
-        "addLink", "info", "preview", "panel", "dialog", "quick",
+        "addLink", "info", "emptyNote", "preview", "panel", "dialog", "quick",
     ];
 
     private static readonly string[] SharedUi_SourcesStateMembers = ["read", "remember", "returnHref"];

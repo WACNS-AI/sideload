@@ -235,7 +235,7 @@
     var n = info ? info.entries : null;
     // A missing X-Entries header is "not known", never "empty".
     if (typeof n !== 'number' || !isFinite(n)) return NOT_CHECKED;
-    if (n === 0) return 'This feed is currently empty. Some installers reject an empty feed.';
+    if (n === 0) return 'This feed is currently empty. Some installers reject an empty feed.' + ui.feeds.emptyNote(filters);
     var text = 'This feed contains ' + fmt.number(n) + (n === 1 ? ' app entry.' : ' app entries.');
     var limit = ui.feeds.normalize(filters).limit || MAX_LIMIT;
     if (n === limit) text += ' Showing the ' + fmt.number(n) + ' most recently updated; narrow the filters to see everything.';
