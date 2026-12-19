@@ -73,7 +73,11 @@ public sealed partial class StaticSiteTests
         foreach (var key in new[] { "fetch", "review", "rights" })
             Assert.Matches(@"statusRow\('" + key + "', '", js);
         Assert.Contains("attrs: { 'data-label': key }", js, StringComparison.Ordinal);
-        Assert.Contains("ui.copyField('source-url', 'Source URL', ui.safeUrl(s.url) || '')", js, StringComparison.Ordinal);
+        // The Copy button's hidden text and the visible label are one string (WCAG 2.5.3: label in name).
+        Assert.Contains("var name = \"Publisher's feed URL\";", js, StringComparison.Ordinal);
+        Assert.Contains("ui.copyField('source-url', name, ui.safeUrl(s.url) || '')", js, StringComparison.Ordinal);
+        Assert.Contains("attrs: { for: 'source-url' }, text: name }", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("'Source URL'", js, StringComparison.Ordinal);
         Assert.Contains("ui.labelLegend('label-legend')", js, StringComparison.Ordinal);
         // The legend creates #label-legend itself, so the markup must not carry that id a second time.
         Assert.DoesNotContain(@"id=""label-legend""", html, StringComparison.Ordinal);
@@ -153,7 +157,8 @@ public sealed partial class StaticSiteTests
 
         // The copy field gets a visible <label>, and that label is its accessible name.
         var js = SourcePage_Js();
-        Assert.Contains(@"attrs: { for: 'source-url' }, text: ""Publisher's feed URL""", js, StringComparison.Ordinal);
+        Assert.Contains(@"var name = ""Publisher's feed URL"";", js, StringComparison.Ordinal);
+        Assert.Contains("attrs: { for: 'source-url' }, text: name }", js, StringComparison.Ordinal);
         Assert.Contains("input.removeAttribute('aria-label')", js, StringComparison.Ordinal);
     }
 

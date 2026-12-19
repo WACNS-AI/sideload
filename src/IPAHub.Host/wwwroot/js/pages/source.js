@@ -178,12 +178,14 @@
   function renderUpstream(d) {
     var s = d.source;
     var url = ui.safeUrl(s.url);
-    var field = ui.copyField('source-url', 'Source URL', ui.safeUrl(s.url) || '');
+    // One name for the field and its Copy button: the button's hidden text says what the visible label says.
+    var name = "Publisher's feed URL";
+    var field = ui.copyField('source-url', name, ui.safeUrl(s.url) || '');
     // The visible <label> names the field, so what is read out matches what is shown (WCAG 2.5.3).
     var input = field.querySelector('input');
     if (input) input.removeAttribute('aria-label');
     $('#source-upstream-body').empty().append(el('div', {}, [
-      el('label', { cls: 'form-label sd-url-label', attrs: { for: 'source-url' }, text: "Publisher's feed URL" }),
+      el('label', { cls: 'form-label sd-url-label', attrs: { for: 'source-url' }, text: name }),
       field,
       el('p', { cls: 'sd-format' }, [ui.badge(fmt.format(s.format) + ' format', 'neutral', 'file-json')]),
       el('div', { cls: 'sd-actions' }, [
