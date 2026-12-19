@@ -15,11 +15,12 @@
   <meta property="og:description" content="How to add a Sideload repository to AltStore, SideStore, LiveContainer, Feather, ESign, KSign or Scarlet.">
   <meta property="og:url" content="https://sideload.wacns.com/install">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
-  <script src="/js/theme-init.js"></script>
+  <script src="/js/theme-init.js?v=20261220"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="/shared/css/tokens.css">
-  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/css/site.css?v=20261220">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
+  <link rel="stylesheet" href="/css/pages/install.css?v=20261220">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -43,13 +44,13 @@
     <div class="container-xxl">
       <div class="page-head">
         <h1>Install instructions</h1>
-        <p>Use the Add to button to open your installer, or copy the repository URL and follow the steps below.</p>
+        <p>These links add Sideload's full catalog feed to your installer. To add one source or a filtered selection, use <a class="ins-link" href="/sources">Sources</a> or the <a class="ins-link" href="/builder">Repository builder</a>.</p>
       </div>
       <div class="alert alert-warning small" role="note">
         <strong>Not yet tested on real devices.</strong> The steps below are generic. They have not yet been checked against each installer on a real iPhone or iPad, and a repository that imports correctly does not mean every app in it runs on your device.
       </div>
-      <nav aria-label="Installers" class="mb-3">
-        <ul class="toc">
+      <nav aria-label="Installers" class="mb-3" id="installer-toc">
+        <ul class="toc ins-toc">
           <li><a href="#install-altstore">AltStore</a></li>
           <li><a href="#install-sidestore">SideStore</a></li>
           <li><a href="#install-livecontainer">LiveContainer</a></li>
@@ -59,76 +60,79 @@
           <li><a href="#install-scarlet">Scarlet</a></li>
         </ul>
       </nav>
-      <div class="d-grid gap-3">
+      <div class="ins-note">
+        <p id="your-installer-note" class="ins-note-text" role="status"></p>
+      </div>
+      <div class="d-grid gap-3" id="installer-list">
         <section class="panel installer-card" id="install-altstore" data-installer="altstore" data-label="AltStore" aria-labelledby="install-altstore-title">
-          <h2 id="install-altstore-title">AltStore</h2>
+          <h2 id="install-altstore-title" class="ins-title">AltStore</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open AltStore and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Tap Add to AltStore below. It should open AltStore and offer to add the feed; this has not been confirmed on a device.</li>
+            <li>If nothing opens, copy the feed URL and add it in AltStore as a new source or repository. Menu names differ between versions.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=altstore">Build a filtered AltStore URL</a></p>
+          <div class="repo-url-slot ins-slot ins-slot-link" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=altstore">Build a filtered AltStore feed</a></p>
         </section>
         <section class="panel installer-card" id="install-sidestore" data-installer="sidestore" data-label="SideStore" aria-labelledby="install-sidestore-title">
-          <h2 id="install-sidestore-title">SideStore</h2>
+          <h2 id="install-sidestore-title" class="ins-title">SideStore</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open SideStore and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Tap Add to SideStore below. It should open SideStore and offer to add the feed; this has not been confirmed on a device.</li>
+            <li>If nothing opens, copy the feed URL and add it in SideStore as a new source or repository. Menu names differ between versions.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=sidestore">Build a filtered SideStore URL</a></p>
+          <div class="repo-url-slot ins-slot ins-slot-link" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=sidestore">Build a filtered SideStore feed</a></p>
         </section>
         <section class="panel installer-card" id="install-livecontainer" data-installer="livecontainer" data-label="LiveContainer" aria-labelledby="install-livecontainer-title">
-          <h2 id="install-livecontainer-title">LiveContainer</h2>
+          <h2 id="install-livecontainer-title" class="ins-title">LiveContainer</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open LiveContainer and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Tap Add to LiveContainer below. It should open LiveContainer and offer to add the feed; this has not been confirmed on a device.</li>
+            <li>If nothing opens, copy the feed URL and add it in LiveContainer as a new source or repository. Menu names differ between versions.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=livecontainer">Build a filtered LiveContainer URL</a></p>
+          <div class="repo-url-slot ins-slot ins-slot-link" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=livecontainer">Build a filtered LiveContainer feed</a></p>
         </section>
         <section class="panel installer-card" id="install-feather" data-installer="feather" data-label="Feather" aria-labelledby="install-feather-title">
-          <h2 id="install-feather-title">Feather</h2>
+          <h2 id="install-feather-title" class="ins-title">Feather</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open Feather and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Tap Add to Feather below. It should open Feather and offer to add the feed; this has not been confirmed on a device.</li>
+            <li>If nothing opens, copy the feed URL and add it in Feather as a new source or repository. Menu names differ between versions.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=feather">Build a filtered Feather URL</a></p>
+          <div class="repo-url-slot ins-slot ins-slot-link" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=feather">Build a filtered Feather feed</a></p>
         </section>
         <section class="panel installer-card" id="install-esign" data-installer="esign" data-label="ESign" aria-labelledby="install-esign-title">
-          <h2 id="install-esign-title">ESign</h2>
+          <h2 id="install-esign-title" class="ins-title">ESign</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open ESign and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Copy the feed URL below.</li>
+            <li>ESign has no add link. Open it and add the URL as a new source or repository.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=esign">Build a filtered ESign URL</a></p>
+          <div class="repo-url-slot ins-slot" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=esign">Build a filtered ESign feed</a></p>
         </section>
         <section class="panel installer-card" id="install-ksign" data-installer="ksign" data-label="KSign" aria-labelledby="install-ksign-title">
-          <h2 id="install-ksign-title">KSign</h2>
+          <h2 id="install-ksign-title" class="ins-title">KSign</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open KSign and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Tap Add to KSign below. It should open KSign and offer to add the feed; this has not been confirmed on a device.</li>
+            <li>If nothing opens, copy the feed URL and add it in KSign as a new source or repository. Menu names differ between versions.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=ksign">Build a filtered KSign URL</a></p>
+          <div class="repo-url-slot ins-slot ins-slot-link" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=ksign">Build a filtered KSign feed</a></p>
         </section>
         <section class="panel installer-card" id="install-scarlet" data-installer="scarlet" data-label="Scarlet" aria-labelledby="install-scarlet-title">
-          <h2 id="install-scarlet-title">Scarlet</h2>
+          <h2 id="install-scarlet-title" class="ins-title">Scarlet</h2>
           <ol>
-            <li>Copy the repository URL below.</li>
-            <li>Open Scarlet and find the option to add a source or repository. Menu names differ between versions.</li>
-            <li>Paste the URL and confirm. The installer downloads the list; apps are installed from the publishers' links.</li>
+            <li>Copy the feed URL below.</li>
+            <li>Scarlet has no add link. Open it and add the URL as a new source or repository.</li>
+            <li>The installer downloads the list; apps are installed from the publishers' links.</li>
           </ol>
-          <div class="repo-url-slot" aria-busy="true"></div>
-          <p class="small mt-2 mb-0"><a href="/builder?installer=scarlet">Build a filtered Scarlet URL</a></p>
+          <div class="repo-url-slot ins-slot" aria-busy="true"></div>
+          <p class="small mt-2 mb-0 ins-more"><a href="/builder?installer=scarlet">Build a filtered Scarlet feed</a></p>
         </section>
       </div>
     </div>
@@ -167,8 +171,8 @@
   <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/shared/js/visual-viewport.js"></script>
   <script src="/lib/lucide/lucide.min.js"></script>
-  <script src="/js/api.js"></script>
-  <script src="/js/ui.js"></script>
-  <script src="/js/pages/install.js"></script>
+  <script src="/js/api.js?v=20261220"></script>
+  <script src="/js/ui.js?v=20261220"></script>
+  <script src="/js/pages/install.js?v=20261220"></script>
 </body>
 </html>

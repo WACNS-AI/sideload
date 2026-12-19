@@ -79,6 +79,8 @@ public sealed class PublicPagesTests(BrowserFixture browser)
         if (parts.Length < 4 || parts[0] != "A" || parts[2] != "#main" || !parts[1].Contains("skip-link", StringComparison.Ordinal))
             return [$"skip link: first Tab focused '{focused}', expected the 'Skip to main content' link"];
 
+        // The link slides in from above the page; with reduced motion that still takes one frame.
+        await PageSession.StyleSettlesAsync(page, "() => document.activeElement.getBoundingClientRect().top >= 0");
         var box = await page.Locator(":focus").BoundingBoxAsync();
         var problems = new List<string>();
         if (box is null || box.Width < 2 || box.Height < 2 || box.Y < 0)

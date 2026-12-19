@@ -46,7 +46,15 @@ public sealed record VariantDto(
     bool Verified,
     string? LatestVersion,
     DateTimeOffset? LatestReleaseDate,
-    int VersionCount);
+    int VersionCount,
+    // Additions (optional, trailing). BundleId: bundle id of the application that owns the variant (a merged
+    // application's variant keeps its own). Channel: null = not stated; "Beta" when the upstream marks the build as beta.
+    // SourceIds: public sources with a published listing of this variant, ascending. VerifiedSourceIds: the subset whose
+    // listing is verified (publisher-verified source and verified provenance); provenance only, never a safety claim.
+    string? BundleId = null,
+    string? Channel = null,
+    IReadOnlyList<long>? SourceIds = null,
+    IReadOnlyList<long>? VerifiedSourceIds = null);
 
 public sealed record VersionDto(
     long Id,
@@ -60,7 +68,9 @@ public sealed record VersionDto(
     IReadOnlyList<DownloadDto> Downloads);
 
 /// <summary>An authorized upstream link. <c>State</c>: Unknown, Available, Unavailable, Expired. Sha256 is the
-/// claimed hash unless <c>Sha256Observed</c> is true. Never a safety claim.</summary>
+/// claimed hash unless <c>Sha256Observed</c> is true. Never a safety claim. <c>SourceTrust</c> is the trust state of the
+/// link's source. <c>Preferred</c> is true for the one link per version the export rule chooses under the current
+/// catalog (a published feed can lag until the next publication); false for the others.</summary>
 public sealed record DownloadDto(
     long Id,
     long SourceId,
@@ -70,11 +80,14 @@ public sealed record DownloadDto(
     string? Sha256,
     bool Sha256Observed,
     string State,
-    DateTimeOffset? LastCheckedAt);
+    DateTimeOffset? LastCheckedAt,
+    string? SourceTrust = null,
+    bool? Preferred = null);
 
-/// <summary>Provenance: which sources list this application, since when.</summary>
+/// <summary>Provenance: which sources list this application, since when. <c>Status</c> is the source's fetch status;
+/// <c>VariantIds</c> are the variants of this application the source lists, ascending.</summary>
 public sealed record AppSourceDto(long SourceId, string SourceName, string SourceUrl, string Trust, int VersionCount, DateTimeOffset FirstSeenAt,
-    DateTimeOffset LastSeenAt, bool Absent);
+    DateTimeOffset LastSeenAt, bool Absent, string? Status = null, IReadOnlyList<long>? VariantIds = null);
 
 public sealed record CategoryDto(string Slug, string Name, int AppCount);
 
@@ -94,7 +107,28 @@ public sealed record SourceSummary(
     DateTimeOffset? LastChangedAt,
     double? QualityScore,
     string QualityBand,
-    int QualitySamples);
+    int QualitySamples,
+    // Additions (optional, trailing); the API always fills them, clients treat a missing or null value as unknown.
+    // LastFetchAt: last fetch attempt, success or failure; null = never attempted. Rights: "Permitted" for every public
+    // source. PublishedAppCount: distinct published applications (merge-resolved) this source lists; equals the number
+    // of items of /sources/{id}/apps. Categories: only categories with at least one such application, in display order.
+    DateTimeOffset? LastFetchAt = null,
+    int? ConsecutiveFailures = null,
+    string? Rights = null,
+    int? PublishedAppCount = null,
+    IReadOnlyList<SourceCategoryCount>? Categories = null);
+
+/// <summary>Published applications of one source in one category.</summary>
+public sealed record SourceCategoryCount(string Slug, string Name, int AppCount);
+
+/// <summary>One value of a filter with the number of sources it would list.</summary>
+public sealed record FacetCount(string Key, int Count);
+
+/// <summary>GET /api/v1/sources/summary. <c>Total</c>: all public sources. <c>Matching</c>: sources matching q, status,
+/// trust and category (the length of the /sources list with the same filters). Each facet list is counted with the
+/// other three filters applied and its own left out, and always carries every key (zero counts included).</summary>
+public sealed record SourcesSummaryDto(int Total, int Matching, IReadOnlyList<FacetCount> ByStatus, IReadOnlyList<FacetCount> ByTrust,
+    IReadOnlyList<FacetCount> ByCategory, long CatalogRevision);
 
 public sealed record SourceDetail(
     SourceSummary Source,

@@ -4,8 +4,13 @@
 :root {
   --ih-header-h: 60px;
   --ih-bottom-nav-h: 64px;
+  --ih-sticky-actions-h: 64px; /* room kept for a page's .sticky-actions bar above the bottom navigation */
   --ih-btn-bg: #4F46E5;       /* 6.3:1 with white text (primary #6366F1 is 4.5:1 and too close for small text) */
   --ih-btn-bg-hover: #4338CA;
+  /* The boundary of a field, a select and an empty checkbox is what shows that the control is there (WCAG 1.4.11:
+     3:1 against what is around it). --ih-border is a divider colour, 1.3:1 on a panel. This mix is 3.6:1 on #FFFFFF
+     and 3.5:1 on #FAFAFA in the light theme, 4.0:1 on #18181B and 4.5:1 on #09090B in the dark theme. */
+  --ih-control-border: color-mix(in srgb, var(--ih-text-muted) 70%, var(--ih-surface));
   --ih-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 4px 16px rgba(0, 0, 0, .05);
 }
 
@@ -79,8 +84,10 @@ code { color: inherit; background: var(--ih-surface-2); border-radius: 6px; padd
   --bs-btn-active-color: var(--ih-text);
 }
 .btn-link { --bs-btn-color: var(--ih-link); --bs-btn-hover-color: var(--ih-link); --bs-btn-active-color: var(--ih-link); font-weight: 600; }
-.form-control, .form-select { border-radius: var(--ih-radius-sm); background-color: var(--ih-surface); color: var(--ih-text); border-color: var(--ih-border); min-height: 44px; }
-.form-check-input { width: 1.25em; height: 1.25em; }
+.form-control, .form-select { border-radius: var(--ih-radius-sm); background-color: var(--ih-surface); color: var(--ih-text); border-color: var(--ih-control-border); min-height: 44px; }
+/* An empty box is only its outline: the text colour of secondary text, 7.7:1 on a panel in the light theme and 6.9:1
+   in the dark theme, on the panel colour whatever the box sits on. The checked rule below keeps its own colours. */
+.form-check-input { width: 1.25em; height: 1.25em; border-color: var(--ih-text-muted); background-color: var(--ih-surface); }
 .form-check-input:checked { background-color: var(--ih-btn-bg); border-color: var(--ih-btn-bg); }
 /* A transparent outline, never "outline: none": box-shadow is not painted in forced-colours mode, where the outline
    takes the system colour and is the only focus indicator left (see shared/css/tokens.css). */
@@ -158,7 +165,9 @@ main:focus { outline: none; }
 .bottom-nav ul { display: grid; grid-template-columns: repeat(5, 1fr); list-style: none; margin: 0; padding: 0; }
 .bottom-nav a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
-  min-height: var(--ih-bottom-nav-h);
+  /* With the bar's 1px top border the navigation is exactly --ih-bottom-nav-h high, which is what the page padding,
+     the toasts and .sticky-actions are placed against. */
+  min-height: calc(var(--ih-bottom-nav-h) - 1px);
   color: var(--ih-text-muted); text-decoration: none; font-size: .75rem; font-weight: 600;
 }
 .bottom-nav a.active { color: var(--ih-link); }
@@ -446,6 +455,146 @@ svg.icon-inline { width: 1em; height: 1em; }
 .op-group + .op-group { margin-top: 1.5rem; }
 .toc { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600; }
+
+/* ---------- long text ---------- */
+/* Names, labels and descriptions come from upstream feeds. A long word or an unbroken token wraps inside its box and
+   never widens the page (no horizontal scrolling at 320 px). */
+.app-title, .app-card-title, .source-card-title, .variant-label, .version-title { overflow-wrap: anywhere; }
+/* The facts of an app card (category, version, date, sources) are flex items: one with an unbroken version string
+   ("1.0.0-rc.1+build.2026...") may shrink below its text and wrap, on every page that lists app cards. */
+.app-meta li { min-width: 0; overflow-wrap: anywhere; }
+/* A card's title link is its tap target for assistive technology and for tools that measure it: at least 24 px high
+   (WCAG 2.5.8), whatever the heading's line height. The stretched link still covers the whole card. */
+.app-card-title a, .source-card-title a { display: inline-block; min-height: 24px; }
+.break-anywhere { overflow-wrap: anywhere; }
+.clamp-2, .clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.clamp-2 { -webkit-line-clamp: 2; line-clamp: 2; }
+.clamp-3 { -webkit-line-clamp: 3; line-clamp: 3; }
+
+/* ---------- chips and fact lines ---------- */
+.chip-row { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
+/* A pill that is a button or a link. Selected is aria-pressed="true": a check mark and a heavier border, so the state
+   does not depend on colour (WCAG 1.4.1). */
+.chip {
+  display: inline-flex; align-items: center; gap: .4rem;
+  max-width: 100%; min-height: 36px; padding: .25rem .85rem;
+  border: 1px solid var(--ih-border); border-radius: 999px;
+  background: var(--ih-surface); color: var(--ih-text);
+  font: inherit; font-size: .9rem; font-weight: 600; line-height: 1.3;
+  text-align: left; text-decoration: none; overflow-wrap: anywhere; cursor: pointer;
+}
+.chip:hover { border-color: var(--ih-primary); color: var(--ih-text); }
+.chip:focus-visible { border-radius: 999px; }
+.chip[aria-pressed="true"] {
+  border-color: var(--ih-link);
+  background: color-mix(in srgb, var(--ih-primary) 14%, var(--ih-surface));
+  box-shadow: inset 0 0 0 1px var(--ih-link);
+}
+.chip[aria-pressed="true"]::before { content: "\2713"; content: "\2713" / ""; font-weight: 800; }
+.chip[aria-pressed="true"]:focus-visible { box-shadow: inset 0 0 0 1px var(--ih-link), var(--ih-focus); }
+.chip:disabled, .chip[aria-disabled="true"] { opacity: .6; cursor: default; }
+.chip-count { font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ih-text-muted); }
+@media (forced-colors: active) {
+  .chip[aria-pressed="true"] { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .chip[aria-pressed="true"] .chip-count { color: HighlightText; }
+}
+/* Short facts on one wrapping line, separated by a middle dot: "12 apps · fetched 2 hours ago · changed yesterday". */
+.fact-line {
+  display: flex; flex-wrap: wrap; gap: .1rem .5rem;
+  list-style: none; margin: 0; padding: 0;
+  color: var(--ih-text-muted); font-size: .85rem; font-variant-numeric: tabular-nums;
+}
+.fact-line > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.fact-line > :not(:last-child)::after { content: "\00b7"; content: "\00b7" / ""; margin-left: .5rem; }
+
+/* ---------- "Add to installer" block (ui.feeds.panel, dialog, quick) and the label legend ---------- */
+/* Mobile first: every control is stacked and full width; from 576 px the Add link takes its own width and the URL
+   field sits beside its Copy button. The read-only URL field never wraps: a long URL scrolls inside the field. */
+.feed-panel { display: grid; gap: .75rem; min-width: 0; }
+.feed-panel > * { min-width: 0; margin: 0; }
+.feed-panel .form-label { margin-bottom: .25rem; font-size: .9rem; font-weight: 600; }
+.feed-scope { overflow-wrap: anywhere; }
+.feed-action { display: flex; flex-wrap: wrap; gap: .5rem; }
+.feed-action > * { margin: 0; }
+/* Every "Add to {Installer}" link (ui.feeds.addLink), wherever a page puts it, is a 40 px high target. */
+[data-add-installer] { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+.feed-add { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; padding-inline: 1.25rem; }
+.feed-url { display: flex; flex-direction: column; gap: .5rem; }
+.feed-url .form-control { min-width: 0; }
+.feed-url .btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 44px; white-space: nowrap; }
+@media (min-width: 576px) {
+  .feed-add { width: auto; }
+  .feed-url { flex-direction: row; }
+  .feed-url .form-control { flex: 1 1 auto; }
+  .feed-url .btn { flex: 0 0 auto; }
+}
+.feed-help, .feed-no-link, .feed-invalid, .feed-untested, .feed-count, .feed-links { font-size: .875rem; overflow-wrap: anywhere; }
+.feed-help, .feed-untested { color: var(--ih-text-muted); }
+.feed-no-link, .feed-invalid {
+  flex: 1 1 auto; padding: .6rem .75rem;
+  border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm);
+  background: var(--ih-surface-2);
+}
+.feed-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.feed-count[data-state="checking"] { font-weight: 400; color: var(--ih-text-muted); }
+.feed-links { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+/* Text links in the block and the legend are at least 24 px high (WCAG 2.5.8). */
+.feed-panel a:not(.btn), .label-legend a { display: inline-block; min-height: 24px; padding-block: 2px; }
+
+.feed-dialog .modal-footer .btn { min-height: 40px; }
+
+/* Row actions. Above a card's stretched link, so the buttons take their own clicks. */
+.feed-quick { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.feed-quick .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+
+.label-legend { font-size: .9rem; }
+.label-legend summary { min-height: 24px; padding: .35rem 0; color: var(--ih-link); font-weight: 600; cursor: pointer; }
+.label-legend dl {
+  margin: .25rem 0 0; padding: .75rem 1rem;
+  border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm);
+  background: var(--ih-surface);
+}
+.label-legend dt { font-weight: 700; }
+.label-legend dd { margin: 0 0 .6rem; color: var(--ih-text-muted); overflow-wrap: anywhere; }
+.label-legend dd:last-child { margin-bottom: 0; }
+
+/* The legacy copy path (ui.copy) selects the text in this field. iOS only copies from a field that is rendered, so it
+   is moved off screen, never display: none; 16 px text keeps iOS from zooming to it. */
+.copy-buffer {
+  position: fixed; top: 0; left: -9999px;
+  width: 1px; height: 1px; padding: 0; border: 0;
+  font-size: 16px; opacity: 0; pointer-events: none;
+}
+
+/* ---------- sticky action bar ---------- */
+/* Below 992 px a page's action bar is fixed just above the bottom navigation. While it shows, the page puts
+   .has-sticky-actions on <body>: the content gets room to scroll clear of the bar, focused controls and anchor
+   targets stop above it (WCAG 2.4.11), and toasts move up.
+   From 992 px there is no bottom navigation. The bar keeps its place in the page, after the content it acts on, and
+   sticks to the bottom edge of the window for as long as that place is further down: a bar at the end of a long list
+   is in view from the moment it shows. Focused controls and toasts are kept clear of it in the same way.
+   --ih-sticky-actions-h is the room kept for the bar: 64 px, and ui.js sets it to the bar's real height (when its
+   buttons wrap to a second row, and for the lower bar of wide screens). */
+.sticky-actions {
+  position: fixed; left: 0; right: 0; z-index: 1025;
+  bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px));
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
+  min-height: 64px; padding: .5rem .75rem;
+  background: var(--ih-surface);
+  border-top: 1px solid var(--ih-border);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, .08);
+}
+.sticky-actions .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
+@media (max-width: 991.98px) {
+  body.has-sticky-actions { padding-bottom: calc(var(--ih-bottom-nav-h) + var(--ih-sticky-actions-h) + env(safe-area-inset-bottom, 0px)); }
+  html:has(body.has-sticky-actions) { scroll-padding-bottom: calc(var(--ih-bottom-nav-h) + var(--ih-sticky-actions-h) + env(safe-area-inset-bottom, 0px) + 8px); }
+  .has-sticky-actions .toast-region { bottom: calc(var(--ih-bottom-nav-h) + var(--ih-sticky-actions-h) + env(safe-area-inset-bottom, 0px) + 1rem); }
+}
+@media (min-width: 992px) {
+  .sticky-actions { position: sticky; left: auto; right: auto; bottom: 0; min-height: 0; padding: .5rem 0; background: var(--ih-bg); box-shadow: none; }
+  html:has(body.has-sticky-actions) { scroll-padding-bottom: calc(var(--ih-sticky-actions-h) + 8px); }
+  .has-sticky-actions .toast-region { bottom: calc(var(--ih-sticky-actions-h) + 1.25rem); }
+}
 
 /* ---------- 404 ---------- */
 .notfound { text-align: center; padding: 3rem 0; }

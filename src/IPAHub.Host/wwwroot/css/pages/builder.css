@@ -1,0 +1,96 @@
+/* Repository builder (/builder). The only classes named here are the page's own (bld-); shared components (chips,
+   the sticky bar, option boxes, repository cards) are styled in site.css. Colours come from the --ih-* tokens only.
+   Mobile first. */
+
+/* Add, Copy, Preview, Open, Reset, Clear and Retry are at least 40 px high. The page's own buttons and links carry
+   bld-btn; buttons built by shared helpers (Copy, Try again) are reached as elements. */
+.bld-btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 40px; }
+.bld-page button:not(.bld-chip) { min-height: 40px; }
+.bld-page input[readonly] { min-width: 0; min-height: 40px; }
+
+.bld-note:empty { display: none; }
+.bld-note-text { overflow-wrap: anywhere; }
+
+/* ---------- option lists ---------- */
+.bld-options { min-width: 0; }
+@media (max-width: 575.98px) {
+  /* A 280 px window is too small to pick from on a phone: the boxes take at least half the screen. */
+  .bld-options { min-height: 50vh; max-height: 70vh; }
+}
+.bld-option { display: flex; align-items: flex-start; gap: .6rem; min-height: 40px; padding: .3rem 0; }
+.bld-check { flex: 0 0 auto; width: 1.5rem; height: 1.5rem; margin-top: .1rem; }
+.bld-option-label { flex: 1 1 auto; min-width: 0; padding-top: .1rem; overflow-wrap: anywhere; }
+.bld-cat-note { color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+.bld-option-muted .bld-cat-name { color: var(--ih-text-muted); }
+.bld-source-name { display: block; overflow-wrap: anywhere; }
+.bld-source-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin-top: .2rem; font-size: .82rem; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+/* "What do these labels mean?" under the source list, for the badges on its rows. */
+.bld-legend { margin-top: .5rem; }
+.bld-source-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.bld-filter { flex: 1 1 10rem; min-width: 0; min-height: 40px; }
+.bld-filter-status { margin: 0 0 .5rem; }
+.bld-filter-status:empty { display: none; }
+.bld-reset { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.bld-reset-help { margin-top: 0; }
+
+/* ---------- output panel ---------- */
+.bld-output { min-width: 0; }
+.bld-summary-text { margin: 0 0 .5rem; font-weight: 600; overflow-wrap: anywhere; }
+.bld-chips { margin-bottom: .75rem; }
+.bld-chips:empty { display: none; }
+.bld-chip { max-width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.bld-chip svg { flex: 0 0 auto; }
+.bld-more { align-self: center; font-size: .85rem; color: var(--ih-text-muted); }
+.bld-count { min-height: 1.5em; margin: .5rem 0 .75rem; overflow-wrap: anywhere; }
+.bld-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .5rem; }
+.bld-actions .bld-btn { min-height: 44px; }
+.bld-add { display: flex; min-width: 0; }
+.bld-add:empty { display: none; }
+.bld-add .bld-btn { white-space: normal; overflow-wrap: anywhere; }
+.bld-fallback { overflow-wrap: anywhere; }
+
+/* ---------- preview ---------- */
+.bld-preview { min-width: 0; margin-top: 1.5rem; }
+.bld-preview-facts { margin-bottom: .5rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bld-names { margin-bottom: .75rem; padding-left: 1.25rem; columns: 14rem; column-gap: 2.5rem; overflow-wrap: anywhere; }
+.bld-names li { break-inside: avoid; }
+.bld-error-list { margin: 0 0 .75rem; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.bld-json {
+  max-width: 100%;
+  max-height: 50vh;
+  margin: .75rem 0 0;
+  padding: .75rem;
+  overflow: auto;
+  border: 1px solid var(--ih-border);
+  border-radius: var(--ih-radius-sm);
+  background: var(--ih-surface-2);
+  color: var(--ih-text);
+  font-size: .8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- sticky action bar (shown below 992 px; position and colours come from .sticky-actions) ---------- */
+/* One row: Add, Copy, Preview. The shared bar keeps 64 px free above the bottom navigation (room at the end of the
+   page, toasts lifted clear of it), so this bar never needs more: nothing wraps to a second row, Copy and Preview stay
+   on one line, and a long Add label takes two tight lines ("Add to" / "LiveContainer") inside its button. That is
+   1 px border + 8 px + at most 43 px + 8 px. What the feed contains is said in the output panel, not here. */
+.bld-bar { display: flex; flex-wrap: nowrap; align-items: center; gap: .4rem; }
+.bld-bar .bld-btn { flex: 1 1 auto; white-space: nowrap; }
+.bld-bar .bld-add { flex: 2 1 auto; }
+.bld-bar .bld-add .bld-btn { min-width: 0; line-height: 1.15; white-space: normal; overflow-wrap: break-word; }
+@media (max-width: 991.98px) {
+  /* A control scrolled into view by focus stops above the bar, not behind it (WCAG 2.4.11). The shared rule for
+     has-sticky-actions pages, html:has(body.has-sticky-actions), has specificity 0,1,2; this selector is 0,2,1, so it
+     holds with that rule, without it and before the script has set the class. The height is the one the shared bar
+     reserves, 64 px when site.css names none. */
+  html:has(.bld-page .bld-bar) { scroll-padding-bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px) + var(--ih-sticky-actions-h, 64px) + 8px); }
+}
+
+/* ---------- ready-made repositories ---------- */
+.bld-group { border-top: 1px solid var(--ih-border); }
+.bld-group:last-child { border-bottom: 1px solid var(--ih-border); }
+.bld-group-title { padding: .65rem 0; font-weight: 700; cursor: pointer; }
+.bld-group-count { font-weight: 400; color: var(--ih-text-muted); font-variant-numeric: tabular-nums; }
+.bld-repo-list { padding-bottom: 1rem; }
+.bld-repo-card { min-width: 0; overflow-wrap: anywhere; }

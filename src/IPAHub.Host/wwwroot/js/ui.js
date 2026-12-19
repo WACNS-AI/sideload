@@ -1,6 +1,8 @@
 /* IPAHub shared UI: theme toggle, navigation state, toasts and live announcements, formatters, safe DOM builders,
-   loading/empty/error states, app cards and the report dialog.
-   Rule: API data is only ever inserted with textContent / setAttribute after validation, never parsed as markup. */
+   loading/empty/error states, labels and app cards, clipboard with a manual fallback, the installer registry and the
+   remembered installer, custom feed URLs with the "Add to installer" block, and the report dialog.
+   Rules: API data is only ever inserted with textContent / setAttribute after validation, never parsed as markup.
+   Nothing here reads storage, the clipboard, the network or Bootstrap while the script loads: only inside functions. */
 (function (window, document, $) {
   'use strict';
 
@@ -31,30 +33,6 @@
   function hostOf(value) {
     var s = safeUrl(value);
     return s ? new URL(s).host : '';
-  }
-
-  /** Builds an add-source link for installers with a documented import handler. */
-  function repositoryAddLink(installer, value) {
-    var url = safeUrl(value);
-    if (!url) return null;
-    var repository = new URL(url);
-    if (repository.username || repository.password) return null;
-    var installers = {
-      altstore: ['AltStore', 'altstore://source?url='],
-      sidestore: ['SideStore', 'sidestore://source?url='],
-      livecontainer: ['LiveContainer', 'livecontainer://source?url='],
-      feather: ['Feather', 'feather://source/'],
-      ksign: ['KSign', 'ksign://source/']
-    };
-    if (!Object.prototype.hasOwnProperty.call(installers, installer)) return null;
-    var entry = installers[installer];
-    var pathBased = entry[1].endsWith('/');
-    // Feather and KSign read the entire HTTPS URL after /source/ without decoding it.
-    if (pathBased && !url.startsWith('https://')) return null;
-    var link = el('a', { cls: 'btn btn-primary btn-sm', text: 'Add to ' + entry[0] });
-    // Keep the generic DOM builder's HTTP(S)-only rule. This scheme comes from the fixed map above.
-    link.setAttribute('href', entry[1] + (pathBased ? url : encodeURIComponent(url)));
-    return link;
   }
 
   /**
@@ -126,6 +104,7 @@
   var nf = new Intl.NumberFormat(locale);
   var dateFmt = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
   var dateTimeFmt = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+  var exactFmt = new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeStyle: 'short' });
   var rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
 
   function toDate(value) {
@@ -201,11 +180,20 @@
     }
   };
 
-  /** <time> with a relative label and the full local date/time as its accessible title. */
-  function time(value, prefix) {
+  /**
+   * <time> with a relative label and the full local date/time as its title. A missing value is plain text: `none` when
+   * given (e.g. "No successful fetch yet"), otherwise "{prefix} unknown" or "Unknown".
+   */
+  function time(value, prefix, none) {
     var d = toDate(value);
-    if (!d) return el('span', { text: prefix ? prefix + ' unknown' : 'Unknown' });
+    if (!d) return el('span', { text: none !== undefined && none !== null ? none : (prefix ? prefix + ' unknown' : 'Unknown') });
     return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + fmt.relative(d) });
+  }
+
+  /** The full local date and time as text ("December 18, 2026 at 10:00 AM"), or '' when there is none. */
+  function exactTime(value) {
+    var d = toDate(value);
+    return d ? exactFmt.format(d) : '';
   }
 
   /* ---------- announcements, toasts ---------- */
@@ -320,27 +308,68 @@
     refreshIcons();
   }
 
-  /* ---------- badges and cards ---------- */
+  /* ---------- badges, labels and cards ---------- */
 
   function badge(text, kind, iconName) {
     return el('span', { cls: 'ih-badge ih-badge-' + (kind || 'neutral') }, [iconName ? icon(iconName, 'icon-inline') : null, text]);
   }
 
-  function verifiedBadge() {
-    var b = badge('Publisher verified', 'verified', 'badge-check');
-    b.setAttribute('title', 'The publisher’s provenance was confirmed. This is not a security review of the app.');
+  // Shown as the badge's title and, because a title is not available to everyone, as visible text in labelLegend().
+  var VERIFIED_NOTE = 'The publisher’s provenance was confirmed. This is not a security review of the app.';
+  var VERIFIED_TEXT = { source: 'Publisher-verified source', build: 'Publisher-verified build' };
+
+  /** "Publisher verified", or for kind 'source' / 'build' what exactly the publisher's provenance was confirmed for. */
+  function verifiedBadge(kind) {
+    var text = Object.prototype.hasOwnProperty.call(VERIFIED_TEXT, kind) ? VERIFIED_TEXT[kind] : 'Publisher verified';
+    var b = badge(text, 'verified', 'badge-check');
+    b.setAttribute('title', VERIFIED_NOTE);
     return b;
   }
 
+  // A source's status is about Sideload's fetches of its feed, so the label says "Fetch", never anything about the apps.
   var STATUS_KIND = { Active: 'success', Degraded: 'warning', Offline: 'error' };
+  var STATUS_TEXT = { Active: 'Fetch OK', Degraded: 'Fetch degraded', Offline: 'Fetch offline' };
+  var STATUS_ICON = { Active: 'circle-check', Degraded: 'circle-alert', Offline: 'circle-x' };
   function statusBadge(status) {
-    var iconName = status === 'Active' ? 'circle-check' : status === 'Degraded' ? 'circle-alert' : status === 'Offline' ? 'circle-x' : 'circle-help';
-    return badge(fmt.words(status), STATUS_KIND[status] || 'neutral', iconName);
+    var known = Object.prototype.hasOwnProperty.call(STATUS_TEXT, status);
+    return badge(known ? STATUS_TEXT[status] : fmt.words(status), known ? STATUS_KIND[status] : 'neutral', known ? STATUS_ICON[status] : 'circle-help');
   }
 
   function trustBadge(trust) {
     if (trust === 'PublisherVerified') return verifiedBadge();
     return badge(fmt.words(trust), trust === 'CommunityReviewed' ? 'info' : 'neutral', trust === 'CommunityReviewed' ? 'users' : 'circle-help');
+  }
+
+  /** "Listing permitted" for the rights state Permitted (the only one a public source has); null for anything else. */
+  function rightsBadge(rights) {
+    return rights === 'Permitted' ? badge('Listing permitted', 'neutral', 'scale') : null;
+  }
+
+  /** A closed <details> that explains the three kinds of label in visible text (nothing depends on a tooltip). */
+  function labelLegend(id) {
+    var rights = el('a', { text: 'How listing rights are handled' });
+    rights.setAttribute('href', '/transparency#rights');
+    return el('details', { cls: 'label-legend', attrs: { id: id } }, [
+      el('summary', { text: 'What do these labels mean?' }),
+      el('dl', {}, [
+        el('dt', { text: 'Fetch status' }),
+        el('dd', { text: '“Fetch OK”, “Fetch degraded” and “Fetch offline” say whether Sideload’s recent fetches of the feed succeeded. They say nothing about the apps in it.' }),
+        el('dt', { text: 'Publisher review' }),
+        el('dd', { text: '“Publisher verified”, “Community reviewed” and “Unreviewed” say who confirmed where the feed comes from. ' + VERIFIED_NOTE }),
+        el('dt', { text: 'Listing rights' }),
+        el('dd', {}, ['“Listing permitted” means the listing is recorded as permitted. ', rights, '.'])
+      ])
+    ]);
+  }
+
+  /** How a build relates to the original app. Anything the source did not state reads "Build type not stated". */
+  function modificationLabel(value) {
+    return value === 'Original' ? 'Original' : value === 'OpenSource' ? 'Open source' : value === 'Modified' ? 'Modified' : 'Build type not stated';
+  }
+
+  /** "Beta", "Nightly" or "Stable"; null when the channel is not stated or is a value this site does not show. */
+  function channelLabel(value) {
+    return value === 'Beta' || value === 'Nightly' || value === 'Stable' ? value : null;
   }
 
   /** "Good (82) · 37 samples" or "Unknown · 3 samples". The band comes from the API; nothing is estimated here. */
@@ -351,7 +380,9 @@
     return label + ' · ' + fmt.number(samples || 0) + ' sample' + (samples === 1 ? '' : 's');
   }
 
-  function appCard(app) {
+  /** opts (optional): { verified: false } leaves the verified badge out; { note: 'Also in 2 other sources' } adds a meta item. */
+  function appCard(app, opts) {
+    opts = opts || {};
     var href = '/app/' + encodeURIComponent(String(app.id));
     var released = app.latestReleaseDate ? time(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
     var meta = el('ul', { cls: 'app-meta' }, [
@@ -359,7 +390,8 @@
       app.latestVersion ? el('li', { text: 'v' + app.latestVersion }) : null,
       el('li', {}, [released]),
       el('li', { text: fmt.number(app.sourceCount) + ' source' + (app.sourceCount === 1 ? '' : 's') }),
-      app.variantCount > 1 ? el('li', { text: fmt.number(app.variantCount) + ' variants' }) : null
+      app.variantCount > 1 ? el('li', { text: fmt.number(app.variantCount) + ' variants' }) : null,
+      opts.note ? el('li', { text: opts.note }) : null
     ]);
     return el('article', { cls: 'app-card' }, [
       appIcon(app.iconUrl, 56),
@@ -368,7 +400,7 @@
         el('p', { cls: 'app-card-sub', text: app.developer || app.bundleId }),
         app.subtitle ? el('p', { cls: 'app-card-desc', text: app.subtitle }) : null,
         meta,
-        app.verified ? verifiedBadge() : null
+        app.verified && opts.verified !== false ? verifiedBadge() : null
       ])
     ]);
   }
@@ -397,6 +429,69 @@
   function idFromPath(prefix) {
     var m = new RegExp('^/' + prefix + '/(\\d{1,18})/?$').exec(window.location.pathname);
     return m ? m[1] : null;
+  }
+
+  /* ---------- Sources page state (shared so the source page can link back to the list as it was left) ---------- */
+
+  var SOURCES_RETURN_STORE = 'ih-sources-return';
+  var SOURCES_RETURN = /^\/sources(\?[^#]*)?$/;
+  var SOURCE_STATUSES = ['Active', 'Degraded', 'Offline'];
+  var SOURCE_TRUSTS = ['PublisherVerified', 'CommunityReviewed', 'Unreviewed'];
+  var SOURCE_SORTS = ['AppsDesc', 'AppsAsc', 'ChangedDesc'];
+  // Sorts of earlier links: entry counts became published app counts, and sorting by name is the default (no value).
+  var SOURCE_SORT_ALIASES = { entriesdesc: 'AppsDesc', entriesasc: 'AppsAsc', name: '' };
+  var SOURCE_Q_MAX = 100;
+
+  /** URLSearchParams from one, from a query string, or the page's own when nothing is given. */
+  function toSearchParams(value) {
+    if (value === undefined || value === null) return params();
+    if (typeof value === 'string') return new URLSearchParams(value);
+    return value;
+  }
+
+  /** The entry of list that equals value without regard to case, or ''. */
+  function matchName(list, value) {
+    var wanted = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+    for (var i = 0; wanted && i < list.length; i++) if (list[i].toLowerCase() === wanted) return list[i];
+    return '';
+  }
+
+  /**
+   * The Sources filters in a URL as { q, status, trust, category, sort }, each in the spelling the API expects or ''.
+   * Values match without regard to case, q is trimmed and cut to 100 characters, and anything unknown becomes '', so
+   * what this returns can be sent to GET /api/v1/sources as it is.
+   */
+  function sourcesStateRead(searchParams) {
+    var p = toSearchParams(searchParams);
+    var sort = String(p.get('sort') || '').trim().toLowerCase();
+    return {
+      q: String(p.get('q') || '').trim().slice(0, SOURCE_Q_MAX).trim(),
+      status: matchName(SOURCE_STATUSES, p.get('status')),
+      trust: matchName(SOURCE_TRUSTS, p.get('trust')),
+      category: matchName(CATEGORY_SLUGS, p.get('category')),
+      sort: Object.prototype.hasOwnProperty.call(SOURCE_SORT_ALIASES, sort) ? SOURCE_SORT_ALIASES[sort] : matchName(SOURCE_SORTS, sort)
+    };
+  }
+
+  /** On /sources: stores the list's address (path and filters) for this tab. Returns whether it was stored. */
+  function sourcesStateRemember() {
+    var here = window.location.pathname.replace(/\/+$/, '') + window.location.search;
+    if (!SOURCES_RETURN.test(here)) return false;
+    try {
+      window.sessionStorage.setItem(SOURCES_RETURN_STORE, here);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** Where "Back to sources" goes: the stored list address when it is one, otherwise /sources. Never another site. */
+  function sourcesStateReturnHref() {
+    try {
+      var stored = window.sessionStorage.getItem(SOURCES_RETURN_STORE);
+      if (typeof stored === 'string' && SOURCES_RETURN.test(stored)) return stored;
+    } catch (e) { /* no storage: the plain list */ }
+    return '/sources';
   }
 
   /* ---------- search text (mirrors the API's SearchTerms rules) ---------- */
@@ -511,29 +606,1000 @@
 
   /* ---------- clipboard ---------- */
 
-  function copy(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-      return navigator.clipboard.writeText(text).then(function () { toast('Copied to clipboard', 'success'); });
+  var COPY_FAILED = 'Copy failed. Select the text and copy it manually.';
+
+  /**
+   * Copies through a temporary text field and document.execCommand, for browsers and contexts without the Clipboard
+   * API. iOS only copies from an editable field that is rendered and has a selection set with setSelectionRange, so
+   * the field is a textarea that is not read-only, moved off screen by .copy-buffer (never display: none).
+   */
+  function legacyCopy(text) {
+    var previous = document.activeElement;
+    var host = document.body;
+    // An open Bootstrap dialog pulls focus back from anything outside it, which would drop the selection.
+    for (var n = previous; n && n.nodeType === 1; n = n.parentNode) {
+      if (n.classList.contains('modal')) { host = n; break; }
     }
-    return new Promise(function (resolve, reject) {
-      var ta = el('textarea', { cls: 'visually-hidden', attrs: { readonly: true } });
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = false;
-      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-      document.body.removeChild(ta);
-      if (ok) { toast('Copied to clipboard', 'success'); resolve(); } else { toast('Copy failed. Select the text and copy it manually.', 'error'); reject(new Error('copy failed')); }
+    var buffer = el('textarea', { cls: 'copy-buffer', attrs: { tabindex: '-1', inputmode: 'none', 'aria-label': 'Text being copied' } });
+    buffer.value = text;
+    host.appendChild(buffer);
+    var ok = false;
+    try {
+      buffer.focus();
+      buffer.select();
+      buffer.setSelectionRange(0, text.length);
+      ok = document.execCommand('copy') === true;
+    } catch (e) {
+      ok = false;
+    }
+    host.removeChild(buffer);
+    if (previous && previous !== document.body && document.contains(previous) && typeof previous.focus === 'function') previous.focus();
+    return ok;
+  }
+
+  /** Focuses a text field and selects all of its text, so it can be copied by hand. */
+  function selectField(input) {
+    if (!input || input.nodeType !== 1 || typeof input.focus !== 'function') return;
+    try {
+      input.focus();
+      if (typeof input.select === 'function') input.select();
+      if (typeof input.setSelectionRange === 'function') input.setSelectionRange(0, String(input.value || '').length);
+    } catch (e) { /* a field that cannot be selected stays as it is */ }
+  }
+
+  /**
+   * Copies text. Resolves true after a "Copied to clipboard" toast, or false after an error toast and announcement;
+   * it never rejects. The Clipboard API is tried first; when it is missing or refuses, the execCommand path. When both
+   * fail and opts.input is a field, that field is focused with its text selected so the user can copy it by hand.
+   * Without a Clipboard API the execCommand path runs before this function returns: some browsers only allow it
+   * while the click that asked for the copy is still being handled.
+   */
+  function copy(text, opts) {
+    opts = opts || {};
+    text = text === null || text === undefined ? '' : String(text);
+    var viaApi = null;
+    try {
+      var clipboard = window.navigator && window.navigator.clipboard;
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        viaApi = Promise.resolve(clipboard.writeText(text)).then(function () { return true; }, function () { return false; });
+      }
+    } catch (e) {
+      viaApi = null;
+    }
+    var copied = viaApi
+      ? viaApi.then(function (ok) { return ok || legacyCopy(text); })
+      : Promise.resolve(legacyCopy(text));
+    return copied.then(function (ok) {
+      if (ok) {
+        toast('Copied to clipboard', 'success');
+        return true;
+      }
+      toast(COPY_FAILED, 'error');
+      announce(COPY_FAILED);
+      selectField(opts.input);
+      return false;
+    }).then(null, function () { return false; });
+  }
+
+  /** A "Copy" button for a field: it reads "Copied" for 2 seconds after success; after a failure the field is selected. */
+  function copyButton(input, label, cls) {
+    var text = document.createTextNode(' Copy');
+    var btn = el('button', { cls: cls || 'btn btn-primary', attrs: { type: 'button' } }, [icon('copy', 'icon-inline'), text, srOnly(' ' + label)]);
+    var timer = null;
+    btn.addEventListener('click', function () {
+      copy(input.value, { input: input }).then(function (ok) {
+        if (!ok) return;
+        text.textContent = ' Copied';
+        window.clearTimeout(timer);
+        timer = window.setTimeout(function () { text.textContent = ' Copy'; }, 2000);
+      });
     });
+    return btn;
   }
 
   /** A read-only URL field with a copy button. */
   function copyField(id, label, value) {
     var input = el('input', { cls: 'form-control font-monospace', attrs: { id: id, type: 'text', readonly: true, value: value, 'aria-label': label } });
-    var btn = el('button', { cls: 'btn btn-primary', attrs: { type: 'button' } }, [icon('copy', 'icon-inline'), ' Copy', srOnly(' ' + label)]);
-    btn.addEventListener('click', function () { copy(input.value); });
+    if (value !== undefined && value !== null) input.value = String(value);
     input.addEventListener('focus', function () { input.select(); });
-    return el('div', { cls: 'input-group' }, [input, btn]);
+    return el('div', { cls: 'input-group' }, [input, copyButton(input, label)]);
+  }
+
+  /* ---------- installers ---------- */
+
+  var INSTALLER_STORE = 'ih-installer';
+  var INSTALLER_EVENT = 'ih:installer';
+
+  function installerEntry(key, label, scheme, pathBased) {
+    return Object.freeze({ key: key, label: label, scheme: scheme, pathBased: pathBased, handoff: 'untested' });
+  }
+
+  // In InstallerKeys.All order. scheme: the installer's "add source" link prefix, null when it has none. pathBased: the
+  // raw https URL follows the prefix (Feather, KSign); the others take it percent-encoded after "?url=". handoff: whether
+  // opening the installer from such a link was tried on a device. None has been, so every entry says 'untested'.
+  var INSTALLERS = Object.freeze([
+    installerEntry('altstore', 'AltStore', 'altstore://source?url=', false),
+    installerEntry('sidestore', 'SideStore', 'sidestore://source?url=', false),
+    installerEntry('livecontainer', 'LiveContainer', 'livecontainer://source?url=', false),
+    installerEntry('feather', 'Feather', 'feather://source/', true),
+    installerEntry('esign', 'ESign', null, false),
+    installerEntry('ksign', 'KSign', 'ksign://source/', true),
+    installerEntry('scarlet', 'Scarlet', null, false)
+  ]);
+
+  function installerGet(key) {
+    for (var i = 0; i < INSTALLERS.length; i++) if (INSTALLERS[i].key === key) return INSTALLERS[i];
+    return null;
+  }
+
+  function installerLabel(key) {
+    var entry = installerGet(key);
+    return entry ? entry.label : '';
+  }
+
+  /** The remembered installer key, or null. A stored value that is not a key is removed. Never throws. */
+  function installerPreferred() {
+    try {
+      var store = window.localStorage;
+      var value = store.getItem(INSTALLER_STORE);
+      if (value === null || value === undefined) return null;
+      if (installerGet(value)) return value;
+      store.removeItem(INSTALLER_STORE);
+    } catch (e) { /* storage unavailable or refused: nothing is remembered */ }
+    return null;
+  }
+
+  function installerChanged(key) {
+    if (typeof window.CustomEvent !== 'function') return;
+    document.dispatchEvent(new window.CustomEvent(INSTALLER_EVENT, { detail: { key: key } }));
+  }
+
+  /** Stores the installer and tells the page ('ih:installer' on document). False for an unknown key or failed storage. */
+  function installerRemember(key) {
+    if (!installerGet(key)) return false;
+    try {
+      window.localStorage.setItem(INSTALLER_STORE, key);
+    } catch (e) {
+      return false;
+    }
+    installerChanged(key);
+    return true;
+  }
+
+  function installerForget() {
+    try {
+      window.localStorage.removeItem(INSTALLER_STORE);
+    } catch (e) { /* nothing was stored */ }
+    installerChanged(null);
+  }
+
+  /** Every installer, the remembered one first. */
+  function installerOrdered() {
+    var preferred = installerGet(installerPreferred());
+    if (!preferred) return INSTALLERS.slice();
+    return [preferred].concat(INSTALLERS.filter(function (entry) { return entry !== preferred; }));
+  }
+
+  /* ---------- custom feeds: filters and URLs (mirror CustomRepoQuery and CustomRepoQueryParser) ---------- */
+
+  var FEED_MAX_LIMIT = 1000, FEED_MAX_SOURCES = 50, FEED_MAX_UPDATED_WITHIN = 365;
+  var DIGITS = /^\d+$/;
+  var UNSIGNED_DECIMAL = /^(\d+\.?\d*|\.\d+)$/;
+
+  function isUnset(value) { return value === null || value === undefined || value === ''; }
+
+  /** An array from an array or a comma-separated string. */
+  function listOf(value) {
+    if (isUnset(value)) return [];
+    return Array.isArray(value) ? value : String(value).split(',');
+  }
+
+  /** The whole number in [min, max] that a number or a string of digits stands for; NaN for anything else. */
+  function wholeNumber(value, min, max) {
+    var n = NaN;
+    if (typeof value === 'number') n = value;
+    else if (typeof value === 'string' && DIGITS.test(value.trim())) n = Number(value.trim());
+    return Number.isInteger(n) && n >= min && n <= max ? n : NaN;
+  }
+
+  /** A score from 0 to 100 rounded to 3 decimals as the server rounds it (half to even), or null when it is not one. */
+  function scoreNumber(value) {
+    var n;
+    if (typeof value === 'number') n = value;
+    else {
+      var text = String(value).trim();
+      if (text.length > 16 || !UNSIGNED_DECIMAL.test(text)) return null;
+      n = parseFloat(text);
+    }
+    if (!isFinite(n) || n < 0 || n > 100) return null;
+    var scaled = n * 1000, floor = Math.floor(scaled), rest = scaled - floor;
+    var rounded = rest > 0.5 ? floor + 1 : rest < 0.5 ? floor : (floor % 2 === 0 ? floor : floor + 1);
+    return rounded / 1000;
+  }
+
+  /** A score as the server writes it ("0.###"): at most 3 decimals, no trailing zeros. */
+  function scoreText(n) {
+    return n.toFixed(3).replace(/\.?0+$/, '');
+  }
+
+  /**
+   * Filters in one spelling: { categories: sorted unique slugs, sources: ascending unique ids, limit: 1-999 or null
+   * (1000 is the default and reads null), updatedWithin: days or null, minScore: number or null, verified: boolean,
+   * valid }. valid is false when the server would reject the request: an unknown category, an id that is not a
+   * positive whole number, more than 50 sources, or a number out of range. Such a value is left out of the result,
+   * and a result that is not valid stays so when it is normalized again.
+   */
+  function feedNormalize(filters) {
+    filters = filters || {};
+    var valid = filters.valid !== false;
+
+    var categories = [];
+    listOf(filters.categories).forEach(function (value) {
+      var text = String(value === null || value === undefined ? '' : value).trim();
+      if (!text) return;
+      var slug = categorySlug(text);
+      if (CATEGORY_SLUGS.indexOf(slug) < 0) { valid = false; return; }
+      if (categories.indexOf(slug) < 0) categories.push(slug);
+    });
+    categories.sort(); // code unit order, which is the server's ordinal order for these ASCII slugs
+
+    var sources = [];
+    listOf(filters.sources).forEach(function (value) {
+      if (typeof value === 'string' && !value.trim()) return;
+      var id = wholeNumber(value, 1, Number.MAX_SAFE_INTEGER);
+      if (isNaN(id)) { valid = false; return; }
+      if (sources.indexOf(id) < 0) sources.push(id);
+    });
+    sources.sort(function (a, b) { return a - b; });
+    if (sources.length > FEED_MAX_SOURCES) valid = false;
+
+    var limit = null;
+    if (!isUnset(filters.limit)) {
+      var l = wholeNumber(filters.limit, 1, FEED_MAX_LIMIT);
+      if (isNaN(l)) valid = false;
+      else if (l < FEED_MAX_LIMIT) limit = l;
+    }
+
+    var updatedWithin = null;
+    if (!isUnset(filters.updatedWithin)) {
+      var days = wholeNumber(filters.updatedWithin, 1, FEED_MAX_UPDATED_WITHIN);
+      if (isNaN(days)) valid = false;
+      else updatedWithin = days;
+    }
+
+    var minScore = null;
+    if (!isUnset(filters.minScore)) {
+      minScore = scoreNumber(filters.minScore);
+      if (minScore === null) valid = false;
+    }
+
+    return {
+      categories: categories,
+      sources: sources,
+      limit: limit,
+      updatedWithin: updatedWithin,
+      minScore: minScore,
+      verified: filters.verified === true || filters.verified === 'true',
+      valid: valid
+    };
+  }
+
+  function feedIsFiltered(filters) {
+    var n = feedNormalize(filters);
+    return n.categories.length > 0 || n.sources.length > 0 || n.limit !== null || n.updatedWithin !== null || n.minScore !== null || n.verified;
+  }
+
+  /**
+   * CustomRepoQuery.CanonicalPath for these filters, e.g. "categories=apps,games_limit=1000_sources=3,12": names in
+   * ordinal order, the limit always written, verified only when true. '' when the filters are not valid.
+   */
+  function feedCanonical(filters) {
+    var n = feedNormalize(filters);
+    if (!n.valid) return '';
+    var parts = [];
+    if (n.categories.length) parts.push('categories=' + n.categories.join(','));
+    parts.push('limit=' + (n.limit === null ? FEED_MAX_LIMIT : n.limit));
+    if (n.minScore !== null) parts.push('minScore=' + scoreText(n.minScore));
+    if (n.sources.length) parts.push('sources=' + n.sources.join(','));
+    if (n.updatedWithin !== null) parts.push('updatedWithin=' + n.updatedWithin);
+    if (n.verified) parts.push('verified=true');
+    return parts.join('_');
+  }
+
+  /**
+   * The feed's absolute URL on this site: /custom/{installer}.json without filters, otherwise the path form
+   * /custom/{installer}/{canonical}.json (never a query string: AltStore and SideStore drop the query when they
+   * derive a source's identity). '' for an unknown installer or filters the server would reject.
+   */
+  function feedUrl(installer, filters) {
+    if (!installerGet(installer)) return '';
+    var n = feedNormalize(filters);
+    if (!n.valid) return '';
+    var base = window.location.origin + '/custom/' + installer;
+    return feedIsFiltered(n) ? base + '/' + feedCanonical(n) + '.json' : base + '.json';
+  }
+
+  /**
+   * The builder's state from its URL parameters: { installer: key or null, filters: normalized, dropped: names }.
+   * A value the server would reject is dropped (the rest of a list is kept, and only the first 50 sources) and its
+   * parameter name is listed in dropped, so the page can say so and rewrite its URL.
+   */
+  function feedFromParams(searchParams) {
+    var p = toSearchParams(searchParams);
+    var dropped = [];
+    function raw(name) {
+      var value = p.get(name);
+      return value === null || value === undefined ? '' : String(value).trim();
+    }
+
+    var installer = null;
+    var key = raw('installer').toLowerCase();
+    if (key) {
+      if (installerGet(key)) installer = key;
+      else dropped.push('installer');
+    }
+
+    var categories = [], badCategory = false;
+    if (raw('categories')) {
+      raw('categories').split(',').forEach(function (part) {
+        var slug = part.trim().toLowerCase();
+        if (CATEGORY_SLUGS.indexOf(slug) >= 0) categories.push(slug);
+        else badCategory = true;
+      });
+    }
+    if (badCategory) dropped.push('categories');
+
+    var sources = [], badSource = false;
+    if (raw('sources')) {
+      raw('sources').split(',').forEach(function (part) {
+        var id = wholeNumber(part, 1, Number.MAX_SAFE_INTEGER);
+        if (isNaN(id)) badSource = true;
+        else if (sources.indexOf(id) < 0) sources.push(id);
+      });
+    }
+    if (sources.length > FEED_MAX_SOURCES) {
+      sources = sources.slice(0, FEED_MAX_SOURCES);
+      badSource = true;
+    }
+    if (badSource) dropped.push('sources');
+
+    function number(name, min, max) {
+      if (!raw(name)) return null;
+      var n = wholeNumber(raw(name), min, max);
+      if (!isNaN(n)) return n;
+      dropped.push(name);
+      return null;
+    }
+    var limit = number('limit', 1, FEED_MAX_LIMIT);
+    var updatedWithin = number('updatedWithin', 1, FEED_MAX_UPDATED_WITHIN);
+
+    var minScore = null;
+    if (raw('minScore')) {
+      minScore = scoreNumber(raw('minScore'));
+      if (minScore === null) dropped.push('minScore');
+    }
+
+    var verified = false;
+    var flag = raw('verified').toLowerCase();
+    if (flag === 'true' || flag === '1') verified = true;
+    else if (flag && flag !== 'false' && flag !== '0') dropped.push('verified');
+
+    return {
+      installer: installer,
+      filters: feedNormalize({ categories: categories, sources: sources, limit: limit, updatedWithin: updatedWithin, minScore: minScore, verified: verified }),
+      dropped: dropped
+    };
+  }
+
+  /** The builder's URL parameters for ui.setParams, as strings; anything not set is left out. */
+  function feedToParams(installer, filters) {
+    var n = feedNormalize(filters);
+    var out = {};
+    if (installerGet(installer)) out.installer = installer;
+    if (n.categories.length) out.categories = n.categories.join(',');
+    if (n.sources.length) out.sources = n.sources.join(',');
+    if (n.limit !== null) out.limit = String(n.limit);
+    if (n.updatedWithin !== null) out.updatedWithin = String(n.updatedWithin);
+    if (n.minScore !== null) out.minScore = scoreText(n.minScore);
+    if (n.verified) out.verified = 'true';
+    return out;
+  }
+
+  /** "/builder?sources=12,15&categories=games": the builder opened with these filters and, when known, this installer. */
+  function feedBuilderHref(filters, installer) {
+    var values = feedToParams(installer, filters);
+    var query = Object.keys(values).map(function (name) {
+      return name + '=' + encodeURIComponent(values[name]).replace(/%2C/g, ',');
+    }).join('&');
+    return '/builder' + (query ? '?' + query : '');
+  }
+
+  /**
+   * An "Add to {Installer}" link that hands the feed URL to the installer, or null when there is none to offer: the
+   * installer has no add link (ESign, Scarlet), the URL is not http(s) or carries credentials, or it is not https for
+   * Feather and KSign, which read the whole HTTPS URL after /source/ without decoding it.
+   * opts: { cls (default 'btn btn-primary btn-sm'), scope (appended as visually hidden text) }. A click remembers the installer.
+   */
+  function feedAddLink(installer, value, opts) {
+    opts = opts || {};
+    var entry = installerGet(installer);
+    if (!entry || !entry.scheme) return null;
+    var url = safeUrl(value);
+    if (!url) return null;
+    var target = new URL(url);
+    if (target.username || target.password) return null;
+    if (entry.pathBased && !url.startsWith('https://')) return null;
+    var link = el('a', { cls: opts.cls || 'btn btn-primary btn-sm', text: 'Add to ' + entry.label });
+    if (opts.scope) link.appendChild(srOnly(' (' + opts.scope + ')'));
+    // The generic DOM builder keeps href to http(s). This scheme comes from the fixed registry above.
+    link.setAttribute('href', entry.scheme + (entry.pathBased ? url : encodeURIComponent(url)));
+    link.setAttribute('data-add-installer', entry.key); // site.css gives every add link a 40 px high target
+    link.addEventListener('click', function () { installerRemember(entry.key); });
+    return link;
+  }
+
+  /** Builds an add-source link for installers with a documented import handler (see feedAddLink). */
+  function repositoryAddLink(installer, value) {
+    return feedAddLink(installer, value);
+  }
+
+  /* ---------- custom feeds: what a feed contains (HEAD and GET of the feed itself) ---------- */
+
+  var FEED_TIMEOUT_MS = 20000;
+  var FEED_EXCERPT_MAX = 4000, FEED_NAMES_MAX = 20;
+  var NO_PUBLICATION = 'No publication yet'; // the title of the 503 a feed answers before the first catalog is published
+  var FEED_ERROR_TITLES = { 400: 'Invalid request', 404: 'Not found', 429: 'Too many requests', 500: 'Server error', 503: 'Temporarily unavailable' };
+
+  /** An IH.api.ApiError (api.js is loaded before this file; looked up when called, not while loading). */
+  function apiError(status, title, detail, retryAfter, errors) {
+    var ApiError = IH.api && IH.api.ApiError;
+    if (typeof ApiError === 'function') return new ApiError(status, title, detail, retryAfter, errors);
+    var e = new Error(detail || title);
+    e.name = 'ApiError';
+    e.status = status;
+    e.title = title;
+    e.detail = detail || '';
+    e.retryAfter = retryAfter;
+    e.errors = errors || null;
+    return e;
+  }
+
+  function headerNumber(res, name) {
+    var value = res.headers.get(name);
+    return value !== null && value !== undefined && DIGITS.test(String(value).trim()) ? parseInt(String(value).trim(), 10) : null;
+  }
+
+  function feedProblem(res) {
+    var type = res.headers.get('Content-Type') || '';
+    var retryAfter = IH.api && typeof IH.api.parseRetryAfter === 'function' ? IH.api.parseRetryAfter(res.headers.get('Retry-After')) : null;
+    var body = type.indexOf('json') >= 0
+      ? Promise.resolve().then(function () { return res.json(); }).then(null, function () { return null; })
+      : Promise.resolve(null);
+    return body.then(function (problem) {
+      problem = problem && typeof problem === 'object' ? problem : {};
+      var title = typeof problem.title === 'string' && problem.title
+        ? problem.title
+        : FEED_ERROR_TITLES[res.status] || (res.status >= 500 ? 'Server error' : 'Request failed');
+      return apiError(res.status, title, typeof problem.detail === 'string' ? problem.detail : '', retryAfter, problem.errors);
+    });
+  }
+
+  /**
+   * One request for a feed of this site with a 20 second timeout and the caller's AbortSignal; no automatic retry.
+   * read(res, controller) turns a successful answer into the result (it may return a promise; the timeout covers it).
+   * Rejects with an ApiError, or with the AbortError when the caller aborted.
+   */
+  function feedRequest(method, url, signal, read) {
+    var target = safeUrl(url);
+    if (!target || new URL(target).origin !== window.location.origin) {
+      return Promise.reject(apiError(400, 'Invalid request', 'This is not a feed URL of this site.', null));
+    }
+    if (typeof window.fetch !== 'function' || typeof window.AbortController !== 'function') {
+      return Promise.reject(apiError(0, 'Network error', 'Could not reach the server. Check your connection and try again.', null));
+    }
+    var ctrl = new window.AbortController();
+    var timedOut = false;
+    var timer = window.setTimeout(function () { timedOut = true; ctrl.abort(); }, FEED_TIMEOUT_MS);
+    var forward = function () { ctrl.abort(); };
+    if (signal) {
+      if (signal.aborted) ctrl.abort();
+      else signal.addEventListener('abort', forward, { once: true });
+    }
+    function cleanup() {
+      window.clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', forward);
+    }
+    return Promise.resolve().then(function () {
+      return window.fetch(target, {
+        method: method,
+        headers: { 'Accept': 'application/json, application/problem+json' },
+        credentials: 'same-origin',
+        signal: ctrl.signal
+      });
+    }).then(function (res) {
+      if (res.ok) return read(res, ctrl);
+      return feedProblem(res).then(function (problem) { throw problem; });
+    }).then(function (value) {
+      cleanup();
+      return value;
+    }, function (err) {
+      cleanup();
+      if (err && err.name === 'ApiError') throw err;
+      if (timedOut) throw apiError(0, 'Request timed out', 'The server took too long to answer. Try again.', null);
+      if (err && err.name === 'AbortError') throw err;
+      throw apiError(0, 'Network error', 'Could not reach the server. Check your connection and try again.', null);
+    });
+  }
+
+  function feedHeaders(res) {
+    var modified = Date.parse(res.headers.get('Last-Modified') || '');
+    return {
+      entries: headerNumber(res, 'X-Entries'),
+      generation: res.headers.get('X-Generation') || null,
+      lastModified: isNaN(modified) ? null : new Date(modified),
+      bytes: headerNumber(res, 'Content-Length')
+    };
+  }
+
+  /**
+   * What a feed's headers say, from a HEAD request: { entries, generation, lastModified, bytes }, each null when the
+   * server did not send it. Rejects with an ApiError.
+   * A HEAD answer has no body, so a 503 cannot say by its title whether no catalog was published yet or the read only
+   * failed just now. Its headers can: the server sends Retry-After with the failed read and not before the first
+   * publication. A 503 with Retry-After is therefore final (the server asked for a wait, so nothing more is sent);
+   * only for a 503 without it a GET reads the problem details. If that GET succeeds instead, its headers are the
+   * answer and its body is not downloaded.
+   */
+  function feedInfo(url, signal) {
+    return feedRequest('HEAD', url, signal, feedHeaders).then(null, function (err) {
+      if (!err || err.name !== 'ApiError' || err.status !== 503 || err.title !== FEED_ERROR_TITLES[503]) throw err;
+      if (err.retryAfter !== null && err.retryAfter !== undefined) throw err; // also for a wait of 0 seconds
+      return feedRequest('GET', url, signal, function (res, ctrl) {
+        var info = feedHeaders(res);
+        ctrl.abort();
+        return info;
+      });
+    });
+  }
+
+  /** Length of text in UTF-8 bytes. */
+  function utf8Length(text) {
+    var bytes = 0;
+    for (var i = 0; i < text.length; i++) {
+      var c = text.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xFC00) === 0xDC00) { bytes += 4; i++; }
+      else bytes += 3;
+    }
+    return bytes;
+  }
+
+  /**
+   * A look into a feed, from a GET: { entries (X-Entries, else the length of its apps array, else null), bytes
+   * (Content-Length, else the size of the text), names (the first 20 app names; [] when the format has no apps
+   * array), excerpt (pretty-printed JSON, at most 4000 characters), truncated }. Rejects with an ApiError.
+   */
+  function feedPreview(url, signal) {
+    return feedRequest('GET', url, signal, function (res) {
+      return res.text().then(function (text) {
+        text = String(text === null || text === undefined ? '' : text);
+        var value = null, parsed = true;
+        try { value = JSON.parse(text); } catch (e) { parsed = false; }
+        var apps = parsed && value && Array.isArray(value.apps) ? value.apps : null;
+        var names = [];
+        for (var i = 0; apps && i < apps.length && names.length < FEED_NAMES_MAX; i++) {
+          if (apps[i] && typeof apps[i].name === 'string') names.push(apps[i].name);
+        }
+        var entries = headerNumber(res, 'X-Entries');
+        if (entries === null && apps) entries = apps.length;
+        var bytes = headerNumber(res, 'Content-Length');
+        if (bytes === null) bytes = utf8Length(text);
+        var pretty = parsed ? JSON.stringify(value, null, 2) : text;
+        var excerpt = pretty.slice(0, FEED_EXCERPT_MAX);
+        // Never end on half of a surrogate pair.
+        if (excerpt.length < pretty.length && /[\uD800-\uDBFF]$/.test(excerpt)) excerpt = excerpt.slice(0, -1);
+        return { entries: entries, bytes: bytes, names: names, excerpt: excerpt, truncated: pretty.length > FEED_EXCERPT_MAX };
+      });
+    });
+  }
+
+  /* ---------- custom feeds: the "Add to installer" block, its dialog and the compact row actions ---------- */
+
+  // Controllers of the blocks in the page, by their root element: one document listener keeps every block and row in
+  // step with the remembered installer, however many rows a list has.
+  var feedControllers = new WeakMap();
+  var feedListening = false;
+
+  function feedSync(key) {
+    feedDialogsRetire(null); // dialogs of rows that are gone are not kept in step: they are removed
+    var nodes = document.querySelectorAll('.feed-panel, .feed-quick');
+    for (var i = 0; i < nodes.length; i++) {
+      var controller = feedControllers.get(nodes[i]);
+      if (controller) controller.sync(key);
+    }
+  }
+
+  function feedListen() {
+    if (feedListening) return;
+    feedListening = true;
+    document.addEventListener(INSTALLER_EVENT, function (ev) {
+      feedSync(ev && ev.detail ? ev.detail.key : null);
+    });
+    // A page restored from the back-forward cache did not hear the event of the page the reader came back from, where
+    // another installer may have been chosen: its blocks and rows are put in step with what is stored now.
+    window.addEventListener('pageshow', function (ev) {
+      if (ev && ev.persisted) feedSync(installerPreferred());
+    });
+  }
+
+  function entriesText(n) {
+    return 'This feed contains ' + n + ' app entr' + (n === 1 ? 'y' : 'ies') + '.';
+  }
+
+  /**
+   * Added to the "empty" line of a feed limited to chosen sources: the two export rules that can leave such a feed
+   * empty while the source's page lists apps. A feed carries one link per version (the catalog's preferred one), and
+   * nothing from a source Offline longer than the freshness window. '' for a feed with no source filter. A caller
+   * that knows the source lists no apps passes emptyNote: false to the block, since neither rule is the reason then.
+   */
+  var FEED_EMPTY_SOURCES_NOTE = ' A feed carries one link per version, so a version that another source also lists can appear under that source instead. A source that has been offline for a long time is left out of feeds.';
+  function feedEmptyNote(filters) {
+    var sources = feedNormalize(filters).sources;
+    return sources && sources.length ? FEED_EMPTY_SOURCES_NOTE : '';
+  }
+
+  /**
+   * The block behind ui.feeds.panel and ui.feeds.dialog: { node, render(), sync(key), setLive(on) }.
+   * render() rebuilds the installer-dependent parts and checks the feed once; a block that is not live (its dialog is
+   * closed) only notes an installer change and renders when it is shown.
+   */
+  function feedPanelController(opts) {
+    opts = opts || {};
+    var prefix = String(opts.idPrefix || 'feed');
+    var filters = feedNormalize(opts.filters);
+    var scope = opts.scope ? String(opts.scope) : 'published apps';
+    var current = installerGet(opts.installer) ? opts.installer : (installerPreferred() || INSTALLERS[0].key);
+    var live = true;
+    var addLink = null;
+    var pending = null, checks = 0;
+
+    var select = el('select', { cls: 'form-select', attrs: { id: prefix + '-installer', 'data-feed-installer': true } },
+      INSTALLERS.map(function (entry) { return el('option', { attrs: { value: entry.key }, text: entry.label }); }));
+    select.value = current;
+    var action = el('div', { cls: 'feed-action' });
+    var help = el('p', { cls: 'feed-help' });
+    var input = el('input', { cls: 'form-control font-monospace', attrs: { id: prefix + '-url', type: 'text', readonly: true, 'data-feed-url': true } });
+    input.addEventListener('focus', function () { input.select(); });
+    var copyBtn = copyButton(input, 'feed URL', 'btn btn-outline-primary');
+    copyBtn.setAttribute('data-feed-copy', '');
+    var count = opts.count === false ? null : el('p', { cls: 'feed-count d-none', attrs: { 'data-feed-count': true, role: 'status', 'aria-live': 'polite' } });
+    var untested = el('p', {
+      cls: 'feed-untested',
+      text: 'Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone.'
+    });
+    var json = el('a', { attrs: { target: '_blank', rel: 'noopener noreferrer nofollow', 'data-feed-json': true } },
+      ['Open feed JSON', ' ', icon('external-link', 'icon-inline'), srOnly('(opens in a new tab)')]);
+    var builder = opts.builderLink === false ? null : el('a', { attrs: { 'data-feed-builder': true }, text: 'Customize in builder' });
+
+    var node = el('div', { cls: 'feed-panel', attrs: { id: prefix + '-panel' } }, [
+      el('p', { cls: 'feed-scope', text: 'Adds a feed with ' + scope + ' to your installer. It does not install an app.' }),
+      el('div', { cls: 'feed-field' }, [el('label', { cls: 'form-label', attrs: { for: prefix + '-installer' }, text: 'Installer' }), select]),
+      action,
+      help,
+      el('div', { cls: 'feed-field' }, [
+        el('label', { cls: 'form-label', attrs: { for: prefix + '-url' }, text: 'Feed URL' }),
+        el('div', { cls: 'feed-url' }, [input, copyBtn])
+      ]),
+      count,
+      untested,
+      el('p', { cls: 'feed-links' }, [json, builder])
+    ]);
+
+    function setCount(state, text) {
+      if (!count) return;
+      count.setAttribute('data-state', state);
+      count.textContent = text;
+      count.classList.toggle('d-none', !text);
+    }
+
+    /** One HEAD of the feed. A check that was overtaken (installer changed, shown again) is aborted and ignored. */
+    function check() {
+      if (pending) pending.abort();
+      pending = null;
+      var mine = ++checks;
+      if (!count) return;
+      var url = input.value;
+      if (!url || typeof window.AbortController !== 'function') { setCount('none', ''); return; }
+      setCount('checking', 'Checking this feed…');
+      var ctrl = pending = new window.AbortController();
+      feedInfo(url, ctrl.signal).then(function (info) {
+        if (mine !== checks) return;
+        pending = null;
+        if (info.entries === null) { setCount('unknown', ''); return; } // the count was not sent: say nothing, not zero
+        if (info.entries === 0) {
+          setCount('empty', 'This feed is currently empty. Some installers reject an empty feed.' + (opts.emptyNote === false ? '' : feedEmptyNote(filters)));
+          if (addLink) { addLink.classList.remove('btn-primary'); addLink.classList.add('btn-outline-primary'); }
+          return;
+        }
+        setCount('ok', entriesText(info.entries));
+      }, function (err) {
+        if (mine !== checks) return;
+        pending = null;
+        if (err && err.name === 'AbortError') { setCount('none', ''); return; }
+        setCount('error', err && err.status === 503 && err.title === NO_PUBLICATION
+          ? 'No catalog has been published yet.'
+          : 'Could not check this feed right now.');
+      });
+    }
+
+    function render() {
+      var entry = installerGet(current);
+      var url = feedUrl(current, filters);
+      action.textContent = '';
+      addLink = url ? feedAddLink(current, url, { cls: 'btn btn-primary feed-add', scope: scope }) : null;
+      if (addLink) {
+        addLink.setAttribute('data-feed-add', '');
+        action.appendChild(addLink);
+      } else if (!url) {
+        action.appendChild(el('p', { cls: 'feed-invalid', text: 'These filters do not make a feed. Change them in the builder.' }));
+      } else if (entry.scheme) {
+        // The installer has an add link, but not for this address (Feather and KSign only take https).
+        action.appendChild(el('p', { cls: 'feed-no-link', text: 'An add link for ' + entry.label + ' needs an https address. Copy the URL and add it in ' + entry.label + '.' }));
+      } else {
+        action.appendChild(el('p', { cls: 'feed-no-link', text: entry.label + ' has no add link. Copy the URL and add it in ' + entry.label + '.' }));
+      }
+
+      help.textContent = '';
+      if (addLink) help.appendChild(document.createTextNode('Nothing opened? Copy the URL and add it in ' + entry.label + '. '));
+      var steps = el('a', { text: 'Steps for ' + entry.label });
+      steps.setAttribute('href', '/install#install-' + entry.key);
+      help.appendChild(steps);
+      untested.classList.toggle('d-none', !addLink);
+
+      input.value = url;
+      copyBtn.disabled = !url;
+      if (url) json.setAttribute('href', url);
+      else json.removeAttribute('href');
+      if (builder) builder.setAttribute('href', feedBuilderHref(filters, current));
+      refreshIcons();
+      check();
+    }
+
+    select.addEventListener('change', function () {
+      if (!installerGet(select.value)) return;
+      current = select.value;
+      installerRemember(current);
+      render();
+    });
+
+    var controller = {
+      node: node,
+      render: render,
+      /** Follows the installer another control just remembered. */
+      sync: function (key) {
+        if (!installerGet(key) || key === current) return;
+        current = key;
+        select.value = key;
+        if (live) render();
+      },
+      setLive: function (on) {
+        live = !!on;
+        if (!live && pending) { pending.abort(); pending = null; checks++; }
+      }
+    };
+    feedControllers.set(node, controller);
+    feedListen();
+    return controller;
+  }
+
+  /**
+   * The "Add to installer" block for a feed. opts: { filters, scope, idPrefix, installer?, builderLink?, count? }.
+   * scope completes "Adds a feed with …"; idPrefix must be unique in the page. The feed is checked once now and after
+   * each installer change.
+   */
+  function feedPanel(opts) {
+    var controller = feedPanelController(opts);
+    controller.render();
+    return controller.node;
+  }
+
+  var DIALOG_FAILED = 'This dialog could not be opened. Reload the page and try again.';
+
+  // The feed dialogs that have a modal in the document. Their ids come from idPrefix, and a list page builds its rows
+  // again with the same prefixes, so a dialog must not outlive the control that opens it (see feedDialogsRetire).
+  var feedDialogs = [];
+
+  /**
+   * Before a dialog is built, and when the remembered installer changes: removes the dialog of every control that left
+   * the page, and any other dialog with the given idPrefix. Two elements with one id would make the new dialog's
+   * labels and title name the older, hidden ones, and the closed dialog of a row that is gone would stay in the
+   * document for the rest of the visit. A dialog that is open at that moment is removed when it has closed.
+   */
+  function feedDialogsRetire(prefix) {
+    feedDialogs.slice().forEach(function (entry) {
+      if (entry.prefix === prefix || entry.orphaned()) entry.retire();
+    });
+  }
+
+  /**
+   * The same block in a dialog, built on the first show(). Like the report dialog it is opened from script, so it
+   * remembers the element that had focus and returns focus there when it closes (WCAG 2.4.3). show(opener) names
+   * that element instead: Safari does not focus a button when it is clicked.
+   * The dialog is kept between shows while its opener is in the page. It is disposed and removed when its opener has
+   * left the page, or when another dialog with the same idPrefix is built; a later show() builds it again.
+   * Without Bootstrap's script (it did not load) show() builds and requests nothing and says so in a toast.
+   */
+  function feedDialog(opts) {
+    opts = opts || {};
+    var prefix = String(opts.idPrefix || 'feed-dialog');
+    var controller = null, modal = null, bsModal = null, opener = null;
+    var returnTo = null;  // the opener of the last show(), kept after closing: when it has left the page, so may the dialog
+    var open = false;     // from show() until 'hidden.bs.modal': Bootstrap is still working on the modal
+    var doomed = false;   // retired while open: removed as soon as it has closed
+
+    function destroy() {
+      var at = feedDialogs.indexOf(entry);
+      if (at >= 0) feedDialogs.splice(at, 1);
+      if (!modal) return;
+      controller.setLive(false);
+      if (typeof bsModal.dispose === 'function') bsModal.dispose();
+      if (modal.parentNode) modal.parentNode.removeChild(modal);
+      controller = modal = bsModal = returnTo = null;
+      open = doomed = false;
+    }
+
+    var entry = {
+      prefix: prefix,
+      orphaned: function () { return !!returnTo && !document.contains(returnTo); },
+      /** A Modal is never disposed while it is shown or closing (its transition still uses it): then it goes on closing. */
+      retire: function () {
+        if (open) doomed = true;
+        else destroy();
+      }
+    };
+
+    function build() {
+      feedDialogsRetire(prefix);
+      controller = feedPanelController({
+        filters: opts.filters, scope: opts.scope, idPrefix: prefix, installer: opts.installer, builderLink: opts.builderLink, count: opts.count,
+        emptyNote: opts.emptyNote
+      });
+      var titleId = prefix + '-title';
+      modal = el('div', { cls: 'modal fade feed-dialog', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
+        el('div', { cls: 'modal-dialog modal-dialog-centered modal-fullscreen-sm-down' }, [
+          el('div', { cls: 'modal-content' }, [
+            el('div', { cls: 'modal-header' }, [
+              el('h2', { cls: 'modal-title h5', attrs: { id: titleId }, text: 'Add to your installer' }),
+              el('button', { cls: 'btn-close', attrs: { type: 'button', 'data-bs-dismiss': 'modal', 'aria-label': 'Close' } })
+            ]),
+            el('div', { cls: 'modal-body' }, [controller.node]),
+            el('div', { cls: 'modal-footer' }, [
+              el('button', { cls: 'btn btn-outline-secondary', attrs: { type: 'button', 'data-bs-dismiss': 'modal' }, text: 'Close' })
+            ])
+          ])
+        ])
+      ]);
+      document.body.appendChild(modal);
+      bsModal = new window.bootstrap.Modal(modal); // show() has checked that it is there
+      feedDialogs.push(entry);
+      modal.addEventListener('hidden.bs.modal', function () {
+        open = false;
+        controller.setLive(false);
+        var target = opener;
+        opener = null;
+        if (target && target !== document.body && document.contains(target) && typeof target.focus === 'function') target.focus();
+        if (doomed || entry.orphaned()) destroy();
+      });
+    }
+
+    return {
+      show: function (from) {
+        var bs = window.bootstrap;
+        if (!bs || typeof bs.Modal !== 'function') {
+          // Nothing is built, so nothing half-made is left for the next attempt, and the feed is not requested.
+          toast(DIALOG_FAILED, 'error');
+          announce(DIALOG_FAILED);
+          return;
+        }
+        if (doomed) return; // still on screen or closing, and replaced by another dialog: the next show() builds anew
+        opener = returnTo = from && from.nodeType === 1 ? from : document.activeElement;
+        if (!modal) build();
+        open = true;
+        controller.setLive(true);
+        controller.render();
+        bsModal.show();
+      }
+    };
+  }
+
+  /**
+   * Compact feed actions for a row (div.feed-quick). opts: { filters, scope, name, idPrefix, direct }.
+   * With direct and a remembered installer that has an add link: "Add to {Installer}" plus "More"; otherwise one
+   * "Add feed" button. The button opens ui.feeds.dialog. The row follows the remembered installer ('ih:installer').
+   */
+  function feedQuick(opts) {
+    opts = opts || {};
+    var prefix = String(opts.idPrefix || 'feed-quick');
+    var name = opts.name ? String(opts.name) : '';
+    var label = document.createTextNode('');
+    var hidden = srOnly('');
+    var more = el('button', { cls: 'btn btn-outline-primary btn-sm', attrs: { type: 'button', 'data-feed-more': true, 'aria-haspopup': 'dialog' } }, [label, hidden]);
+    var node = el('div', { cls: 'feed-quick' }, [more]);
+    var link = null, shown;
+    var dialog = null;
+
+    more.addEventListener('click', function () {
+      dialog = dialog || feedDialog({ filters: opts.filters, scope: opts.scope, idPrefix: prefix + '-dialog', emptyNote: opts.emptyNote });
+      dialog.show(more);
+    });
+
+    /** Keeps the "More"/"Add feed" button (a dialog may return focus to it) and replaces the link only when it changes. */
+    function render() {
+      var preferred = opts.direct === true ? installerGet(installerPreferred()) : null;
+      var key = preferred && preferred.scheme ? preferred.key : null;
+      if (key === shown) return;
+      var next = key ? feedAddLink(key, feedUrl(key, opts.filters), { cls: 'btn btn-primary btn-sm', scope: name || opts.scope }) : null;
+      if (link) node.removeChild(link);
+      link = next;
+      shown = next ? key : null;
+      if (link) {
+        link.setAttribute('data-feed-add', '');
+        node.insertBefore(link, more);
+      }
+      label.textContent = link ? 'More' : 'Add feed';
+      hidden.textContent = !name ? '' : link ? ' ways to add ' + name : ': ' + name;
+      more.className = link ? 'btn btn-outline-secondary btn-sm' : 'btn btn-outline-primary btn-sm';
+    }
+
+    render();
+    feedControllers.set(node, { sync: render });
+    feedListen();
+    return node;
+  }
+
+  /* ---------- choosing among variants and comparing hashes ---------- */
+
+  /**
+   * The variant to show first: the one with wantedId when it exists; otherwise publisher-verified ones first, then
+   * unmodified builds without a channel, then the one most sources list, then the newest release, then the lowest id.
+   * null for an empty list.
+   */
+  function pickVariant(variants, wantedId) {
+    if (!Array.isArray(variants) || !variants.length) return null;
+    if (!isUnset(wantedId)) {
+      for (var i = 0; i < variants.length; i++) if (String(variants[i].id) === String(wantedId)) return variants[i];
+    }
+    function plain(v) { return v.modification !== 'Modified' && isUnset(v.channel) ? 0 : 1; }
+    function sources(v) { return Array.isArray(v.sourceIds) ? v.sourceIds.length : 0; }
+    function released(v) { var d = toDate(v.latestReleaseDate); return d ? d.getTime() : -Infinity; }
+    function order(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    return variants.slice().sort(function (a, b) {
+      return order(a.verified === true ? 0 : 1, b.verified === true ? 0 : 1)
+        || order(plain(a), plain(b))
+        || order(sources(b), sources(a))
+        || order(released(b), released(a))
+        || order(Number(a.id), Number(b.id));
+    })[0];
+  }
+
+  /**
+   * Whether the links of one version name the same file: 'unknown' with fewer than two links or any link without a
+   * SHA-256; otherwise 'claimed-same' / 'claimed-differ', or 'observed-same' / 'observed-differ' when Sideload observed
+   * every hash itself. Hashes are compared without regard to case.
+   */
+  function hashAgreement(downloads) {
+    if (!Array.isArray(downloads) || downloads.length < 2) return 'unknown';
+    var hashes = [];
+    var observed = true;
+    for (var i = 0; i < downloads.length; i++) {
+      var d = downloads[i] || {};
+      if (typeof d.sha256 !== 'string' || !d.sha256.trim()) return 'unknown';
+      hashes.push(d.sha256.trim().toLowerCase());
+      if (d.sha256Observed !== true) observed = false;
+    }
+    var same = hashes.every(function (h) { return h === hashes[0]; });
+    return (observed ? 'observed-' : 'claimed-') + (same ? 'same' : 'differ');
   }
 
   /* ---------- report dialog (POST /api/v1/reports) ---------- */
@@ -678,6 +1744,27 @@
     });
   }
 
+  /* ---------- sticky action bars ---------- */
+
+  /**
+   * Keeps --ih-sticky-actions-h at the real height of the page's .sticky-actions bar. The bar grows when its buttons
+   * wrap on a narrow screen, and the room that .has-sticky-actions reserves (page padding, scroll padding for focused
+   * controls, toasts) must always clear it. A hidden bar leaves the stylesheet's default in place.
+   */
+  function initStickyActions() {
+    if (typeof window.ResizeObserver !== 'function') return;
+    var bars = document.querySelectorAll('.sticky-actions');
+    if (!bars.length) return;
+    var root = document.documentElement;
+    var observer = new window.ResizeObserver(function () {
+      var height = 0;
+      for (var i = 0; i < bars.length; i++) height = Math.max(height, Math.ceil(bars[i].getBoundingClientRect().height));
+      if (height > 0) root.style.setProperty('--ih-sticky-actions-h', height + 'px');
+      else root.style.removeProperty('--ih-sticky-actions-h');
+    });
+    for (var j = 0; j < bars.length; j++) observer.observe(bars[j]);
+  }
+
   IH.ui = {
     el: el,
     icon: icon,
@@ -689,6 +1776,7 @@
     externalLink: externalLink,
     appIcon: appIcon,
     time: time,
+    exactTime: exactTime,
     announce: announce,
     toast: toast,
     busy: busy,
@@ -706,15 +1794,54 @@
     verifiedBadge: verifiedBadge,
     statusBadge: statusBadge,
     trustBadge: trustBadge,
+    rightsBadge: rightsBadge,
+    labelLegend: labelLegend,
+    modificationLabel: modificationLabel,
+    channelLabel: channelLabel,
     qualityText: qualityText,
     appCard: appCard,
     categorySlug: categorySlug,
     params: params,
     setParams: setParams,
     idFromPath: idFromPath,
+    sourcesState: {
+      read: sourcesStateRead,
+      remember: sourcesStateRemember,
+      returnHref: sourcesStateReturnHref
+    },
     copy: copy,
     copyField: copyField,
+    installers: {
+      all: INSTALLERS,
+      get: installerGet,
+      label: installerLabel,
+      preferred: installerPreferred,
+      remember: installerRemember,
+      forget: installerForget,
+      ordered: installerOrdered
+    },
+    feeds: {
+      MAX_LIMIT: FEED_MAX_LIMIT,
+      MAX_SOURCES: FEED_MAX_SOURCES,
+      MAX_UPDATED_WITHIN: FEED_MAX_UPDATED_WITHIN,
+      normalize: feedNormalize,
+      isFiltered: feedIsFiltered,
+      canonical: feedCanonical,
+      url: feedUrl,
+      fromParams: feedFromParams,
+      toParams: feedToParams,
+      builderHref: feedBuilderHref,
+      addLink: feedAddLink,
+      info: feedInfo,
+      emptyNote: feedEmptyNote,
+      preview: feedPreview,
+      panel: feedPanel,
+      dialog: feedDialog,
+      quick: feedQuick
+    },
     repositoryAddLink: repositoryAddLink,
+    pickVariant: pickVariant,
+    hashAgreement: hashAgreement,
     reportDialog: reportDialog
   };
   IH.fmt = fmt;
@@ -722,6 +1849,7 @@
   $(function () {
     initTheme();
     initNav();
+    initStickyActions();
     refreshIcons();
   });
 })(window, document, window.jQuery);

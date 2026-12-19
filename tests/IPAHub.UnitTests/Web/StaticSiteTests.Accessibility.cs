@@ -209,8 +209,8 @@ public sealed partial class StaticSiteTests
     public void Source_copy_button_copies_the_full_url_including_its_query()
     {
         var js = Asset("js/pages/source.js");
-        Assert.Contains("ui.copyField('source-url', 'Source URL', ui.safeUrl(s.url) || '')", js, StringComparison.Ordinal);
-        Assert.DoesNotContain("copyField('source-url', 'Source URL', ui.displayUrl", js, StringComparison.Ordinal);
+        Assert.Contains("ui.copyField('source-url', name, ui.safeUrl(s.url) || '')", js, StringComparison.Ordinal);
+        Assert.DoesNotContain("ui.displayUrl(s.url", js, StringComparison.Ordinal);
     }
 
     /// <summary>The focus behaviour itself is run in SiteScriptBehaviourTests; this only checks every paged list uses it.</summary>

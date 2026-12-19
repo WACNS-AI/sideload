@@ -15,10 +15,10 @@
   <meta property="og:description" content="How Sideload approves sources, handles rights, reports, takedowns and appeals, and what data it keeps.">
   <meta property="og:url" content="https://sideload.wacns.com/transparency">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
-  <script src="/js/theme-init.js"></script>
+  <script src="/js/theme-init.js?v=20261220"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="/shared/css/tokens.css">
-  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/css/site.css?v=20261220">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
 </head>
 <body>
@@ -71,7 +71,7 @@
 
         <h2 id="privacy">Privacy notice</h2>
         <ul>
-          <li><strong>No tracking cookies.</strong> The public site sets no advertising or analytics cookies and loads no third-party scripts or fonts. Your theme choice is kept in your browser's local storage and never sent to the server.</li>
+          <li><strong>No tracking cookies.</strong> The public site sets no advertising or analytics cookies and loads no third-party scripts or fonts. Your theme choice and, if you pick one, your installer are kept in your browser's local storage. The Sources page keeps your last filters, scroll position and builder selection in session storage for the open tab. No cookie carries these values and they are not uploaded as stored values. What they describe is part of the addresses your browser requests: the installer you chose and a feed's filters are in that feed's address (for example <code>/custom/sidestore/limit=1000_sources=12.json</code>), which a page with an Add to installer block requests once to count the feed's entries, and your Sources filters and selected sources are in page and API addresses.</li>
           <li><strong>Request logs.</strong> The server logs each request's method, path, status code, duration and a random correlation ID. Query strings are not logged. Your IP address is used for rate limiting.</li>
           <li><strong>Reports and submissions.</strong> We store what you type (message, URL, note) and, only if you give it, your contact. Reports also store a one-way hash identifying the reporter, used to limit abuse.</li>
           <li><strong>Third parties.</strong> App icons and screenshots are loaded from the publishers' servers without sending a referrer. Download links take you to the publishers' servers, which have their own policies.</li>
@@ -125,8 +125,8 @@
   <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/shared/js/visual-viewport.js"></script>
   <script src="/lib/lucide/lucide.min.js"></script>
-  <script src="/js/api.js"></script>
-  <script src="/js/ui.js"></script>
-  <script src="/js/pages/transparency.js"></script>
+  <script src="/js/api.js?v=20261220"></script>
+  <script src="/js/ui.js?v=20261220"></script>
+  <script src="/js/pages/transparency.js?v=20261220"></script>
 </body>
 </html>

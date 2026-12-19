@@ -1,0 +1,71 @@
+/* Install instructions (/install). Page-only styles: every class here starts with "ins-" and every colour is a
+   var(--ih-*) token; shared components (buttons, panels, copy fields) are styled in site.css. */
+
+/* Links in the introduction: a box as tall as the line (24 px), not just as tall as the letters. */
+.ins-link { display: inline-block; }
+
+/* The installers list at the top: tap targets taller than the line. */
+.ins-toc a { display: inline-block; padding-block: .25rem; }
+
+/* "Showing {Installer} first because you chose it on this device." + Change. The paragraph is a status region and
+   stays in the page (with no height) while it is empty, so a later change is announced. */
+.ins-note { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; }
+.ins-note-text { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ins-note-on {
+  margin-bottom: 1rem;
+  padding: .625rem .875rem;
+  border: 1px solid var(--ih-border);
+  border-radius: var(--ih-radius);
+  background: var(--ih-surface-2);
+  color: var(--ih-text);
+}
+.ins-note-on > .ins-note-text { flex: 1 1 14rem; }
+.ins-change {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding-inline: .875rem;
+}
+
+/* Section heading: the "Your installer" marker sits beside the name and wraps under it when there is no room. */
+.ins-title { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; overflow-wrap: anywhere; }
+.ins-yours {
+  display: inline-flex;
+  align-items: center;
+  padding: .125rem .5rem;
+  border: 1px solid var(--ih-primary);
+  border-radius: 999px;
+  background: var(--ih-surface-2);
+  color: var(--ih-text);
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.ins-preferred { border-color: var(--ih-primary); box-shadow: 0 0 0 1px var(--ih-primary), var(--ih-shadow); }
+
+/* The slot keeps the height of what will fill it while loading, so sections below do not jump when it arrives. */
+.ins-slot { min-width: 0; }
+.ins-slot[aria-busy="true"] { min-height: 4.5rem; }
+.ins-slot-link[aria-busy="true"] { min-height: 7.75rem; }
+
+/* "Add to {Installer}": 44 px high; full width on phones, as wide as its text from 576 px. */
+.ins-add { margin-top: .5rem; }
+.ins-add > a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 576px) {
+  .ins-add > a { display: inline-flex; width: auto; padding-inline: 1.25rem; }
+}
+
+/* "Build a filtered {Installer} feed": a link on a line of its own, so it gets a taller tap target. */
+.ins-more > a { display: inline-block; padding-block: .25rem; }

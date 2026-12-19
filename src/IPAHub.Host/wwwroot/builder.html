@@ -15,11 +15,12 @@
   <meta property="og:description" content="Build a custom repository URL for your installer with the categories, sources and filters you want.">
   <meta property="og:url" content="https://sideload.wacns.com/builder">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
-  <script src="/js/theme-init.js"></script>
+  <script src="/js/theme-init.js?v=20261220"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="/shared/css/tokens.css">
-  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/css/site.css?v=20261220">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
+  <link rel="stylesheet" href="/css/pages/builder.css?v=20261220">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -40,20 +41,21 @@
     </div>
   </header>
   <main id="main" tabindex="-1">
-    <div class="container-xxl">
+    <div class="container-xxl bld-page">
       <div class="page-head">
         <h1>Repository builder</h1>
-        <p>Choose an installer and filters to get a repository URL that only contains what you want. The URL is generated live from the current catalog.</p>
+        <p>Choose an installer and filters to get a feed URL that only contains what you want. The URL is generated live from the current catalog, and this page's address keeps your choices, so you can bookmark or share it.</p>
       </div>
       <div class="alert alert-warning small" role="note">
         <strong>Not yet tested on real devices.</strong> Each export is generated for its installer's repository format, but importing it into that installer has not been verified on a real device yet.
       </div>
+      <div id="builder-note" class="bld-note" role="status"></div>
       <div class="row g-4">
         <div class="col-12 col-lg-7">
-          <form id="builder-form" class="panel" novalidate aria-label="Repository options">
+          <form id="builder-form" class="panel" novalidate autocomplete="off" aria-label="Repository options">
             <div class="mb-3">
               <label class="form-label fw-semibold" for="b-installer">Installer</label>
-              <select class="form-select" id="b-installer" name="installer">
+              <select class="form-select" id="b-installer" name="installer" aria-describedby="b-installer-help">
                   <option value="altstore">AltStore</option>
                   <option value="sidestore">SideStore</option>
                   <option value="livecontainer">LiveContainer</option>
@@ -62,22 +64,25 @@
                   <option value="ksign">KSign</option>
                   <option value="scarlet">Scarlet</option>
               </select>
+              <div id="b-installer-help" class="form-text">Changing this also sets the installer that Sideload offers first in this browser.</div>
             </div>
-            <fieldset class="mb-3">
+            <fieldset class="mb-3" aria-describedby="b-categories-help">
               <legend class="form-label fw-semibold fs-6">Categories</legend>
-              <p class="form-text mt-0">None selected means all categories.</p>
-              <div id="category-options" class="option-box" aria-busy="true"></div>
+              <p id="b-categories-help" class="form-text mt-0">None selected means all categories.</p>
+              <div id="category-options" class="option-box bld-options" aria-busy="true"></div>
             </fieldset>
             <fieldset class="mb-3" aria-describedby="b-sources-help b-sources-error">
               <legend class="form-label fw-semibold fs-6">Sources <span id="source-count" class="fw-normal text-body-secondary small"></span></legend>
-              <p id="b-sources-help" class="form-text mt-0">Up to 50 sources. None selected means all approved sources.</p>
-              <div class="d-flex gap-2 mb-2">
+              <p id="b-sources-help" class="form-text mt-0">Up to 50 sources. None selected means all approved sources. Selected sources stay listed while you filter.</p>
+              <div class="bld-source-tools">
                 <label class="visually-hidden" for="source-filter">Filter the source list</label>
-                <input id="source-filter" class="form-control form-control-sm" type="search" placeholder="Filter sources" autocomplete="off">
-                <button id="clear-sources" class="btn btn-outline-secondary btn-sm text-nowrap" type="button">Clear</button>
+                <input id="source-filter" class="form-control bld-filter" type="search" placeholder="Filter sources" autocomplete="off" aria-describedby="source-filter-status">
+                <button id="clear-sources" class="btn btn-outline-secondary text-nowrap bld-btn" type="button">Clear<span class="visually-hidden"> the source selection</span></button>
               </div>
-              <div id="source-options" class="option-box" aria-busy="true"></div>
+              <p id="source-filter-status" class="form-text bld-filter-status" role="status"></p>
+              <div id="source-options" class="option-box bld-options" aria-busy="true"></div>
               <div id="b-sources-error" class="invalid-feedback">Select at most 50 sources, or clear the selection to include all approved sources.</div>
+              <div id="builder-legend" class="bld-legend"></div>
             </fieldset>
             <div class="row g-3">
               <div class="col-12 col-md-4">
@@ -107,31 +112,53 @@
                 </select>
               </div>
               <div class="col-12">
-                <div class="form-check">
-                  <input class="form-check-input" type="checkbox" id="b-verified" name="verified" value="true">
-                  <label class="form-check-label" for="b-verified">Publisher verified only (provenance, not a security check)</label>
+                <div class="bld-option">
+                  <input class="form-check-input bld-check" type="checkbox" id="b-verified" name="verified" value="true">
+                  <label class="form-check-label bld-option-label" for="b-verified">Publisher verified only (provenance, not a security check)</label>
                 </div>
+              </div>
+              <div class="col-12 bld-reset">
+                <button id="reset-builder" class="btn btn-outline-secondary bld-btn" type="button">Reset all</button>
+                <span id="reset-builder-help" class="form-text bld-reset-help">Clears every filter. The installer stays as it is.</span>
               </div>
             </div>
           </form>
         </div>
         <div class="col-12 col-lg-5">
-          <section class="panel output-panel" aria-labelledby="output-title">
+          <section class="panel output-panel bld-output" aria-labelledby="output-title">
             <h2 id="output-title" class="section-title">Your repository URL</h2>
+            <div id="selection-summary" class="bld-summary">
+              <p id="selection-text" class="bld-summary-text" role="status" tabindex="-1"></p>
+              <div id="selection-chips" class="chip-row bld-chips"></div>
+            </div>
             <div id="custom-url-slot"></div>
             <p id="custom-url-error" class="invalid-feedback">Fix the highlighted options to get a repository URL.</p>
-            <p class="form-text">This repository updates as the catalog changes.</p>
-            <div class="d-flex flex-wrap gap-2">
-              <div id="custom-add" class="d-flex"></div>
-              <a id="custom-open" class="btn btn-outline-secondary btn-sm" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Preview JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
+            <p id="custom-count" class="small bld-count" role="status"></p>
+            <div class="bld-actions">
+              <div id="custom-add" class="bld-add"></div>
+              <button id="custom-preview-btn" class="btn btn-outline-secondary bld-btn" type="button">Preview</button>
+              <a id="custom-open" class="btn btn-outline-secondary bld-btn" href="/custom/altstore.json" target="_blank" rel="noopener noreferrer nofollow">Open full JSON<span class="visually-hidden"> (opens in a new tab)</span></a>
             </div>
+            <p id="custom-fallback" class="form-text bld-fallback"></p>
+            <p class="form-text mb-0">Adding this URL adds a feed to your installer. It does not install an app. The feed updates as the catalog changes.</p>
           </section>
         </div>
+      </div>
+      <section id="custom-preview" class="panel bld-preview d-none" aria-labelledby="custom-preview-title">
+        <h2 id="custom-preview-title" class="section-title" tabindex="-1">Feed preview</h2>
+        <div id="custom-preview-body" class="bld-preview-body"></div>
+        <pre id="custom-preview-json" class="bld-json d-none" tabindex="0" role="region" aria-label="Feed JSON excerpt"></pre>
+        <p id="custom-preview-truncated" class="form-text d-none">Excerpt truncated. Use “Open full JSON” to see the whole file.</p>
+      </section>
+      <div id="builder-bar" class="sticky-actions bld-bar d-lg-none" role="group" aria-label="Feed actions">
+        <div id="bar-add" class="bld-add"></div>
+        <button id="bar-copy" class="btn btn-outline-primary btn-sm bld-btn" type="button">Copy<span class="visually-hidden"> the feed URL</span></button>
+        <button id="bar-preview" class="btn btn-outline-secondary btn-sm bld-btn" type="button">Preview<span class="visually-hidden"> the feed</span></button>
       </div>
       <section class="section" aria-labelledby="static-title">
         <h2 id="static-title">Ready-made repositories</h2>
         <p class="text-body-secondary">Static files from the current publication. They are cached and change only when a new catalog is published.</p>
-        <div id="repositories" class="repo-list" aria-busy="true"></div>
+        <div id="repositories" class="bld-repos" aria-busy="true"></div>
       </section>
     </div>
   </main>
@@ -169,8 +196,8 @@
   <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/shared/js/visual-viewport.js"></script>
   <script src="/lib/lucide/lucide.min.js"></script>
-  <script src="/js/api.js"></script>
-  <script src="/js/ui.js"></script>
-  <script src="/js/pages/builder.js"></script>
+  <script src="/js/api.js?v=20261220"></script>
+  <script src="/js/ui.js?v=20261220"></script>
+  <script src="/js/pages/builder.js?v=20261220"></script>
 </body>
 </html>

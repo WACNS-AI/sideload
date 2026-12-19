@@ -44,6 +44,8 @@ public sealed class ThemeToggleTests(BrowserFixture browser)
         await s.Page.Locator("header .theme-toggle").ClickAsync();
         Assert.Equal("system", await Pref(s.Page));
         Assert.Equal("light", await s.Page.GetAttributeAsync("html", "data-bs-theme"));
+        await PageSession.StyleSettlesAsync(s.Page,
+            $"() => getComputedStyle(document.body).backgroundColor !== '{darkBackground}'");
         Assert.NotEqual(darkBackground, await BodyBackground(s.Page));
 
         Problems.AssertNone("theme toggle", await Problems.RuntimeAsync(s));

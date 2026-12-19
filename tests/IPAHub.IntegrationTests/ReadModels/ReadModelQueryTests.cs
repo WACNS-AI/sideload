@@ -120,6 +120,41 @@ public sealed class ReadModelQueryTests(MySqlFixture db) : IClassFixture<MySqlFi
         }
     }
 
+    /// <summary>
+    /// The source directory starts every read with the per-source counts, an aggregate over all published listings.
+    /// After a catalog change a reader gets the counts computed before it, at once, and the new ones as soon as they
+    /// are ready; with the limit at 0 it waits for them, as every reader did before.
+    /// </summary>
+    [MySqlFact]
+    public async Task Source_counts_are_served_from_the_previous_computation_while_the_next_one_runs()
+    {
+        using var h = new ReadModelHarness(db, new ReadModelOptions { ProjectionMaxStaleSeconds = 0, SourceCountsMaxStaleSeconds = 600 });
+        var facets = new SourceFacetQueries(h.Catalog, h.Cache, Microsoft.Extensions.Options.Options.Create(h.Options));
+        var t = Token();
+        var src = await _seed.SourceAsync($"Counts {t}", RightsState.Permitted, score: 70m);
+        await _seed.ObserveAsync(src, Listing($"com.{t}.a", $"{t} A"));
+
+        var first = await facets.GetAsync(CancellationToken.None);
+        Assert.Equal(1, first.AppCount(src));
+        Assert.Same(first, await facets.GetAsync(CancellationToken.None));
+
+        await _seed.ObserveAsync(src, Listing($"com.{t}.a", $"{t} A"), Listing($"com.{t}.b", $"{t} B"));
+        // The revision moved. The reader is not held up: it gets the object that was there.
+        Assert.Same(first, await facets.GetAsync(CancellationToken.None));
+        // The computation it started finishes on its own, and later readers see the new count.
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        SourceFacets latest;
+        while ((latest = await facets.GetAsync(CancellationToken.None)).AppCount(src) != 2 && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.Equal(2, latest.AppCount(src));
+
+        // Limit 0: read-your-writes.
+        using var strict = new ReadModelHarness(db, new ReadModelOptions { ProjectionMaxStaleSeconds = 0, SourceCountsMaxStaleSeconds = 0 });
+        var waiting = new SourceFacetQueries(strict.Catalog, strict.Cache, Microsoft.Extensions.Options.Options.Create(strict.Options));
+        Assert.Equal(2, (await waiting.GetAsync(CancellationToken.None)).AppCount(src));
+        await _seed.ObserveAsync(src, Listing($"com.{t}.a", $"{t} A"), Listing($"com.{t}.b", $"{t} B"), Listing($"com.{t}.c", $"{t} C"));
+        Assert.Equal(3, (await waiting.GetAsync(CancellationToken.None)).AppCount(src));
+    }
+
     [MySqlFact]
     public async Task List_summaries_are_aggregated_from_published_listings()
     {

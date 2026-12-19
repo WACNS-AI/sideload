@@ -81,3 +81,12 @@ public sealed class NodeFactAttribute : FactAttribute
         if (!SiteScripts.Available && !SiteScripts.Required) Skip = "node is not on PATH (required on CI).";
     }
 }
+
+/// <summary>A theory that needs Node (see <see cref="SiteScripts"/>).</summary>
+public sealed class NodeTheoryAttribute : TheoryAttribute
+{
+    public NodeTheoryAttribute()
+    {
+        if (!SiteScripts.Available && !SiteScripts.Required) Skip = "node is not on PATH (required on CI).";
+    }
+}

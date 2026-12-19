@@ -1,0 +1,92 @@
+/* Source detail (/source/{id}). Page-only layout: every selector uses an sd- class and every colour a token from
+   /shared/css/tokens.css. Shared components (badges, feed panel, cards, chips, clamps) are styled in /css/site.css.
+   Mobile first: one column at 320 px; the wider layouts start at 360 px and 576 px. */
+
+/* The back link: site.css gives every breadcrumb link its box (inline-block with a taller tap area); this adds the height. */
+.sd-back { min-height: 44px; font-weight: 600; text-decoration: none; }
+.sd-back:hover { text-decoration: underline; }
+
+/* ---------- header: icon and title on one row, the description full width below 576 px ---------- */
+.sd-header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .5rem 1rem; }
+.sd-title { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.sd-desc-wrap { grid-column: 1 / -1; min-width: 0; }
+.sd-desc { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
+.sd-desc-toggle { min-height: 40px; padding-left: 0; padding-right: 0; }
+@media (min-width: 576px) {
+  .sd-desc-wrap { grid-column: 2; }
+}
+
+/* ---------- blocks ---------- */
+.sd-block { margin-top: 1.25rem; }
+.sd-note { margin: .75rem 0 0; font-size: .875rem; color: var(--ih-text-muted); }
+/* The feed block repeats the source's name and the cards show app names: an unbroken 60-character name must wrap
+   inside them instead of widening the page (overflow-wrap is inherited by the shared components placed here). */
+.sd-feed { min-width: 0; overflow-wrap: anywhere; }
+.sd-apps { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+@media (min-width: 768px) {
+  .sd-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1440px) {
+  .sd-apps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* ---------- status: label over value on phones, side by side from 576 px ---------- */
+.sd-status { display: grid; gap: .9rem; margin: 0; }
+.sd-status-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+.sd-status-label { font-size: .78rem; font-weight: 600; color: var(--ih-text-muted); text-transform: uppercase; letter-spacing: .03em; }
+.sd-status-value { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .35rem .75rem; margin: 0; min-width: 0; }
+.sd-status-text { flex: 1 1 14rem; min-width: 0; font-size: .9rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sd-line + .sd-line { margin-top: .15rem; }
+.sd-link { display: inline-block; padding: .125rem 0; }
+@media (min-width: 576px) {
+  .sd-status-row { grid-template-columns: 10rem minmax(0, 1fr); gap: 1rem; align-items: start; }
+  .sd-status-label { padding-top: .2rem; }
+}
+.sd-counts { margin: 1rem 0 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sd-legend { margin-top: .5rem; }
+
+/* ---------- actions: 44 px high, full width on phones ---------- */
+.sd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .75rem; }
+.sd-action { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 44px; }
+@media (max-width: 575.98px) {
+  .sd-action { width: 100%; }
+}
+.sd-url-label { font-weight: 600; font-size: .9rem; margin-bottom: .25rem; }
+.sd-format { margin: .6rem 0 0; }
+.sd-report { display: flex; margin-top: 2rem; }
+
+/* ---------- facts ---------- */
+.sd-facts { overflow-wrap: anywhere; }
+@media (max-width: 359.98px) {
+  .sd-facts { grid-template-columns: minmax(0, 1fr); }
+}
+.sd-exact { display: block; font-size: .82rem; color: var(--ih-text-muted); }
+.sd-fact-note { display: block; font-size: .82rem; color: var(--ih-text-muted); }
+
+/* ---------- fetch health ---------- */
+/* The strip is aligned to its end: when it is narrower than its bars the oldest fetches are clipped, never the newest. */
+.sd-strip { justify-content: flex-end; }
+.sd-key { display: flex; flex-wrap: wrap; gap: .25rem 1rem; list-style: none; margin: .5rem 0 0; padding: 0; font-size: .85rem; color: var(--ih-text-muted); }
+.sd-key-item { display: inline-flex; align-items: center; gap: .4rem; }
+.sd-key-sample { display: inline-flex; align-items: flex-end; flex: 0 0 auto; width: 8px; height: 18px; }
+.sd-log-summary { padding: .5rem 0; font-weight: 600; cursor: pointer; }
+.sd-log { list-style: none; margin: 0; padding: 0; }
+.sd-log-row { padding: .55rem 0; border-top: 1px solid var(--ih-border); }
+.sd-log-main { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .1rem .75rem; margin: 0; }
+.sd-log-result { font-weight: 600; }
+.sd-log-detail { margin: .15rem 0 0; font-size: .85rem; color: var(--ih-text-muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sd-log-table { display: none; }
+@media (min-width: 576px) {
+  .sd-log { display: none; }
+  .sd-log-table { display: block; }
+}
+
+/* ---------- app list filters ---------- */
+.sd-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; margin-bottom: .75rem; }
+.sd-filter-label { font-weight: 600; font-size: .9rem; margin-bottom: .25rem; }
+@media (min-width: 360px) {
+  .sd-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 576px) {
+  .sd-filters { grid-template-columns: repeat(2, minmax(0, 16rem)); }
+}

@@ -46,15 +46,30 @@ public static class WebPages
         return value.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Cache-Control for a static file under wwwroot. Vendored, versioned libraries and the shared tokens are
-    /// cached long; the site's own unfingerprinted assets revalidate quickly so a deployment shows up within minutes.</summary>
+    /// <summary>
+    /// Cache-Control for a static file under wwwroot. Vendored, versioned libraries and the shared tokens are cached
+    /// long. The site's own scripts and stylesheets (<c>/js</c>, <c>/css</c>) are revalidated on every load
+    /// (<see cref="OwnAssetCacheControl"/>): a page script calls functions of <c>/js/ui.js</c> and addresses elements of
+    /// its page, so a browser or edge that paired a new file with a copy of another one kept from before a deployment
+    /// would show a page whose script stops with an error. The files carry ETag and Last-Modified, so an unchanged one
+    /// costs a 304. Other own files (images) revalidate within the hour.
+    /// <para>A header cannot reach a copy that was stored before the header changed. The pages therefore also name
+    /// these files with a release token in the query (<c>/js/ui.js?v=…</c>, checked by the static site tests): a new
+    /// token is a new cache key in browsers and at the edge. The static file middleware ignores the query.</para>
+    /// </summary>
     public static string CacheControlFor(PathString path)
     {
         if (path.StartsWithSegments("/lib", StringComparison.OrdinalIgnoreCase)) return "public, max-age=2592000";
         if (path.StartsWithSegments("/shared", StringComparison.OrdinalIgnoreCase)) return "public, max-age=604800";
         if (IsHtmlPath(path)) return HtmlCacheControl;
+        if (path.StartsWithSegments("/js", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/css", StringComparison.OrdinalIgnoreCase))
+            return OwnAssetCacheControl;
         return "public, max-age=3600";
     }
+
+    /// <summary>Cache-Control of the public site's own scripts and stylesheets: stored, and checked with the origin
+    /// before every use.</summary>
+    public const string OwnAssetCacheControl = "public, max-age=0, must-revalidate";
 
     public static bool IsHtmlPath(PathString path) =>
         (path.Value ?? "").EndsWith(".html", StringComparison.OrdinalIgnoreCase) || (path.Value ?? "").EndsWith(".htm", StringComparison.OrdinalIgnoreCase);

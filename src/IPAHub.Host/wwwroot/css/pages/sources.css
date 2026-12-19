@@ -1,0 +1,121 @@
+/* Sources directory (/sources). Loaded after /css/site.css; every rule hangs off a src- class and uses only the
+   --ih-* tokens. Shared components (chips, fact line, feed actions, sticky bar, badges) are styled in site.css.
+
+   Row height at 390 px (content width 342 px inside the row), for a name of one or two lines with both badges:
+     padding 8 + 8, border 1 + 1                          18
+     line 1: 40 px icon beside the title                   40
+     badges (.ih-badge, one line)                          26
+     fact line, .8rem x 1.3, one line 17 / two lines       34
+     actions row, 40 px buttons (44 px at most)            44
+     three 3 px gaps                                        9
+   = 171 px at most, 150 px when the facts fit on one line. Four rows and three 8 px gaps (708 px) fit between the
+   header and the bottom navigation of a 390 x 844 screen (720 px). */
+
+/* ---------- filters ---------- */
+.src-filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.src-search { min-width: 0; }
+.src-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; min-width: 0; }
+.src-toggle { flex: 0 0 auto; min-height: 44px; }
+.src-sort { display: flex; flex: 1 1 10rem; align-items: center; gap: .5rem; min-width: 0; }
+.src-sort .src-sort-label { flex: 0 0 auto; margin: 0; }
+.src-sort select { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.src-chips { min-width: 0; }
+.src-chips-label { flex: 0 0 100%; font-size: .9rem; font-weight: 600; }
+.src-panel-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.src-field { min-width: 0; }
+.src-btn { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 44px; }
+@media (min-width: 576px) {
+  .src-chips-label { flex: 0 0 auto; }
+  .src-panel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .src-clear { grid-column: 1 / -1; }
+}
+@media (min-width: 992px) {
+  .src-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 16rem); align-items: start; }
+  .src-sort { display: block; }
+  .src-sort .src-sort-label { margin-bottom: .25rem; }
+  .src-chips, .src-panel { grid-column: 1 / -1; }
+  .src-panel-grid { grid-template-columns: minmax(0, 16rem) minmax(0, 16rem) auto; align-items: end; justify-content: start; }
+  .src-clear { grid-column: auto; }
+}
+
+/* ---------- legend, notes ---------- */
+.src-legend { margin-bottom: .5rem; }
+.src-note { margin: 0 0 .75rem; color: var(--ih-text-muted); font-size: .85rem; }
+
+/* ---------- list and rows ---------- */
+.src-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+@media (min-width: 768px) { .src-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } }
+@media (min-width: 1440px) { .src-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.src-row { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 8px 12px; transition: border-color .15s ease; }
+.src-row:hover { border-color: color-mix(in srgb, var(--ih-primary) 60%, var(--ih-border)); }
+/* The row holds a link, a checkbox and buttons. The ring around the whole row belongs to the link alone (drawn on its
+   stretched area); the other controls show their own ring. */
+.src-row:focus-within { box-shadow: none; }
+.src-link:focus-visible::after { border-radius: var(--ih-radius); box-shadow: var(--ih-focus); }
+/* Forced-colours mode does not paint box-shadow, and the link's own outline is cut off by the line clamp of the
+   title (overflow: hidden). The stretched area is positioned against the row, outside the clamp, so the outline is
+   drawn there, inside the row's edge. The system replaces the colour in that mode. */
+@media (forced-colors: active) {
+  .src-link:focus-visible::after { outline: 2px solid var(--ih-focus-color); outline-offset: -2px; }
+}
+.src-head { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 40px; }
+.src-head-text { flex: 1 1 auto; min-width: 0; }
+.src-title { font-size: 1rem; line-height: 1.25; overflow-wrap: anywhere; }
+.src-host { display: none; }
+.src-chevron { flex: 0 0 auto; width: 18px; height: 18px; color: var(--ih-text-muted); }
+/* The whole row is the link. A shared badge lies above the stretched link (so that its tooltip can be hovered) and
+   would swallow a tap in the middle of the row. The badges of a row take no pointer events (the property is
+   inherited), so a tap on one goes through to the link. What the labels mean is said in the legend above the list,
+   not in a tooltip. */
+.src-badges { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; pointer-events: none; }
+.src-facts { margin: 0; color: var(--ih-text-muted); font-size: .8rem; line-height: 1.3; overflow-wrap: anywhere; }
+.src-desc { display: none; }
+/* Above the stretched link (z-index 1), so the checkbox and the feed actions take their own taps. Where the actions
+   do not fit on one line (320 px with a long installer name) they wrap, 8 px apart in that direction too. */
+.src-actions {
+  position: relative; z-index: 2;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; margin-top: auto;
+}
+/* 44 px hit area in a 40 px row: the label reaches 2 px above and below the row (6 px stay free between it and a
+   button on the next line). */
+.src-pick {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 8px;
+  min-width: 44px; min-height: 44px; margin: -2px 0; padding-right: 8px;
+  font-size: .9rem; font-weight: 600; cursor: pointer;
+}
+.src-pick-off { color: var(--ih-text-muted); cursor: default; }
+.src-select { flex: 0 0 auto; margin: 0; }
+.src-actions a, .src-actions button, .src-list button {
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 40px;
+}
+@media (min-width: 576px) {
+  .src-host, .src-desc {
+    display: block; margin: 0; overflow: hidden;
+    color: var(--ih-text-muted); font-size: .85rem; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap;
+  }
+}
+
+/* ---------- loading rows: the height of a real row, so the list does not jump ---------- */
+.src-skeleton {
+  display: flex; flex-direction: column; gap: 3px; padding: 8px 12px;
+  border: 1px solid var(--ih-border); border-radius: var(--ih-radius); background: var(--ih-surface);
+  pointer-events: none;
+}
+.src-sk-head { display: flex; align-items: center; gap: 10px; height: 40px; }
+.src-sk-icon { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 22%; }
+.src-sk-title { width: 55%; height: 16px; }
+.src-sk-badges { width: 60%; height: 26px; border-radius: 999px; }
+.src-sk-facts { width: 85%; height: 17px; }
+.src-sk-actions { width: 100%; height: 40px; }
+
+/* ---------- selection bar ---------- */
+/* One line: the count (it may wrap inside its own column) and the two buttons, so the bar stays low on a phone.
+   Where the bar sits (fixed above the bottom navigation below 992 px, stuck to the bottom edge of the window from
+   992 px while the end of the list is further down) is decided by the shared .sticky-actions rule in site.css alone,
+   which also lifts the toasts clear of it: nothing here positions it. */
+.src-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.src-bar-text { flex: 1 1 auto; min-width: 0; margin: 0; font-size: .9rem; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.src-bar-limit { display: block; color: var(--ih-text-muted); font-size: .8rem; font-weight: 400; }
+.src-bar-actions { display: flex; flex: 0 0 auto; gap: 8px; }

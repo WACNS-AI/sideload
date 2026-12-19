@@ -27,6 +27,8 @@ public sealed class HostFactory(MySqlFixture db) : WebApplicationFactory<Program
         builder.UseSetting("Worker:Enabled", "false");
         builder.UseSetting("Publication:BaseUrl", "https://hub.test");
         builder.UseSetting("Admin:InitialPassword", "Test-Owner-Password-123!");
+        // Tests read a count straight after the write that changed it: never serve the previous per-source counts.
+        builder.UseSetting("ReadModels:SourceCountsMaxStaleSeconds", "0");
         builder.ConfigureTestServices(services =>
         {
             services.AddAuthentication().AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.Scheme, _ => { });
