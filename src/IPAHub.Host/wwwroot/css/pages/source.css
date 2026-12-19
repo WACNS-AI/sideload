@@ -2,7 +2,8 @@
    /shared/css/tokens.css. Shared components (badges, feed panel, cards, chips, clamps) are styled in /css/site.css.
    Mobile first: one column at 320 px; the wider layouts start at 360 px and 576 px. */
 
-.sd-back { display: inline-flex; align-items: center; min-height: 44px; font-weight: 600; text-decoration: none; }
+/* The back link: site.css gives every breadcrumb link its box (inline-block with a taller tap area); this adds the height. */
+.sd-back { min-height: 44px; font-weight: 600; text-decoration: none; }
 .sd-back:hover { text-decoration: underline; }
 
 /* ---------- header: icon and title on one row, the description full width below 576 px ---------- */

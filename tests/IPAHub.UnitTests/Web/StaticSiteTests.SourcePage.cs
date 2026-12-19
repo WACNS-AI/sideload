@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using IPAHub.Domain;
 
@@ -15,6 +18,8 @@ public sealed partial class StaticSiteTests
     private static string SourcePage_Js() => Script("js/pages/source.js");
 
     private static string SourcePage_Css() => Asset("css/pages/source.css");
+
+    private static readonly JsonSerializerOptions SourcePage_Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>The script without comments, so a check for a removed construct is not fooled by a remark about it.</summary>
     private static string SourcePage_Code()
@@ -107,6 +112,11 @@ public sealed partial class StaticSiteTests
         var site = html.IndexOf(@"<link rel=""stylesheet"" href=""/css/site.css"">", StringComparison.Ordinal);
         var page = html.IndexOf(@"<link rel=""stylesheet"" href=""/css/pages/source.css"">", StringComparison.Ordinal);
         Assert.True(site >= 0 && page > site, "source.css must be linked after site.css");
+        // The dialog stylesheet every page carries sits between them (it merged at the same line as the page stylesheet).
+        var sheets = Regex.Matches(html, @"<link rel=""stylesheet"" href=""([^""]+)"">").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(
+            new[] { "/lib/bootstrap/bootstrap.min.css", "/shared/css/tokens.css", "/css/site.css", "/shared/css/dialogs.css", "/css/pages/source.css" },
+            sheets);
         Assert.Contains(@"<script src=""/js/pages/source.js""></script>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("og:url", html, StringComparison.Ordinal);
     }
@@ -201,11 +211,40 @@ public sealed partial class StaticSiteTests
         Assert.DoesNotContain("repositoryAddLink", js, StringComparison.Ordinal);
         Assert.DoesNotContain("URLSearchParams", js, StringComparison.Ordinal);
         Assert.DoesNotContain("entryCount === 0", js, StringComparison.Ordinal);
-        // The feed block does not depend on any count: renderFeed only needs the source's name.
-        var render = SourcePage_Function(js, "renderFeed");
-        Assert.DoesNotContain("entryCount", render, StringComparison.Ordinal);
-        Assert.DoesNotContain("return null", render, StringComparison.Ordinal);
-        Assert.DoesNotContain("<details", SourcePage_Function(js, "renderFeed"), StringComparison.Ordinal);
+    }
+
+    /// <summary>The feed block is always rendered once the detail loads, and never folded away. The script builds its
+    /// DOM with <c>el('details', …)</c>, not with markup, so the checks look for what the script can really contain.</summary>
+    [Fact]
+    public void SourcePage_feed_block_is_rendered_unconditionally_and_never_folded_or_hidden()
+    {
+        var code = SourcePage_Code();
+        // renderFeed: the shared panel goes straight into its slot. No wrapper, no condition, no early exit, no hiding,
+        // no dependence on a count.
+        var render = SourcePage_Function(code, "renderFeed");
+        Assert.Matches(@"\$\('#source-feed-panel'\)\.empty\(\)\.append\(ui\.feeds\.panel\(", render);
+        Assert.DoesNotContain("'details'", render, StringComparison.Ordinal);
+        Assert.DoesNotContain("'summary'", render, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"\bel\(", render); // no element of its own around the panel
+        Assert.DoesNotMatch(@"\b(return|if|else|switch)\b|\?|&&|\|\|", render);
+        Assert.DoesNotMatch(@"d-none|hidden|\.hide\(|toggleClass|addClass", render);
+        Assert.DoesNotMatch(@"(?i)count", render);
+
+        // renderDetail calls it as a plain statement of its body, with nothing conditional before it.
+        var detail = SourcePage_Function(code, "renderDetail");
+        var call = Regex.Match(detail, @"(?m)^    renderFeed\(s\);\r?$");
+        Assert.True(call.Success, "renderDetail must call renderFeed(s) as a top-level statement");
+        Assert.DoesNotMatch(@"\b(return|if|else|switch|for|while|try)\b|\?|&&|\|\|", detail[..call.Index]);
+        Assert.Equal(2, Regex.Count(code, @"\brenderFeed\(")); // the declaration and that one call
+
+        // Nothing else in the script touches the block: its slot is only filled (skeleton, then panel), and the section
+        // itself is never addressed. A source that is not found hides all of #source-content, which is a different case.
+        Assert.DoesNotMatch(@"source-feed(?!-panel)", code);
+        var slotUses = Regex.Count(code, @"source-feed-panel");
+        var allowed = Regex.Count(code, @"\$\('#source-feed-panel'\)\.empty\(\)\.append\(ui\.feeds\.panel\(|ui\.busy\('#source-feed-panel', false\)|ui\.skeletonLines\('#source-feed-panel', 3\)");
+        Assert.Equal(3, slotUses);
+        Assert.Equal(slotUses, allowed);
+        Assert.Contains("renderDetail(d);", SourcePage_Function(code, "load"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -269,11 +308,153 @@ public sealed partial class StaticSiteTests
         var header = SourcePage_Function(js, "renderHeader");
         Assert.Contains("cls: 'sd-desc clamp-3 text-break'", header, StringComparison.Ordinal);
         Assert.Contains("'aria-expanded': 'false', 'aria-controls': 'source-description'", header, StringComparison.Ordinal);
-        Assert.Contains("text.classList.toggle('clamp-3', !expand);", header, StringComparison.Ordinal);
-        Assert.Contains("toggle.setAttribute('aria-expanded', expand ? 'true' : 'false');", header, StringComparison.Ordinal);
-        Assert.Contains("expand ? 'Show less' : 'Show more'", header, StringComparison.Ordinal);
+        Assert.Contains("setDescriptionExpanded(toggle.getAttribute('aria-expanded') !== 'true');", header, StringComparison.Ordinal);
+        Assert.Contains("description = { text: text, toggle: toggle, heading: title };", header, StringComparison.Ordinal);
+        var set = SourcePage_Function(js, "setDescriptionExpanded");
+        Assert.Contains("text.classList.toggle('clamp-3', !expand);", set, StringComparison.Ordinal);
+        Assert.Contains("toggle.setAttribute('aria-expanded', expand ? 'true' : 'false');", set, StringComparison.Ordinal);
+        Assert.Contains("expand ? 'Show less' : 'Show more'", set, StringComparison.Ordinal);
         // The button appears only while the clamp really hides text.
         Assert.Contains("text.scrollHeight <= text.clientHeight + 1", SourcePage_Function(js, "syncDescriptionToggle"), StringComparison.Ordinal);
+
+        // "Show less": the clamp is measured again and the header is scrolled back into view, in that order and only
+        // when collapsing. (What these calls do is run for real in the Node test below.)
+        var code = SourcePage_Function(SourcePage_Code(), "setDescriptionExpanded");
+        var collapseOnly = code.IndexOf("if (expand) return;", StringComparison.Ordinal);
+        var sync = code.IndexOf("syncDescriptionToggle();", StringComparison.Ordinal);
+        var scroll = code.IndexOf("document.getElementById('source-header').scrollIntoView({ block: 'nearest' });", StringComparison.Ordinal);
+        Assert.True(collapseOnly >= 0 && sync > collapseOnly && scroll > sync, "collapse: re-check the clamp, then scroll the header into view");
+        Assert.Contains("heading.focus({ preventScroll: true });", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("behavior:", code, StringComparison.Ordinal); // no forced smooth scrolling (reduced motion)
+    }
+
+    /// <summary>Runs <c>syncDescriptionToggle</c> and <c>setDescriptionExpanded</c> exactly as written in source.js
+    /// under Node, against a stand-in header whose paragraph is three lines high while clamped.</summary>
+    private static JsonNode SourcePage_RunDescription(object input)
+    {
+        var code = SourcePage_Code();
+        var functions = SourcePage_Function(code, "syncDescriptionToggle") + "\n" + SourcePage_Function(code, "setDescriptionExpanded");
+        const string Driver = """
+            'use strict';
+            const input = JSON.parse(process.env.SD_INPUT);
+            const log = [];
+            function node(name, classes) {
+              const set = new Set(classes), attrs = {};
+              return {
+                name, textContent: '', scrollHeight: 0,
+                get clientHeight() { return set.has('clamp-3') ? 72 : this.scrollHeight; },
+                classList: {
+                  contains: c => set.has(c),
+                  toggle(c, force) { const on = force === undefined ? !set.has(c) : !!force; if (on) set.add(c); else set.delete(c); return on; }
+                },
+                classes: () => Array.from(set).sort(),
+                hasAttribute: n => n in attrs,
+                getAttribute: n => (n in attrs ? attrs[n] : null),
+                setAttribute(n, v) { attrs[n] = String(v); },
+                focus(o) { log.push({ call: 'focus', on: name, options: o === undefined ? null : o }); },
+                scrollIntoView(o) { log.push({ call: 'scrollIntoView', on: name, options: o === undefined ? null : o }); }
+              };
+            }
+            const text = node('text', ['sd-desc', 'clamp-3']), toggle = node('toggle', ['d-none']), title = node('title', []), header = node('header', []);
+            toggle.setAttribute('aria-expanded', 'false');
+            toggle.textContent = 'Show more';
+            const description = { text, toggle, heading: title };
+            const document = { getElementById: id => (id === 'source-header' ? header : null) };
+            const api = new Function('description', 'document', process.env.SD_FUNCTIONS + '\nreturn { sync: syncDescriptionToggle, set: setDescriptionExpanded };')(description, document);
+            const steps = [];
+            for (const step of input.steps) {
+              if (step.textHeight !== undefined) text.scrollHeight = step.textHeight;
+              log.length = 0;
+              if (step.action === 'sync') api.sync(); else api.set(step.action === 'expand');
+              steps.push({
+                expanded: toggle.getAttribute('aria-expanded'), label: toggle.textContent, clamped: text.classList.contains('clamp-3'),
+                toggleHidden: toggle.classList.contains('d-none'), titleTabindex: title.getAttribute('tabindex'), calls: log.slice()
+              });
+            }
+            process.stdout.write(JSON.stringify(steps));
+            """;
+        var psi = new ProcessStartInfo("node")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
+        };
+        psi.ArgumentList.Add("-"); // the driver comes from standard input
+        psi.Environment["SD_INPUT"] = JsonSerializer.Serialize(input, SourcePage_Json);
+        psi.Environment["SD_FUNCTIONS"] = functions;
+        using var p = Process.Start(psi) ?? throw new InvalidOperationException("node did not start");
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        using (var stdin = new StreamWriter(p.StandardInput.BaseStream, new System.Text.UTF8Encoding(false)))
+            stdin.Write(Driver);
+        if (!p.WaitForExit(60_000))
+        {
+            p.Kill(entireProcessTree: true);
+            throw new TimeoutException("the description scenario did not finish in 60 s");
+        }
+
+        Assert.True(p.ExitCode == 0, "the description scenario failed:\n" + stderr.Result);
+        return JsonNode.Parse(stdout.Result) ?? throw new InvalidOperationException("empty output");
+    }
+
+    private static string[] SourcePage_Calls(JsonNode step) =>
+        step["calls"]!.AsArray().Select(c => $"{c!["call"]!.GetValue<string>()}:{c["on"]!.GetValue<string>()}:{c["options"]?.ToJsonString() ?? "null"}").ToArray();
+
+    /// <summary>A 4000-character description is about 2000 px high on a phone. Closing it must bring the header back
+    /// into view (the page does not scroll by itself), keep the button, and leave the focus where it is.</summary>
+    [NodeFact]
+    public void SourcePage_show_less_scrolls_the_header_back_into_view()
+    {
+        var steps = SourcePage_RunDescription(new
+        {
+            steps = new object[] { new { action = "sync", textHeight = 2000 }, new { action = "expand" }, new { action = "collapse" } },
+        }).AsArray();
+
+        Assert.False(steps[0]!["toggleHidden"]!.GetValue<bool>()); // the clamp hides text: "Show more" is offered
+
+        var open = steps[1]!;
+        Assert.Equal("true", open["expanded"]!.GetValue<string>());
+        Assert.Equal("Show less", open["label"]!.GetValue<string>());
+        Assert.False(open["clamped"]!.GetValue<bool>());
+        Assert.Empty(SourcePage_Calls(open)); // opening never scrolls or moves the focus
+
+        var closed = steps[2]!;
+        Assert.Equal("false", closed["expanded"]!.GetValue<string>());
+        Assert.Equal("Show more", closed["label"]!.GetValue<string>());
+        Assert.True(closed["clamped"]!.GetValue<bool>());
+        Assert.False(closed["toggleHidden"]!.GetValue<bool>());
+        Assert.Null(closed["titleTabindex"]);
+        Assert.Equal(new[] { "scrollIntoView:header:{\"block\":\"nearest\"}" }, SourcePage_Calls(closed));
+    }
+
+    /// <summary>The width changed while the description was open (rotation) and the text now fits in three lines:
+    /// after "Show less" no "Show more" may stay that reveals nothing, and the focus goes to the source's name.</summary>
+    [NodeFact]
+    public void SourcePage_show_less_rechecks_the_clamp_and_moves_focus_when_the_button_goes()
+    {
+        var steps = SourcePage_RunDescription(new
+        {
+            steps = new object[]
+            {
+                new { action = "sync", textHeight = 2000 }, new { action = "expand" },
+                new { action = "sync", textHeight = 60 }, // a resize while open leaves "Show less" alone
+                new { action = "collapse" },
+            },
+        }).AsArray();
+
+        var resized = steps[2]!;
+        Assert.Equal("Show less", resized["label"]!.GetValue<string>());
+        Assert.False(resized["toggleHidden"]!.GetValue<bool>());
+
+        var closed = steps[3]!;
+        Assert.Equal("false", closed["expanded"]!.GetValue<string>());
+        Assert.True(closed["clamped"]!.GetValue<bool>());
+        Assert.True(closed["toggleHidden"]!.GetValue<bool>());
+        Assert.Equal("-1", closed["titleTabindex"]!.GetValue<string>());
+        Assert.Equal(new[] { "focus:title:{\"preventScroll\":true}", "scrollIntoView:header:{\"block\":\"nearest\"}" }, SourcePage_Calls(closed));
     }
 
     [Fact]
@@ -414,6 +595,11 @@ public sealed partial class StaticSiteTests
 
         // Targets: the back link and action buttons are 44 px high, Show more 40 px; actions are full width on phones.
         Assert.Matches(@"min-height:\s*44px", Body(".sd-back"));
+        // The back link's box comes from one rule: site.css styles every breadcrumb link (inline-block, taller tap
+        // area) with a selector that outranks .sd-back, so the page stylesheet only adds the height.
+        Assert.DoesNotMatch(@"\b(display|align-items|justify-content|padding(-\w+)?|margin(-\w+)?)\s*:", Body(".sd-back"));
+        Assert.Matches(@"nav\[aria-label=""Breadcrumb""\] a\s*\{[^}]*display:\s*inline-block", Asset("css/site.css"));
+        Assert.Contains(@"<nav aria-label=""Breadcrumb"" class=""mb-2""><a id=""source-back"" class=""sd-back""", SourcePage_Html(), StringComparison.Ordinal);
         Assert.Matches(@"min-height:\s*44px", Body(".sd-action"));
         Assert.Matches(@"min-height:\s*40px", Body(".sd-desc-toggle"));
         var css = SourcePage_Css();

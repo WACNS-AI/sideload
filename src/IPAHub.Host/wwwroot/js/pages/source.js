@@ -28,7 +28,7 @@
   var failed = false;                               // not found or detail error: the blocks below the header are hidden
   var filters = { category: '', modification: '' }; // app list state, mirrored in the URL
   var appsCursor = null, appsLoaded = 0, appsController = null, healthController = null;
-  var description = null;                           // { text, toggle } of the header, when the source has a description
+  var description = null;                           // { text, toggle, heading } of the header, when the source has a description
   var reportDialog = null;
 
   function known(n) {
@@ -70,10 +70,30 @@
     description.toggle.classList.toggle('d-none', text.scrollHeight <= text.clientHeight + 1);
   }
 
+  /** Opens or closes the description. Closing a long one removes its height above the viewport (about 2000 px for
+      4000 characters on a phone) and no browser scrolls back by itself, so the header is brought back into view;
+      "nearest" leaves the page alone when the header is already visible. The clamp is measured again as well: the
+      width may have changed while the text was open, and a button that reveals nothing is taken away. */
+  function setDescriptionExpanded(expand) {
+    var text = description.text, toggle = description.toggle, heading = description.heading;
+    text.classList.toggle('clamp-3', !expand);
+    toggle.setAttribute('aria-expanded', expand ? 'true' : 'false');
+    toggle.textContent = expand ? 'Show less' : 'Show more';
+    if (expand) return;
+    syncDescriptionToggle();
+    if (toggle.classList.contains('d-none')) {
+      // A hidden button cannot keep the focus: it goes to the source's name instead of back to <body>.
+      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+    }
+    document.getElementById('source-header').scrollIntoView({ block: 'nearest' });
+  }
+
   function renderHeader(s) {
     var $h = $('#source-header').empty();
     ui.busy('#source-header', false);
-    var children = [ui.appIcon(s.iconUrl, 56), el('h1', { cls: 'app-title sd-title', text: s.name })];
+    var title = el('h1', { cls: 'app-title sd-title', text: s.name });
+    var children = [ui.appIcon(s.iconUrl, 56), title];
     description = null;
     if (s.description && String(s.description).trim()) {
       var text = el('p', { cls: 'sd-desc clamp-3 text-break', attrs: { id: 'source-description' }, text: String(s.description).trim() });
@@ -83,12 +103,9 @@
         text: 'Show more'
       });
       toggle.addEventListener('click', function () {
-        var expand = toggle.getAttribute('aria-expanded') !== 'true';
-        text.classList.toggle('clamp-3', !expand);
-        toggle.setAttribute('aria-expanded', expand ? 'true' : 'false');
-        toggle.textContent = expand ? 'Show less' : 'Show more';
+        setDescriptionExpanded(toggle.getAttribute('aria-expanded') !== 'true');
       });
-      description = { text: text, toggle: toggle };
+      description = { text: text, toggle: toggle, heading: title };
       children.push(el('div', { cls: 'sd-desc-wrap' }, [text, toggle]));
     }
     $h.append(el('div', { cls: 'sd-header' }, children));
