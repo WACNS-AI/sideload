@@ -42,15 +42,15 @@
     <div class="container-xxl">
       <div class="page-head">
         <h1>Sources</h1>
-        <p>Approved repositories that Sideload reads. Each was reviewed before it was added; quality is measured from real fetches and shows <em>Unknown</em> until there is enough data.</p>
+        <p>Browse approved repositories, compare their fetch health, and open a source to add its apps to your installer.</p>
       </div>
       <form id="source-filters" class="panel mb-3" role="search" aria-label="Filter sources" novalidate>
         <div class="row g-3 align-items-end">
-          <div class="col-12 col-md-7">
+          <div class="col-12 col-lg-4">
             <label class="form-label" for="s-q">Search sources</label>
             <input class="form-control" id="s-q" name="q" type="search" maxlength="100" autocomplete="off">
           </div>
-          <div class="col-8 col-md-3">
+          <div class="col-6 col-md-3 col-lg-2">
             <label class="form-label" for="s-status">Status</label>
             <select class="form-select" id="s-status" name="status">
               <option value="">Any status</option>
@@ -59,7 +59,24 @@
               <option value="Offline">Offline</option>
             </select>
           </div>
-          <div class="col-4 col-md-2 d-grid">
+          <div class="col-6 col-md-3 col-lg-2">
+            <label class="form-label" for="s-trust">Trust</label>
+            <select class="form-select" id="s-trust" name="trust">
+              <option value="">Any trust level</option>
+              <option value="PublisherVerified">Publisher verified</option>
+              <option value="CommunityReviewed">Community reviewed</option>
+              <option value="Unreviewed">Unreviewed</option>
+            </select>
+          </div>
+          <div class="col-8 col-md-4 col-lg-2">
+            <label class="form-label" for="s-sort">Sort</label>
+            <select class="form-select" id="s-sort" name="sort">
+              <option value="">Name A–Z</option>
+              <option value="EntriesDesc">Most entries</option>
+              <option value="EntriesAsc">Fewest entries</option>
+            </select>
+          </div>
+          <div class="col-4 col-md-2 col-lg-2 d-grid">
             <button class="btn btn-primary" type="submit">Search</button>
           </div>
         </div>

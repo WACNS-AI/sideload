@@ -27,7 +27,7 @@
 
   function state() {
     var f = document.getElementById('source-filters');
-    return { q: f.elements.q.value.trim(), status: f.elements.status.value };
+    return { q: f.elements.q.value.trim(), status: f.elements.status.value, trust: f.elements.trust.value, sort: f.elements.sort.value };
   }
 
   function load(reset) {
@@ -74,10 +74,17 @@
 
   $(function () {
     var f = document.getElementById('source-filters');
-    var p = ui.params();
-    f.elements.q.value = p.get('q') || '';
-    f.elements.status.value = ['Active', 'Degraded', 'Offline'].indexOf(p.get('status')) >= 0 ? p.get('status') : '';
-    load(true);
+    function readParams() {
+      var p = ui.params();
+      f.elements.q.value = p.get('q') || '';
+      ['status', 'trust', 'sort'].forEach(function (key) {
+        var select = f.elements[key], value = p.get(key);
+        select.value = Array.from(select.options).some(function (option) { return option.value === value; }) ? value : '';
+      });
+      window.clearTimeout(debounce);
+      load(true);
+    }
+    readParams();
     $(f).on('submit', function (e) { e.preventDefault(); apply(true); });
     $(f).on('change', 'select', function () { apply(true); });
     $(f).on('input', 'input[name=q]', function () {
@@ -85,11 +92,6 @@
       debounce = window.setTimeout(function () { apply(false); }, 400);
     });
     $('#load-more').on('click', function () { load(false); });
-    window.addEventListener('popstate', function () {
-      var pp = ui.params();
-      f.elements.q.value = pp.get('q') || '';
-      f.elements.status.value = pp.get('status') || '';
-      load(true);
-    });
+    window.addEventListener('popstate', readParams);
   });
 })(window, document, window.jQuery);

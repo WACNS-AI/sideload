@@ -124,13 +124,21 @@ public sealed record UpdatesQuery(AppCategory? Category, int? Days, PageCursor? 
 }
 
 /// <summary>Validated filters for /sources (approved sources only).</summary>
-public sealed record SourcesQuery(SourceStatus? Status, string? LikeText, PageCursor? Cursor, int Limit)
-{
-    public const string CursorSort = "sources:name";
+public enum SourceSort { Name, EntriesDesc, EntriesAsc }
 
-    public static SourcesQuery Parse(string? status, string? q, string? cursor, string? limit) =>
-        new(QueryParams.Enum(status, "status", PublishedFilter.SourceStatuses), QueryParams.LikeText(q, "q"), PageCursor.Decode(cursor, CursorSort),
-            QueryParams.Limit(limit));
+public sealed record SourcesQuery(SourceStatus? Status, string? LikeText, PageCursor? Cursor, int Limit,
+    TrustState? Trust = null, SourceSort Sort = SourceSort.Name)
+{
+    public string CursorSort => CursorSortFor(Sort);
+
+    public static SourcesQuery Parse(string? status, string? q, string? cursor, string? limit, string? trust = null, string? sort = null)
+    {
+        var order = QueryParams.Enum<SourceSort>(sort, "sort") ?? SourceSort.Name;
+        return new(QueryParams.Enum(status, "status", PublishedFilter.SourceStatuses), QueryParams.LikeText(q, "q"),
+            PageCursor.Decode(cursor, CursorSortFor(order)), QueryParams.Limit(limit), QueryParams.Enum<TrustState>(trust, "trust"), order);
+    }
+
+    private static string CursorSortFor(SourceSort sort) => $"sources:{sort.ToString().ToLowerInvariant()}";
 }
 
 /// <summary>Paging for /apps/{id}/versions; the cursor is bound to the application and variant filter.</summary>
