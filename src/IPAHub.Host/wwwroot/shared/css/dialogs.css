@@ -1,0 +1,36 @@
+/* Dialogs and side panels on phones. With shared/js/visual-viewport.js. */
+
+/* The dialog layer covers the dynamic viewport (browser toolbars shown or hidden), not the largest possible one. */
+.modal { height: 100%; }
+@supports (height: 100dvh) {
+  .modal { height: 100dvh; }
+}
+
+/* While an on-screen keyboard shrinks the visible area (iOS Safari), dialogs and side panels shrink with it, so the
+   footer buttons stay above the keyboard and the scrollable body takes what is left. */
+.ih-vv-shrunk .modal {
+  top: var(--ih-vvt, 0px);
+  height: var(--ih-vvh, 100%);
+}
+.ih-vv-shrunk .offcanvas.offcanvas-start,
+.ih-vv-shrunk .offcanvas.offcanvas-end {
+  top: var(--ih-vvt, 0px);
+  bottom: auto;
+  height: var(--ih-vvh, 100%);
+}
+
+/* Full-screen dialogs on phones: keep the footer clear of the iPhone home indicator. */
+@media (max-width: 575.98px) {
+  .modal-fullscreen-sm-down .modal-footer {
+    padding-bottom: calc(var(--bs-modal-padding) - var(--bs-modal-footer-gap) * .5 + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Long names and URLs (a source called "…", a pasted link) wrap instead of widening the dialog. */
+.modal-body, .offcanvas-body { overflow-wrap: break-word; }
+
+/* Short screens (phones held sideways) and an open keyboard: smaller outer margins leave room for the footer. */
+@media (max-height: 500px) {
+  .modal { --bs-modal-margin: .25rem; }
+}
+.ih-vv-shrunk .modal { --bs-modal-margin: .25rem; }

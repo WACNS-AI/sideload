@@ -743,7 +743,7 @@
       $(ack).on('change', function () { closeBtn.disabled = !ack.checked; });
       var titleId = base + '-title';
       var modalEl = h('div', { 'class': 'modal fade', tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' },
-        h('div', { 'class': 'modal-dialog modal-lg' }, h('div', { 'class': 'modal-content' },
+        h('div', { 'class': 'modal-dialog modal-lg modal-dialog-scrollable modal-fullscreen-sm-down' }, h('div', { 'class': 'modal-content' },
           h('div', { 'class': 'modal-header' }, h('h2', { 'class': 'modal-title h5', id: titleId, text: opts.title })),
           h('div', { 'class': 'modal-body' },
             h('div', { 'class': 'alert alert-warning', role: 'alert' }, icon('TriangleAlert'), ' ',
@@ -751,9 +751,11 @@
               'Sideload stores only a hash of it. Copy it now into a password manager or secret store; if it is lost, revoke it and create a new one.'),
             opts.description ? h('p', { text: opts.description }) : null,
             h('label', { 'class': 'form-label', 'for': input.id, text: 'API key' }),
-            h('div', { 'class': 'input-group' }, input, copy), status,
-            h('div', { 'class': 'form-check mt-3' }, ack, h('label', { 'class': 'form-check-label', 'for': ack.id, text: 'I have stored this key somewhere safe.' }))),
-          h('div', { 'class': 'modal-footer' }, closeBtn))));
+            h('div', { 'class': 'input-group' }, input, copy), status),
+          // The confirmation sits next to Close in the footer, which stays in view while the body scrolls.
+          h('div', { 'class': 'modal-footer ih-secret-footer' },
+            h('div', { 'class': 'form-check me-auto' }, ack, h('label', { 'class': 'form-check-label', 'for': ack.id, text: 'I have stored this key somewhere safe.' })),
+            closeBtn))));
       var opener = document.activeElement;
       $(modalEl).on('shown.bs.modal', function () { input.focus(); input.select(); });
       $(modalEl).on('hidden.bs.modal', function () {

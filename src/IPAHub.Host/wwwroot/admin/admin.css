@@ -39,6 +39,7 @@ body {
   color: var(--ih-text);
   font-family: var(--ih-font);
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 a { color: var(--ih-link); }
@@ -156,7 +157,7 @@ a { color: var(--ih-link); }
 .ih-user-name { max-width: 10rem; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; white-space: nowrap; }
 
 /* ---------- layout */
-.ih-layout { display: flex; align-items: stretch; min-height: calc(100vh - var(--ih-topbar-height)); }
+.ih-layout { display: flex; align-items: stretch; min-height: calc(100vh - var(--ih-topbar-height)); min-height: calc(100dvh - var(--ih-topbar-height)); }
 .ih-sidebar { background: var(--ih-surface); border-right: 1px solid var(--ih-border); }
 @media (min-width: 992px) {
   .ih-sidebar {
@@ -165,6 +166,7 @@ a { color: var(--ih-link); }
     position: sticky;
     top: var(--ih-topbar-height);
     height: calc(100vh - var(--ih-topbar-height));
+    height: calc(100dvh - var(--ih-topbar-height));
     overflow-y: auto;
   }
   .ih-sidebar .offcanvas-body { padding: 1rem .75rem; }
@@ -278,6 +280,13 @@ a { color: var(--ih-link); }
 /* ---------- source panel (offcanvas) and dialogs */
 .ih-panel { --bs-offcanvas-width: min(42rem, 100vw); background: var(--ih-bg); color: var(--ih-text); }
 .ih-panel .offcanvas-header { border-bottom: 1px solid var(--ih-border); background: var(--ih-surface); }
+.ih-panel .ih-form-actions-sticky {
+  position: sticky; bottom: 0; z-index: 2;
+  margin: 0 -1.25rem -1rem; padding: .75rem 1.25rem calc(.75rem + env(safe-area-inset-bottom, 0px));
+  background: var(--ih-surface); border-top: 1px solid var(--ih-border);
+  border-radius: 0 0 var(--ih-radius) var(--ih-radius);
+}
+.ih-secret-footer { flex-wrap: wrap; justify-content: flex-end; }
 .ih-panel h3 { font-size: 1.05rem; font-weight: 650; margin: 1.25rem 0 .75rem; }
 .modal-content { background: var(--ih-surface); color: var(--ih-text); border-radius: var(--ih-radius-lg); border-color: var(--ih-border); }
 .modal-header, .modal-footer { border-color: var(--ih-border); }

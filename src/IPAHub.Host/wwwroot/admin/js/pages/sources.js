@@ -487,7 +487,8 @@
           field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. ' + C.pollOverrideMin + ' to ' + C.pollOverrideMax + ' minutes.'),
           h('div', { 'class': 'form-check mb-3' }, clearPoll, h('label', { 'class': 'form-check-label', 'for': clearPoll.id, text: 'Remove the override and use adaptive polling' })),
           field('reason', 'Reason', reason, 'Recorded in the audit log. At least ' + C.reasonMinLength + ' characters.'),
-          save);
+          // Sticks to the bottom of the panel while the form is in view, so Save stays reachable on a phone.
+          h('div', { 'class': 'ih-form-actions-sticky' }, save));
 
         $(formEl).on('submit', function (ev) {
           ev.preventDefault();
