@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="/shared/css/tokens.css">
   <link rel="stylesheet" href="/css/site.css">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
+  <link rel="stylesheet" href="/css/pages/sources.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -43,49 +44,74 @@
     <div class="container-xxl">
       <div class="page-head">
         <h1>Sources</h1>
-        <p>Browse approved repositories, compare their fetch health, and open a source to add its apps to your installer.</p>
+        <p>Approved repositories with their fetch status and app counts, ready to add to your installer or to combine in the builder.</p>
       </div>
-      <form id="source-filters" class="panel mb-3" role="search" aria-label="Filter sources" novalidate>
-        <div class="row g-3 align-items-end">
-          <div class="col-12 col-lg-4">
-            <label class="form-label" for="s-q">Search sources</label>
-            <input class="form-control" id="s-q" name="q" type="search" maxlength="100" autocomplete="off">
-          </div>
-          <div class="col-6 col-md-3 col-lg-2">
-            <label class="form-label" for="s-status">Status</label>
-            <select class="form-select" id="s-status" name="status">
-              <option value="">Any status</option>
-              <option value="Active">Active</option>
-              <option value="Degraded">Degraded</option>
-              <option value="Offline">Offline</option>
-            </select>
-          </div>
-          <div class="col-6 col-md-3 col-lg-2">
-            <label class="form-label" for="s-trust">Trust</label>
-            <select class="form-select" id="s-trust" name="trust">
-              <option value="">Any trust level</option>
-              <option value="PublisherVerified">Publisher verified</option>
-              <option value="CommunityReviewed">Community reviewed</option>
-              <option value="Unreviewed">Unreviewed</option>
-            </select>
-          </div>
-          <div class="col-8 col-md-4 col-lg-2">
-            <label class="form-label" for="s-sort">Sort</label>
+      <form id="source-filters" class="panel filters src-filters mb-3" role="search" aria-label="Filter sources" novalidate>
+        <div class="src-search">
+          <label class="form-label" for="s-q">Search sources</label>
+          <input class="form-control" id="s-q" name="q" type="search" maxlength="100" autocomplete="off" enterkeyhint="search" aria-describedby="s-q-hint">
+          <div id="s-q-hint" class="form-text">Searches names and feed addresses</div>
+        </div>
+        <div class="src-toolbar">
+          <button class="btn btn-outline-secondary filter-toggle src-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#filters-panel" aria-expanded="false" aria-controls="filters-panel">
+            <i data-lucide="sliders-horizontal" aria-hidden="true"></i> Filters <span id="filter-count" class="d-none"></span>
+          </button>
+          <div class="src-sort">
+            <label class="form-label src-sort-label" for="s-sort">Sort</label>
             <select class="form-select" id="s-sort" name="sort">
-              <option value="">Name A–Z</option>
-              <option value="EntriesDesc">Most entries</option>
-              <option value="EntriesAsc">Fewest entries</option>
+              <option value="">Name A-Z</option>
+              <option value="AppsDesc">Most apps</option>
+              <option value="AppsAsc">Fewest apps</option>
+              <option value="ChangedDesc">Recently changed</option>
             </select>
           </div>
-          <div class="col-4 col-md-2 col-lg-2 d-grid">
-            <button class="btn btn-primary" type="submit">Search</button>
+        </div>
+        <div id="status-chips" class="chip-row src-chips" role="group" aria-labelledby="status-chips-label">
+          <span id="status-chips-label" class="src-chips-label">Fetch status</span>
+          <button class="chip" type="button" data-status="" aria-pressed="true">All <span class="chip-count"></span></button>
+          <button class="chip" type="button" data-status="Active" aria-pressed="false">OK <span class="chip-count"></span></button>
+          <button class="chip" type="button" data-status="Degraded" aria-pressed="false">Degraded <span class="chip-count"></span></button>
+          <button class="chip" type="button" data-status="Offline" aria-pressed="false">Offline <span class="chip-count"></span></button>
+        </div>
+        <div id="filters-panel" class="collapse filters-panel src-panel">
+          <div class="src-panel-grid">
+            <div class="src-field">
+              <label class="form-label" for="s-trust">Publisher review</label>
+              <select class="form-select" id="s-trust" name="trust">
+                <option value="">Any</option>
+                <option value="PublisherVerified">Publisher verified</option>
+                <option value="CommunityReviewed">Community reviewed</option>
+                <option value="Unreviewed">Unreviewed</option>
+              </select>
+            </div>
+            <div class="src-field">
+              <label class="form-label" for="s-category">Category</label>
+              <select class="form-select" id="s-category" name="category">
+                <option value="">Any category</option>
+              </select>
+            </div>
+            <div class="src-clear">
+              <button id="clear-filters" class="btn btn-outline-secondary src-btn" type="button">Clear filters</button>
+            </div>
           </div>
         </div>
       </form>
+      <div id="label-legend-slot" class="src-legend"></div>
       <p id="result-summary" class="result-summary"></p>
-      <div id="source-list" class="card-grid" aria-busy="true"></div>
-      <div class="load-more-wrap"><button id="load-more" class="btn btn-outline-primary d-none" type="button">Load more</button></div>
+      <p id="add-note" class="src-note">Add buttons add a feed to your installer. If nothing opens, use More to copy the feed URL.</p>
+      <div id="source-list" class="src-list" aria-busy="true"></div>
+      <div class="load-more-wrap"><button id="load-more" class="btn btn-outline-primary src-btn d-none" type="button">Load more</button></div>
       <p class="mt-4 small text-body-secondary">Know a source that should be here? <a href="/submit">Submit it for review</a>.</p>
+      <div id="selection-bar" class="sticky-actions src-bar" role="region" aria-label="Selected sources" hidden>
+        <p class="src-bar-text">
+          <span id="selection-count"></span>
+          <span id="selection-limit" class="src-bar-limit" hidden>Up to 50 sources</span>
+        </p>
+        <div class="src-bar-actions">
+          <a id="selection-build" class="btn btn-primary btn-sm src-btn" href="/builder">Open in builder</a>
+          <button id="selection-clear" class="btn btn-outline-secondary btn-sm src-btn" type="button">Clear</button>
+        </div>
+      </div>
     </div>
   </main>
   <footer class="site-footer">
