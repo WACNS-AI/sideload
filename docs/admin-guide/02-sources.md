@@ -524,7 +524,7 @@ Shown only to Owner and Operator, and only on candidates in the Discovered, Vali
 | "Source name (optional)" | no | Prefilled with the detected name. At most 200 characters. When empty, the detected name is used, otherwise the host name. |
 | "Rights" | **yes, no default** | "Permitted: listings may be published", "Unknown: add the source but keep its listings unpublished", "Restricted: add the source, do not publish" or "Revoked: add the source, do not publish". |
 | "Rights evidence (optional)" | yes for Permitted | Where permission comes from: a link to the publisher's statement, a licence, a message. At most 2000 characters. The dialog requires it when Rights is Permitted. |
-| "Trust (optional)" | no | "Leave unreviewed" (the default), Publisher Verified or Community Reviewed. The list also offers Quarantined and Blocked, but the server refuses them with "A quarantined or blocked source cannot be approved; reject the candidate instead." |
+| "Trust (optional)" | no | "Leave unreviewed" (the default), Publisher Verified or Community Reviewed. Quarantined and Blocked are not offered: the help text says "To keep a candidate out, reject it instead." The server also refuses them with "A quarantined or blocked source cannot be approved; reject the candidate instead." |
 | "Reason" | yes | Saved as the candidate's "Review note" and in the audit log. |
 
 Pressing **"Approve"** does all of this in one step:

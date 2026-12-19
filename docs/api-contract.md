@@ -118,7 +118,7 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
 | GET | /admin/sources/{id}/history | admin.read | FetchSampleDto[] |
 | GET | /admin/candidates | admin.read | Page&lt;CandidateDto&gt; `state` |
-| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto |
+| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto (trust: ApprovalTrustStates, empty means Unreviewed; Quarantined and Blocked are refused) |
 | POST | /admin/candidates/{id}/reject | admin.operate | RejectCandidateRequest |
 | GET | /admin/catalog/apps/{id} | admin.read | AdminCatalogAppDto: any application, published or not, with every variant, eligibility counts and sources |
 | POST | /admin/catalog/moderate | admin.moderate | ModerationRequest → ModerationResultView (targetType: ModerationTargetTypes, action: ModerationActions) |
