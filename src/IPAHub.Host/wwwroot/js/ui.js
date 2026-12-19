@@ -651,22 +651,25 @@
    * Copies text. Resolves true after a "Copied to clipboard" toast, or false after an error toast and announcement;
    * it never rejects. The Clipboard API is tried first; when it is missing or refuses, the execCommand path. When both
    * fail and opts.input is a field, that field is focused with its text selected so the user can copy it by hand.
+   * Without a Clipboard API the execCommand path runs before this function returns: some browsers only allow it
+   * while the click that asked for the copy is still being handled.
    */
   function copy(text, opts) {
     opts = opts || {};
     text = text === null || text === undefined ? '' : String(text);
-    var viaApi;
+    var viaApi = null;
     try {
       var clipboard = window.navigator && window.navigator.clipboard;
-      viaApi = clipboard && typeof clipboard.writeText === 'function'
-        ? Promise.resolve(clipboard.writeText(text)).then(function () { return true; }, function () { return false; })
-        : Promise.resolve(false);
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        viaApi = Promise.resolve(clipboard.writeText(text)).then(function () { return true; }, function () { return false; });
+      }
     } catch (e) {
-      viaApi = Promise.resolve(false);
+      viaApi = null;
     }
-    return viaApi.then(function (ok) {
-      return ok || legacyCopy(text);
-    }).then(function (ok) {
+    var copied = viaApi
+      ? viaApi.then(function (ok) { return ok || legacyCopy(text); })
+      : Promise.resolve(legacyCopy(text));
+    return copied.then(function (ok) {
       if (ok) {
         toast('Copied to clipboard', 'success');
         return true;
@@ -1030,6 +1033,7 @@
     if (opts.scope) link.appendChild(srOnly(' (' + opts.scope + ')'));
     // The generic DOM builder keeps href to http(s). This scheme comes from the fixed registry above.
     link.setAttribute('href', entry.scheme + (entry.pathBased ? url : encodeURIComponent(url)));
+    link.setAttribute('data-add-installer', entry.key); // site.css gives every add link a 40 px high target
     link.addEventListener('click', function () { installerRemember(entry.key); });
     return link;
   }
@@ -1378,7 +1382,8 @@
 
   /**
    * The same block in a dialog, built on the first show(). Like the report dialog it is opened from script, so it
-   * remembers the element that had focus and returns focus there when it closes (WCAG 2.4.3).
+   * remembers the element that had focus and returns focus there when it closes (WCAG 2.4.3). show(opener) names
+   * that element instead: Safari does not focus a button when it is clicked.
    */
   function feedDialog(opts) {
     opts = opts || {};
@@ -1390,7 +1395,7 @@
         filters: opts.filters, scope: opts.scope, idPrefix: prefix, installer: opts.installer, builderLink: opts.builderLink, count: opts.count
       });
       var titleId = prefix + '-title';
-      modal = el('div', { cls: 'modal fade', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
+      modal = el('div', { cls: 'modal fade feed-dialog', attrs: { tabindex: '-1', 'aria-labelledby': titleId, 'aria-modal': 'true', role: 'dialog' } }, [
         el('div', { cls: 'modal-dialog modal-dialog-centered modal-fullscreen-sm-down' }, [
           el('div', { cls: 'modal-content' }, [
             el('div', { cls: 'modal-header' }, [
@@ -1415,8 +1420,8 @@
     }
 
     return {
-      show: function () {
-        opener = document.activeElement;
+      show: function (from) {
+        opener = from && from.nodeType === 1 ? from : document.activeElement;
         if (!modal) build();
         controller.setLive(true);
         controller.render();
@@ -1443,7 +1448,7 @@
 
     more.addEventListener('click', function () {
       dialog = dialog || feedDialog({ filters: opts.filters, scope: opts.scope, idPrefix: prefix + '-dialog' });
-      dialog.show();
+      dialog.show(more);
     });
 
     /** Keeps the "More"/"Add feed" button (a dialog may return focus to it) and replaces the link only when it changes. */
@@ -1659,6 +1664,27 @@
     });
   }
 
+  /* ---------- sticky action bars ---------- */
+
+  /**
+   * Keeps --ih-sticky-actions-h at the real height of the page's .sticky-actions bar. The bar grows when its buttons
+   * wrap on a narrow screen, and the room that .has-sticky-actions reserves (page padding, scroll padding for focused
+   * controls, toasts) must always clear it. A hidden bar leaves the stylesheet's default in place.
+   */
+  function initStickyActions() {
+    if (typeof window.ResizeObserver !== 'function') return;
+    var bars = document.querySelectorAll('.sticky-actions');
+    if (!bars.length) return;
+    var root = document.documentElement;
+    var observer = new window.ResizeObserver(function () {
+      var height = 0;
+      for (var i = 0; i < bars.length; i++) height = Math.max(height, Math.ceil(bars[i].getBoundingClientRect().height));
+      if (height > 0) root.style.setProperty('--ih-sticky-actions-h', height + 'px');
+      else root.style.removeProperty('--ih-sticky-actions-h');
+    });
+    for (var j = 0; j < bars.length; j++) observer.observe(bars[j]);
+  }
+
   IH.ui = {
     el: el,
     icon: icon,
@@ -1742,6 +1768,7 @@
   $(function () {
     initTheme();
     initNav();
+    initStickyActions();
     refreshIcons();
   });
 })(window, document, window.jQuery);

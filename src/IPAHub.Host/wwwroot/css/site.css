@@ -505,6 +505,8 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
 .feed-scope { overflow-wrap: anywhere; }
 .feed-action { display: flex; flex-wrap: wrap; gap: .5rem; }
 .feed-action > * { margin: 0; }
+/* Every "Add to {Installer}" link (ui.feeds.addLink), wherever a page puts it, is a 40 px high target. */
+[data-add-installer] { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; }
 .feed-add { display: inline-flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; padding-inline: 1.25rem; }
 .feed-url { display: flex; flex-direction: column; gap: .5rem; }
 .feed-url .form-control { min-width: 0; }
@@ -527,6 +529,8 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
 .feed-links { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
 /* Text links in the block and the legend are at least 24 px high (WCAG 2.5.8). */
 .feed-panel a:not(.btn), .label-legend a { display: inline-block; min-height: 24px; padding-block: 2px; }
+
+.feed-dialog .modal-footer .btn { min-height: 40px; }
 
 /* Row actions. Above a card's stretched link, so the buttons take their own clicks. */
 .feed-quick { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -554,12 +558,14 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
 /* ---------- sticky action bar ---------- */
 /* Below 992 px a page's action bar is fixed just above the bottom navigation. While it shows, the page puts
    .has-sticky-actions on <body>: the content gets room to scroll clear of the bar, focused controls and anchor
-   targets stop above it (WCAG 2.4.11), and toasts move up. From 992 px the bar is an ordinary block in the page. */
+   targets stop above it (WCAG 2.4.11), and toasts move up. From 992 px the bar is an ordinary block in the page.
+   --ih-sticky-actions-h is the room kept for the bar: 64 px, and ui.js sets it to the bar's real height when its
+   buttons wrap to a second row. */
 .sticky-actions {
   position: fixed; left: 0; right: 0; z-index: 1025;
   bottom: calc(var(--ih-bottom-nav-h) + env(safe-area-inset-bottom, 0px));
   display: flex; flex-wrap: wrap; align-items: center; gap: .5rem;
-  min-height: var(--ih-sticky-actions-h); padding: .5rem .75rem;
+  min-height: 64px; padding: .5rem .75rem;
   background: var(--ih-surface);
   border-top: 1px solid var(--ih-border);
   box-shadow: 0 -4px 16px rgba(0, 0, 0, .08);

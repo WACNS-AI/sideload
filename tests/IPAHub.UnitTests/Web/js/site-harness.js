@@ -1117,6 +1117,15 @@ Object.assign(scenarios, {
       return page.ui.copy('from a dialog');
     });
 
+    // Without a Clipboard API the legacy path has run by the time ui.copy returns (inside the click being handled);
+    // after a refused Clipboard API call it can only run later.
+    out.legacyRanBeforeReturn = ['absent', 'throw', 'reject'].map(mode => {
+      const page = createPage(Object.assign({ toasts: true, execCommand: true }, mode === 'absent' ? {} : { clipboard: mode }));
+      page.ui.copy('now');
+      return page.execCalls.length;
+    });
+    await settle();
+
     // copyField: the button's text after success and after the 2 seconds, and after a failure.
     async function field(name, opts) {
       const labels = [];
@@ -1360,6 +1369,7 @@ Object.assign(scenarios, {
       title: title ? title.textContent : null,
       titleTag: title ? title.tagName : null,
       fullscreen: !!modal.querySelector('.modal-fullscreen-sm-down'),
+      cls: modal.className,
       closeLabel: modal.querySelector('.btn-close').getAttribute('aria-label'),
       panel: describePanel(modal.querySelector('.feed-panel')),
       shown: page.modals[0].shown,
@@ -1384,6 +1394,19 @@ Object.assign(scenarios, {
       requests: page.fetches.map(f => f.method + ' ' + f.path),
       installer: describePanel(modal.querySelector('.feed-panel')).installer
     };
+    // show(opener): the element to return to is named, wherever focus was.
+    modal.classList.remove('show');
+    modal.dispatch('hidden.bs.modal');
+    const second = page.h('button', { id: 'second-opener', type: 'button' }, ['Add feed']);
+    page.doc.body.appendChild(second);
+    dialog.show(second);
+    await settle();
+    modal.classList.remove('show');
+    modal.dispatch('hidden.bs.modal');
+    out.namedOpener = { active: page.describeActive() };
+    opener.focus();
+    dialog.show();
+    await settle();
     // The opener is gone when the dialog closes: nothing throws and focus is not forced anywhere.
     opener.remove();
     modal.classList.remove('show');
@@ -1433,8 +1456,8 @@ Object.assign(scenarios, {
     out.requestsBeforeDialog = page.fetches.length;
 
     // The button opens the dialog for this row's feed, and focus returns to the button.
+    // The button is clicked without having focus first, as in Safari, which does not focus a clicked button.
     page.ui.installers.remember('sidestore');
-    more.focus();
     more.click();
     await settle();
     const modal = page.doc.querySelector('.modal');

@@ -484,6 +484,10 @@ public sealed class SharedUiBehaviourTests
         AssertCopyFailed(bare);
         Assert.Equal("#elsewhere", Str(bare["active"]));
 
+        // No Clipboard API (or one that throws at once): the legacy copy happens while the click is still being handled,
+        // which some browsers require. After an asynchronous refusal it can only happen afterwards.
+        Assert.Equal([1, 1, 0], Copy.Value["legacyRanBeforeReturn"]!.AsArray().Select(Int));
+
         // Bootstrap's focus trap would pull focus out of a buffer placed outside the open dialog.
         var dialog = Copy.Value["legacyInsideDialog"]!;
         AssertCopied(dialog);
@@ -855,6 +859,7 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal("Add to your installer", Str(open["title"])); // aria-labelledby points at the title
         Assert.Equal("H2", Str(open["titleTag"]));
         Assert.True(Bool(open["fullscreen"])); // modal-fullscreen-sm-down
+        Assert.Contains("feed-dialog", Str(open["cls"]), StringComparison.Ordinal); // site.css sizes its footer button
         Assert.Equal("Close", Str(open["closeLabel"]));
         Assert.Equal(1, Int(open["shown"]));
         Assert.True(Bool(open["focusInside"]));
@@ -884,6 +889,7 @@ public sealed class SharedUiBehaviourTests
             ["HEAD /custom/sidestore/categories=games_limit=1000.json", "HEAD /custom/altstore/categories=games_limit=1000.json"],
             Strings(again["requests"]));
 
+        Assert.Equal("#second-opener", Str(r["namedOpener"]!["active"])); // show(element): for browsers that do not focus a clicked button
         Assert.Equal("body", Str(r["openerGone"]!["active"])); // the opener left the page: nothing to return to, no error
     }
 
@@ -945,7 +951,7 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal(["HEAD /custom/sidestore/limit=1000_sources=12.json"], Strings(d["requests"]));
         // Choosing an installer in the dialog changes the row behind it.
         Assert.Equal("Add to LiveContainer (Example Repo)", Str(d["rowAfterChange"]!["add"]!["text"]));
-        Assert.True(Bool(d["focusBackOnButton"]));
+        Assert.True(Bool(d["focusBackOnButton"])); // even though the click did not focus the button (Safari)
         Assert.Equal(1, Int(d["modalsAfterSecondOpen"])); // one dialog per row, reused
     }
 

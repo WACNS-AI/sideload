@@ -135,6 +135,11 @@ public sealed partial class StaticSiteTests
         Assert.Matches(@"flex-direction:\s*column", SharedUi_Rule(".feed-url"));
         Assert.Matches(@"flex-direction:\s*row", SharedUi_Rule(".feed-url", "@media (min-width: 576px)"));
         Assert.Matches(@"min-height:\s*44px", SharedUi_Rule(".feed-url .btn"));
+        // Every add link is at least 40 px high wherever a page places it, and so is the dialog's Close button.
+        Assert.Matches(@"min-height:\s*40px", SharedUi_Rule("[data-add-installer]"));
+        Assert.Contains("link.setAttribute('data-add-installer', entry.key)", Asset("js/ui.js"), StringComparison.Ordinal);
+        Assert.Matches(@"min-height:\s*40px", SharedUi_Rule(".feed-dialog .modal-footer .btn"));
+        Assert.Contains("cls: 'modal fade feed-dialog'", Asset("js/ui.js"), StringComparison.Ordinal);
 
         // Row actions work inside a card with a stretched link, and are 40 px high.
         var quick = SharedUi_Rule(".feed-quick");
