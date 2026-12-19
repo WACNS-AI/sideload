@@ -128,6 +128,45 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Problems.AssertNone("/source add links", await Problems.RuntimeAsync(s));
     }
 
+    /// <summary>
+    /// Feather and KSign get an add link only for an https feed, so on a plain-http test site the test above can only
+    /// see that there is none. Here the page's own <c>ui.feeds.addLink</c> is given the path-form feed URL of an https
+    /// site, for every installer, and the <c>href</c> it builds is read: the format is checked in a browser whatever
+    /// the scheme of the site under test. Nothing is added to the page and nothing is clicked.
+    /// </summary>
+    [LiveFact]
+    public async Task Add_link_format_for_an_https_feed_is_each_installers_scheme_including_feather_and_ksign_browser_check_only()
+    {
+        await using var s = await browser.OpenAsync();
+        await s.GotoAsync("/install");
+        const string origin = "https://sideload.example";
+
+        foreach (var installer in InstallerInfo.All)
+        {
+            var url = $"{origin}/custom/{installer.Key}/limit=1000_sources=12.json";
+            var href = await s.Page.EvaluateAsync<string?>(
+                "([key, url]) => { const a = window.IPAHub.ui.feeds.addLink(key, url); return a ? a.getAttribute('href') : null; }",
+                new[] { installer.Key, url });
+            if (installer.Scheme is null)
+            {
+                Assert.Null(href); // ESign and Scarlet: no add link exists
+                continue;
+            }
+            var encoded = await s.Page.EvaluateAsync<string>("u => encodeURIComponent(u)", url);
+            Assert.Equal(installer.Scheme + (installer.PathBased ? url : encoded), href);
+
+            // The same feed over plain http: the encoded form still gets a link, Feather and KSign (raw URL) do not.
+            var plain = "http://sideload.example" + url[origin.Length..];
+            var plainHref = await s.Page.EvaluateAsync<string?>(
+                "([key, url]) => { const a = window.IPAHub.ui.feeds.addLink(key, url); return a ? a.getAttribute('href') : null; }",
+                new[] { installer.Key, plain });
+            if (installer.PathBased) Assert.Null(plainHref);
+            else Assert.StartsWith(installer.Scheme, plainHref, StringComparison.Ordinal);
+        }
+        Assert.Empty(s.BlockedWrites);
+        Problems.AssertNone("/install add link formats", await Problems.RuntimeAsync(s));
+    }
+
     [LiveFact]
     public async Task ESign_and_Scarlet_have_no_add_link_and_the_block_says_to_copy_the_url_browser_check_only()
     {
