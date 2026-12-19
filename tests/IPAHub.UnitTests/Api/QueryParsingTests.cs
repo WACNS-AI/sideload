@@ -136,3 +136,92 @@ public class AppListQueryTests
         Assert.Equal(SourceStatus.Degraded, SourcesQuery.Parse("degraded", null, null, null).Status);
     }
 }
+
+/// <summary>The filters and orders of /sources and /sources/summary (<see cref="SourcesQuery"/>).</summary>
+public class SourcesQueryTests
+{
+    [Theory]
+    [InlineData(null, SourceSort.Name, "sources:name")]
+    [InlineData("Name", SourceSort.Name, "sources:name")]
+    [InlineData("EntriesDesc", SourceSort.EntriesDesc, "sources:entriesdesc")]
+    [InlineData("EntriesAsc", SourceSort.EntriesAsc, "sources:entriesasc")]
+    [InlineData("ChangedDesc", SourceSort.ChangedDesc, "sources:changeddesc")]
+    [InlineData("AppsDesc", SourceSort.AppsDesc, "sources:appsdesc")]
+    [InlineData("AppsAsc", SourceSort.AppsAsc, "sources:appsasc")]
+    [InlineData("appsdesc", SourceSort.AppsDesc, "sources:appsdesc")]
+    [InlineData(" changeddesc ", SourceSort.ChangedDesc, "sources:changeddesc")]
+    public void Every_sort_is_accepted_by_name_and_has_its_own_cursor_namespace(string? raw, SourceSort sort, string cursorSort)
+    {
+        var q = SourcesQuery.Parse(null, null, null, null, sort: raw);
+        Assert.Equal(sort, q.Sort);
+        Assert.Equal(cursorSort, q.CursorSort);
+    }
+
+    [Theory]
+    [InlineData("Apps")]
+    [InlineData("ChangedAsc")]
+    [InlineData("3")]
+    [InlineData("AppsDesc,Name")]
+    public void An_unknown_sort_is_rejected(string raw) =>
+        Assert.Equal("sort", Assert.Throws<QueryValidationException>(() => SourcesQuery.Parse(null, null, null, null, sort: raw)).Parameter);
+
+    [Fact]
+    public void A_cursor_belongs_to_one_sort()
+    {
+        var sorts = Enum.GetValues<SourceSort>();
+        Assert.Equal(sorts.Length, sorts.Select(s => SourcesQuery.Parse(null, null, null, null, sort: s.ToString()).CursorSort).Distinct().Count());
+        foreach (var sort in sorts)
+        {
+            var cursor = PageCursor.Of(SourcesQuery.Parse(null, null, null, null, sort: sort.ToString()).CursorSort, 3L, 9).Encode();
+            Assert.Equal(9, SourcesQuery.Parse(null, null, cursor, null, sort: sort.ToString()).Cursor!.Id);
+            foreach (var other in sorts.Where(o => o != sort))
+                Assert.Equal("cursor",
+                    Assert.Throws<QueryValidationException>(() => SourcesQuery.Parse(null, null, cursor, null, sort: other.ToString())).Parameter);
+        }
+    }
+
+    [Theory]
+    [InlineData("games", AppCategory.Games)]
+    [InlineData("apps", AppCategory.Apps)]
+    [InlineData("emulators", AppCategory.Emulators)]
+    [InlineData("utilities", AppCategory.Utilities)]
+    [InlineData("developer-tools", AppCategory.DeveloperTools)]
+    [InlineData("unknown", AppCategory.Unknown)]
+    [InlineData(" Games ", AppCategory.Games)]
+    public void Category_is_a_slug(string raw, AppCategory expected)
+    {
+        Assert.Equal(expected, SourcesQuery.Parse(null, null, null, null, category: raw).Category);
+        Assert.Equal(expected, SourcesQuery.ParseFilters(null, null, null, raw).Category);
+    }
+
+    [Theory]
+    [InlineData("warez")]
+    [InlineData("DeveloperTools")]
+    [InlineData("games,apps")]
+    [InlineData("1")]
+    public void An_unknown_category_is_rejected(string raw)
+    {
+        Assert.Equal("category", Assert.Throws<QueryValidationException>(() => SourcesQuery.Parse(null, null, null, null, category: raw)).Parameter);
+        Assert.Equal("category", Assert.Throws<QueryValidationException>(() => SourcesQuery.ParseFilters(null, null, null, raw)).Parameter);
+    }
+
+    [Fact]
+    public void No_category_means_no_filter_and_the_old_call_shape_still_parses()
+    {
+        Assert.Null(SourcesQuery.Parse(null, null, null, null).Category);
+        Assert.Null(SourcesQuery.Parse(null, null, null, null, category: " ").Category);
+        var q = SourcesQuery.Parse("active", "repo", null, "10", "publisherverified", "EntriesDesc");
+        Assert.Equal((SourceStatus.Active, "repo", 10, TrustState.PublisherVerified, SourceSort.EntriesDesc), (q.Status, q.LikeText, q.Limit, q.Trust, q.Sort));
+    }
+
+    [Fact]
+    public void Summary_filters_validate_like_the_list()
+    {
+        var q = SourcesQuery.ParseFilters("offline", " 50%_off ", "communityreviewed", "developer-tools");
+        Assert.Equal((SourceStatus.Offline, "50\\%\\_off", TrustState.CommunityReviewed, AppCategory.DeveloperTools), (q.Status, q.LikeText, q.Trust, q.Category));
+        Assert.Null(q.Cursor);
+        Assert.Equal("status", Assert.Throws<QueryValidationException>(() => SourcesQuery.ParseFilters("Disabled", null, null, null)).Parameter);
+        Assert.Equal("trust", Assert.Throws<QueryValidationException>(() => SourcesQuery.ParseFilters(null, null, "trusted", null)).Parameter);
+        Assert.Equal("q", Assert.Throws<QueryValidationException>(() => SourcesQuery.ParseFilters(null, new string('x', 101), null, null)).Parameter);
+    }
+}

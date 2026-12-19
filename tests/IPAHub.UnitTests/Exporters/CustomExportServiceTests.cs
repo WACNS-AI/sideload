@@ -109,6 +109,123 @@ public sealed class CustomExportServiceTests : IDisposable
         Assert.Equal(2, e.Entries);
     }
 
+    /// <summary>An exporter without the counting capability: it writes every listing it is given.</summary>
+    private sealed class PlainExporter : ICatalogExporter
+    {
+        public string Key => "scarlet";
+        public string AdapterVersion => "plain/1";
+
+        public void Write(Stream output, IReadOnlyList<ExportApp> apps, RepositoryIdentity identity, CatalogSnapshot snapshot)
+        {
+            using var w = new Utf8JsonWriter(output);
+            w.WriteStartArray();
+            foreach (var app in apps) w.WriteStringValue(app.BundleId);
+            w.WriteEndArray();
+        }
+    }
+
+    [Theory]
+    [InlineData("altstore", 4)] // one entry per bundle ID: the two YouTube variants become one
+    [InlineData("sidestore", 4)]
+    [InlineData("livecontainer", 5)]
+    [InlineData("feather", 5)]
+    [InlineData("ksign", 5)]
+    [InlineData("esign", 5)]
+    public async Task Entries_is_the_number_of_entries_written_not_the_listings_selected(string installer, int expected)
+    {
+        var e = await _service.GetAsync(Q(installer), CancellationToken.None);
+        Assert.Equal(CustomExportStatus.Ok, e.Status);
+        Assert.Equal(expected, e.Entries);
+        Assert.Equal(e.Entries, Json(e).GetProperty("apps").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Entries_follows_the_filter_and_the_exporters_own_rules_together()
+    {
+        // Both YouTube variants pass the category filter; AltStore keeps the more recently updated one.
+        var alt = await _service.GetAsync(Q("altstore", "categories=apps"), CancellationToken.None);
+        Assert.Equal(1, alt.Entries);
+        Assert.Equal(1, Json(alt).GetProperty("apps").GetArrayLength());
+        var live = await _service.GetAsync(Q("livecontainer", "categories=apps"), CancellationToken.None);
+        Assert.Equal(2, live.Entries);
+        Assert.Equal(2, Json(live).GetProperty("apps").GetArrayLength());
+
+        // A filter that selects nothing writes an empty feed and says so.
+        var none = await _service.GetAsync(Q("altstore", "sources=999"), CancellationToken.None);
+        Assert.Equal(0, none.Entries);
+        Assert.Equal(0, Json(none).GetProperty("apps").GetArrayLength());
+
+        // Scarlet groups its entries by section: the count is the sum over its arrays.
+        var scarlet = await _service.GetAsync(Q("scarlet"), CancellationToken.None);
+        Assert.Equal(5, scarlet.Entries);
+        Assert.Equal(5, Json(scarlet).EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Array).Sum(p => p.Value.GetArrayLength()));
+    }
+
+    [Fact]
+    public async Task An_undated_listing_is_dropped_only_where_dates_are_required_and_is_not_counted_there()
+    {
+        _catalog.Apps =
+        [
+            .. ExportFixtures.Apps,
+            new ExportApp
+            {
+                ApplicationId = 9,
+                VariantId = 90,
+                Name = "Undated",
+                BundleId = "com.example.undated",
+                IconUrl = "https://cdn.example.com/undated.png",
+                Category = IPAHub.Domain.AppCategory.Utilities,
+                SourceIds = [1],
+                UpdatedAt = ExportFixtures.Now.AddDays(-3),
+                Versions = [new ExportVersion(900, "1.0", null, null, "https://dl.example.com/undated.ipa", null, null, null, null, 1)],
+            },
+        ];
+
+        var alt = await _service.GetAsync(Q("altstore"), CancellationToken.None);
+        Assert.Equal(4, alt.Entries);
+        Assert.DoesNotContain(Json(alt).GetProperty("apps").EnumerateArray(), a => a.GetProperty("bundleIdentifier").GetString() == "com.example.undated");
+        var feather = await _service.GetAsync(Q("feather"), CancellationToken.None);
+        Assert.Equal(6, feather.Entries);
+        Assert.Equal(6, Json(feather).GetProperty("apps").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Counting_does_not_change_a_byte_of_the_output_or_the_etag()
+    {
+        // The body is what the exporter's sourceURL overload has always written for this URL and identity, and the ETag
+        // is still derived from generation, canonical query and content only.
+        foreach (var (installer, exporter) in new (string, ISourceUrlExporter)[]
+                 {
+                     ("altstore", new AltStoreExporter()), ("sidestore", new SideStoreExporter()), ("livecontainer", new LiveContainerExporter()),
+                     ("feather", new FeatherExporter()), ("ksign", new KSignExporter()),
+                 })
+        {
+            var query = Q(installer, "categories=apps,games");
+            var e = await _service.GetAsync(query, CancellationToken.None);
+            var snapshot = new CatalogSnapshot(7, ExportFixtures.Now, ExportFixtures.Apps, []);
+            using var expected = new MemoryStream();
+            exporter.Write(expected, query.ToFilter().Apply(snapshot), _service.Identity(query), snapshot, _service.SourceUrl(query));
+            Assert.Equal(expected.ToArray(), e.Body);
+
+            var contentHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(e.Body));
+            var tag = System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(_store.Generation + "\n" + query.CacheKey + "\n" + contentHash));
+            Assert.Equal("\"" + Convert.ToHexStringLower(tag)[..32] + "\"", e.ETag);
+        }
+    }
+
+    [Fact]
+    public async Task An_exporter_that_cannot_count_reports_the_listings_it_was_given()
+    {
+        using var snapshots = new CatalogSnapshotCache(_catalog, _catalog, _clock, NullLogger<CatalogSnapshotCache>.Instance);
+        using var service = new CustomExportService(snapshots, _store, [new PlainExporter()],
+            Options.Create(new PublicationOptions { BaseUrl = "https://hub.example.com/", RepositoryName = "IPAHub", RepositoryIdentifier = "com.ipahub.repo" }),
+            Options.Create(new CustomRepoOptions()), _clock, NullLogger<CustomExportService>.Instance);
+        var e = await service.GetAsync(Q("scarlet"), CancellationToken.None);
+        Assert.Equal(5, e.Entries);
+        Assert.Equal(5, Json(e).GetArrayLength());
+    }
+
     [Fact]
     public async Task Limit_caps_the_listings_most_recent_first()
     {

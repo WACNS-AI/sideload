@@ -14,6 +14,7 @@ public static class ReadModelServiceCollectionExtensions
         services.AddSingleton<ReadModelCache>();
         services.AddSingleton<PublicAppProjection>();
         services.AddSingleton<CatalogQueries>();
+        services.AddSingleton<SourceFacetQueries>();
         services.AddSingleton<SourceQueries>();
         services.AddSingleton<StatusQueries>();
         services.AddSingleton<ReporterHasher>();

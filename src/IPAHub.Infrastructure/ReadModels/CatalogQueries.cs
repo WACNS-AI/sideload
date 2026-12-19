@@ -85,6 +85,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public long SourceId { get; set; }
         public string SourceTrust { get; set; } = "";
         public decimal? SourceScore { get; set; }
+        /// <summary>Bundle id of the application that owns the variant. Unlike <see cref="AppId"/> it is never rewritten
+        /// to the merge target: a merged application's variant keeps its own bundle id, as in the exports.</summary>
+        public string OwnerBundle { get; set; } = "";
     }
 
     /// <summary>Published listings of one variant through one source, aggregated (<see cref="SummarySql"/>).</summary>
@@ -137,7 +140,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public DateTime SortKey { get; set; }
     }
 
-    private sealed class LinkRow
+    internal sealed class LinkRow
     {
         public long Id { get; set; }
         public long VersionId { get; set; }
@@ -149,6 +152,10 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public string? Sha256Observed { get; set; }
         public string State { get; set; } = "";
         public DateTime? LastCheckedAt { get; set; }
+        public string SourceTrust { get; set; } = "";
+        public string SourceStatus { get; set; } = "";
+        public DateTime? SourceLastSuccessAt { get; set; }
+        public DateTime SourceCreatedAt { get; set; }
     }
 
     private sealed class AppSourceRow
@@ -157,10 +164,17 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public string Name { get; set; } = "";
         public string CanonicalUrl { get; set; } = "";
         public string TrustState { get; set; } = "";
+        public string Status { get; set; } = "";
         public long VersionCount { get; set; }
         public DateTime FirstSeenAt { get; set; }
         public DateTime LastSeenAt { get; set; }
         public long AllAbsent { get; set; }
+    }
+
+    private sealed class SourceVariantRow
+    {
+        public long SourceId { get; set; }
+        public long VariantId { get; set; }
     }
 
     private sealed class UpdateRow
@@ -216,7 +230,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         {DisplayColumn("a", "Description")} AS Description, {DisplayColumn("a", "IconUrl")} AS IconUrl, a.Category, a.CreatedAt, a.UpdatedAt
         """;
 
-    private DateTime Grace() => PublishedFilter.Grace(clock.GetUtcNow(), options.Value);
+    internal DateTime Grace() => PublishedFilter.Grace(clock.GetUtcNow(), options.Value);
 
     /// <summary>Category as its public slug (e.g. "developer-tools"), the same form the category filter accepts.</summary>
     public static string CategorySlug(string enumName) => Classifier.Slug(EnumText.Parse<AppCategory>(enumName));
@@ -601,8 +615,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         var rows = (await c.QueryAsync<ListingRow>(new CommandDefinition($"""
             SELECT DISTINCT v.ApplicationId AS AppId, v.Id AS VariantId, v.VariantKey, v.Label, v.ModificationType AS Modification,
                    v.ProvenanceState AS Provenance, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
-                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore
+                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore, oa.CanonicalBundleId AS OwnerBundle
             FROM Variants v
+            JOIN Applications oa ON oa.Id = v.ApplicationId
             JOIN Versions ver ON ver.VariantId = v.Id
             {PublishedFilter.ListingJoins("ver", "")}
             WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
@@ -627,7 +642,10 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             {
                 var latest = Latest(g);
                 return new VariantDto(g.Key, latest.VariantKey, latest.Label, latest.Modification, latest.Provenance, g.Any(IsVerified),
-                    latest.VersionRaw, Utc(latest.ReleaseDate), g.Select(r => r.VersionId).Distinct().Count());
+                    latest.VersionRaw, Utc(latest.ReleaseDate), g.Select(r => r.VersionId).Distinct().Count(),
+                    latest.OwnerBundle, VariantChannels.FromKey(latest.VariantKey),
+                    g.Select(r => r.SourceId).Distinct().Order().ToList(),
+                    g.Where(IsVerified).Select(r => r.SourceId).Distinct().Order().ToList());
             })
             .OrderBy(v => v.Key, StringComparer.Ordinal)
             .ThenBy(v => v.Id)
@@ -652,6 +670,21 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             return (AppDetail?)new AppDetail(a.Id, a.Name, a.Bundle, a.Developer, a.Subtitle, a.Description, a.IconUrl, CategorySlug(a.Category), tags,
                 shots, Variants(rows), Utc(a.CreatedAt), Utc(PublishedUpdatedAt(rows)));
         }, ct);
+
+    /// <summary>
+    /// The published application a merged application is listed under, for the redirect of GET /apps/{id}: the end of
+    /// its merge chain (<see cref="PublishedFilter.ListedUnder"/>, the rule of <see cref="ApplicationMerges.Resolve"/>)
+    /// when that application is published. Null when <paramref name="id"/> does not exist, is not merged, its chain is
+    /// cyclic or too long, or the application at its end is not published. Primary-key lookups only.
+    /// </summary>
+    public Task<long?> GetMergeTargetAsync(long id, CancellationToken ct) =>
+        ReadAsync(async (c, tx) => await c.ExecuteScalarAsync<long?>(new CommandDefinition(MergeTargetSql, new { id, grace = Grace() }, tx,
+            cancellationToken: ct)), ct);
+
+    internal static readonly string MergeTargetSql =
+        $"SELECT a.Id FROM Applications m {PublishedFilter.ListedUnderJoins("m.Id", "rd_")} " +
+        $"JOIN Applications a ON a.Id = {PublishedFilter.ListedUnder("rd_")} " +
+        $"WHERE m.Id = @id AND m.MergedIntoId IS NOT NULL AND {PublishedFilter.AppPublished("a")}";
 
     /// <summary>Screenshots shown publicly: those stored from a source that publishes a listing of this application (spec
     /// §10, §12: published data only). Rows without a source were not written by ingestion and are kept.</summary>
@@ -725,25 +758,72 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 ? []
                 : (await c.QueryAsync<LinkRow>(new CommandDefinition($"""
                     SELECT DISTINCT l.Id, l.VersionId, l.SourceId, s.Name AS SourceName, l.Url, l.SizeBytes, l.Sha256Claimed, l.Sha256Observed,
-                           l.State, l.LastCheckedAt
+                           l.State, l.LastCheckedAt, s.TrustState AS SourceTrust, s.Status AS SourceStatus,
+                           s.LastSuccessAt AS SourceLastSuccessAt, s.CreatedAt AS SourceCreatedAt
                     FROM DownloadLinks l
                     JOIN VersionSources vs ON vs.VersionId = l.VersionId AND vs.SourceId = l.SourceId
                     JOIN Sources s ON s.Id = l.SourceId
                     WHERE l.VersionId IN @ids AND {PublishedFilter.Listing("")}
                     """, new { ids = rows.Select(r => r.Id).ToArray(), grace }, tx, cancellationToken: ct))).ToList();
             var byVersion = links.ToLookup(l => l.VersionId);
+            var offlineCutoff = options.Value.OfflineCutoff(clock.GetUtcNow());
 
             var items = rows.Select(r => new VersionDto(r.Id, r.VariantId, r.VersionRaw, r.BuildRaw.Length == 0 ? null : r.BuildRaw, Utc(r.ReleaseDate),
-                    r.MinOS, r.Changelog, Utc(r.FirstSeenAt),
-                    byVersion[r.Id]
-                        .OrderBy(l => l.State == nameof(LinkState.Available) ? 0 : 1).ThenBy(l => l.SourceId).ThenBy(l => l.Id)
-                        .Select(l => new DownloadDto(l.Id, l.SourceId, l.SourceName, l.Url, l.SizeBytes, l.Sha256Observed ?? l.Sha256Claimed,
-                            l.Sha256Observed is not null, EnumText.Parse<LinkState>(l.State).ToString(), Utc(l.LastCheckedAt)))
-                        .ToList()))
+                    r.MinOS, r.Changelog, Utc(r.FirstSeenAt), Downloads(byVersion[r.Id], offlineCutoff)))
                 .ToList();
             var next = more ? PageCursor.Of(VersionsQuery.CursorSortFor(q.ApplicationId, q.VariantId), rows[^1].SortKey, rows[^1].Id).Encode() : null;
             return (Page<VersionDto>?)new Page<VersionDto>(items, next, await RevisionAsync(c, tx, ct));
         }, ct);
+
+    /// <summary>
+    /// The export rule for the one link of a version, as the private <c>CatalogReader.CompareLink</c> states it (keep the
+    /// two in step): a known-available link first, then a publisher-verified source, then the lowest source id. The
+    /// lowest link id breaks what is left, so the order is total. Negative when <paramref name="x"/> is the better link.
+    /// </summary>
+    internal static int CompareLink(LinkRow x, LinkRow y)
+    {
+        var c = Rank(x.State == nameof(LinkState.Available)).CompareTo(Rank(y.State == nameof(LinkState.Available)));
+        if (c != 0) return c;
+        c = Rank(x.SourceTrust == nameof(TrustState.PublisherVerified)).CompareTo(Rank(y.SourceTrust == nameof(TrustState.PublisherVerified)));
+        if (c != 0) return c;
+        c = x.SourceId.CompareTo(y.SourceId);
+        return c != 0 ? c : x.Id.CompareTo(y.Id);
+
+        static int Rank(bool preferred) => preferred ? 0 : 1;
+    }
+
+    /// <summary>The source of a link is one the exports read from now: not an Offline source past its freshness window
+    /// (<c>CatalogReader.OfflineFresh</c>, <see cref="CatalogOptions.OfflineCutoff"/>). The public API still shows such a
+    /// link (the source is public, its status says why), but no feed would carry it.</summary>
+    internal static bool Exported(LinkRow l, DateTime offlineCutoff) =>
+        l.SourceStatus != nameof(SourceStatus.Offline) || (l.SourceLastSuccessAt ?? l.SourceCreatedAt) > offlineCutoff;
+
+    /// <summary>The link of one version the exports choose under the current catalog: the best by
+    /// <see cref="CompareLink"/> among the <see cref="Exported"/> ones; null when none qualifies.</summary>
+    internal static LinkRow? PreferredLink(IEnumerable<LinkRow> links, DateTime offlineCutoff)
+    {
+        LinkRow? best = null;
+        foreach (var l in links)
+            if (Exported(l, offlineCutoff) && (best is null || CompareLink(l, best) < 0)) best = l;
+        return best;
+    }
+
+    /// <summary>The published links of one version: the preferred one first (and marked), then by
+    /// <see cref="CompareLink"/> (available, publisher-verified source, source id, id).</summary>
+    internal static List<DownloadDto> Downloads(IEnumerable<LinkRow> links, DateTime offlineCutoff)
+    {
+        var all = links.ToList();
+        var preferred = PreferredLink(all, offlineCutoff);
+        all.Sort((x, y) =>
+        {
+            var c = (ReferenceEquals(x, preferred) ? 0 : 1).CompareTo(ReferenceEquals(y, preferred) ? 0 : 1);
+            return c != 0 ? c : CompareLink(x, y);
+        });
+        return all.Select(l => new DownloadDto(l.Id, l.SourceId, l.SourceName, l.Url, l.SizeBytes, l.Sha256Observed ?? l.Sha256Claimed,
+                l.Sha256Observed is not null, EnumText.Parse<LinkState>(l.State).ToString(), Utc(l.LastCheckedAt),
+                EnumText.Parse<TrustState>(l.SourceTrust).ToString(), ReferenceEquals(l, preferred)))
+            .ToList();
+    }
 
     /// <summary>Provenance: the publishable sources listing a published application; null when it is not published.</summary>
     public Task<IReadOnlyList<AppSourceDto>?> GetAppSourcesAsync(long id, CancellationToken ct) =>
@@ -753,19 +833,31 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 "SELECT COUNT(*) FROM Applications WHERE Id = @id AND MergedIntoId IS NULL", new { id }, tx, cancellationToken: ct));
             if (merged == 0) return null;
             var owners = (await ListedOwnersAsync(c, tx, [id], ct)).Keys.ToArray();
+            var grace = Grace();
             var rows = (await c.QueryAsync<AppSourceRow>(new CommandDefinition($"""
-                SELECT s.Id AS SourceId, s.Name, s.CanonicalUrl, s.TrustState, COUNT(DISTINCT ver.Id) AS VersionCount,
+                SELECT s.Id AS SourceId, s.Name, s.CanonicalUrl, s.TrustState, s.Status, COUNT(DISTINCT ver.Id) AS VersionCount,
                        MIN(vs.FirstSeenAt) AS FirstSeenAt, MAX(vs.LastSeenAt) AS LastSeenAt, MIN(vs.AbsentSince IS NOT NULL) AS AllAbsent
                 FROM Variants v
                 JOIN Versions ver ON ver.VariantId = v.Id
                 {PublishedFilter.ListingJoins("ver", "")}
                 WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
-                GROUP BY s.Id, s.Name, s.CanonicalUrl, s.TrustState
+                GROUP BY s.Id, s.Name, s.CanonicalUrl, s.TrustState, s.Status
                 ORDER BY s.Id
-                """, new { owners, grace = Grace() }, tx, cancellationToken: ct))).ToList();
+                """, new { owners, grace }, tx, cancellationToken: ct))).ToList();
             if (rows.Count == 0) return null;
+            // Which of the application's variants each source lists (same listings as above; a list per source, never a
+            // GROUP_CONCAT, which cuts long values silently).
+            var variants = (await c.QueryAsync<SourceVariantRow>(new CommandDefinition($"""
+                    SELECT DISTINCT s.Id AS SourceId, v.Id AS VariantId
+                    FROM Variants v
+                    JOIN Versions ver ON ver.VariantId = v.Id
+                    {PublishedFilter.ListingJoins("ver", "")}
+                    WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
+                    """, new { owners, grace }, tx, cancellationToken: ct)))
+                .ToLookup(r => r.SourceId, r => r.VariantId);
             return (IReadOnlyList<AppSourceDto>?)rows.Select(r => new AppSourceDto(r.SourceId, r.Name, r.CanonicalUrl,
-                EnumText.Parse<TrustState>(r.TrustState).ToString(), (int)r.VersionCount, Utc(r.FirstSeenAt), Utc(r.LastSeenAt), r.AllAbsent == 1)).ToList();
+                EnumText.Parse<TrustState>(r.TrustState).ToString(), (int)r.VersionCount, Utc(r.FirstSeenAt), Utc(r.LastSeenAt), r.AllAbsent == 1,
+                EnumText.Parse<SourceStatus>(r.Status).ToString(), variants[r.SourceId].Distinct().Order().ToList())).ToList();
         }, ct);
 
     // ------------------------------------------------------------------ classification

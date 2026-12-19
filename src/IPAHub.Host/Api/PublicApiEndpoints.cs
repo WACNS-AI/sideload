@@ -54,9 +54,19 @@ public static class PublicApiEndpoints
             .Produces<Page<AppSummary>>();
 
         api.MapGet("/apps/{id:long}", async (long id, CatalogQueries q, CancellationToken ct) =>
-                await q.GetAppAsync(id, ct) is { } app ? Results.Ok(app) : PublicApiFilters.NotFound("The application"))
-            .Read("PublicGetApp", "Catalog", "Canonical details of a published application.")
-            .Produces<AppDetail>();
+            {
+                if (await q.GetAppAsync(id, ct) is { } app) return Results.Ok(app);
+                // An application merged into a published one moved there: a temporary redirect that keeps the method
+                // (a merge is reversible), so links to the old id keep working. Sub-resources do not redirect; clients
+                // call them with the id of the body they received.
+                return await q.GetMergeTargetAsync(id, ct) is { } target
+                    ? Results.Redirect(AppPath(target), permanent: false, preserveMethod: true)
+                    : PublicApiFilters.NotFound("The application");
+            })
+            .Read("PublicGetApp", "Catalog",
+                "Canonical details of a published application. An application merged into a published one answers 307 to that application.")
+            .Produces<AppDetail>()
+            .Produces(StatusCodes.Status307TemporaryRedirect);
 
         api.MapGet("/apps/{id:long}/variants", async (long id, CatalogQueries q, CancellationToken ct) =>
                 await q.GetVariantsAsync(id, ct) is { } v ? Results.Ok(v) : PublicApiFilters.NotFound("The application"))
@@ -96,11 +106,18 @@ public static class PublicApiEndpoints
             .Produces<Page<UpdateDto>>();
 
         // ---------------------------------------------------------------- sources
-        api.MapGet("/sources", (string? status, string? q, string? cursor, string? limit, string? trust, string? sort,
+        api.MapGet("/sources", (string? status, string? q, string? cursor, string? limit, string? trust, string? sort, string? category,
                 SourceQueries sources, CancellationToken ct) =>
-                Ok(sources.ListAsync(SourcesQuery.Parse(status, q, cursor, limit, trust, sort), ct)))
-            .Read("PublicListSources", "Sources", "Approved sources directory.")
+                Ok(sources.ListAsync(SourcesQuery.Parse(status, q, cursor, limit, trust, sort, category), ct)))
+            .Read("PublicListSources", "Sources",
+                "Approved sources directory, filtered by status, trust, text and category (sources with a published application in it).")
             .Produces<Page<SourceSummary>>();
+
+        api.MapGet("/sources/summary", (string? status, string? q, string? trust, string? category, SourceQueries sources, CancellationToken ct) =>
+                Ok(sources.SummaryAsync(SourcesQuery.ParseFilters(status, q, trust, category), ct)))
+            .Read("PublicSourcesSummary", "Sources",
+                "Counts for the sources directory: all sources, sources matching the filters, and per status, trust and category.")
+            .Produces<SourcesSummaryDto>();
 
         api.MapGet("/sources/{id:long}", async (long id, SourceQueries q, CancellationToken ct) =>
                 await q.GetAsync(id, ct) is { } s ? Results.Ok(s) : PublicApiFilters.NotFound("The source"))
@@ -201,6 +218,9 @@ public static class PublicApiEndpoints
     }
 
     private static async Task<IResult> Ok<T>(Task<T> work) => Results.Ok(await work);
+
+    /// <summary>The API path of an application's details.</summary>
+    internal static string AppPath(long id) => Prefix + "/apps/" + id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     private static IResult AlreadyListed() =>
         Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Already listed",

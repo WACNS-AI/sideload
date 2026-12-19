@@ -45,7 +45,10 @@ public sealed class PublicCatalogApiTests(MySqlFixture db) : IClassFixture<MySql
         Assert.Equal([good], (await GetAsync<List<AppSourceDto>>(client, $"/api/v1/apps/{targetId}/sources")).Select(p => p.SourceId));
         Assert.Equal([targetId], (await GetAsync<Page<AppSummary>>(client, $"/api/v1/search?q={t}")).Items.Select(a => a.Id));
         Assert.Equal([targetId], (await GetAsync<Page<AppSummary>>(client, $"/api/v1/sources/{good}/apps")).Items.Select(a => a.Id));
-        foreach (var path in new[] { "", "/variants", "/versions", "/sources" })
+        // The merged application's own id is not an application of its own: its details redirect to the target (the
+        // client follows the 307), and its sub-resources do not exist.
+        Assert.Equal(targetId, (await GetAsync<AppDetail>(client, $"/api/v1/apps/{mergedId}")).Id);
+        foreach (var path in new[] { "/variants", "/versions", "/sources" })
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/v1/apps/{mergedId}{path}")).StatusCode);
     }
 
