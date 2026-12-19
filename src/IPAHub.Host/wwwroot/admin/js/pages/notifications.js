@@ -221,8 +221,8 @@
           intro: 'The channel receives the events you choose as soon as it is saved. Send a test message afterwards to check it.',
           fields: [
             { name: 'kind', label: 'Kind', type: 'select', required: true, options: C.notificationKinds.map(function (k) { return { value: k, label: k }; }), value: first },
-            { name: 'name', label: 'Name', required: true, maxLength: C.nameMaxLength, help: 'Shown only in this admin, for example "Ops Telegram group".' },
-            { name: 'target', label: 'Chat id', optionalHint: false, maxLength: 100, spellcheck: false, mono: true, placeholder: kindInfo.Telegram.targetPlaceholder,
+            { name: 'name', label: 'Name', required: true, maxLength: C.notificationNameMaxLength, help: 'Shown only in this admin, for example "Ops Telegram group".' },
+            { name: 'target', label: 'Chat id', optionalHint: false, maxLength: C.notificationTargetMaxLength, spellcheck: false, mono: true, placeholder: kindInfo.Telegram.targetPlaceholder,
               help: kindInfo.Telegram.targetHelp, validate: function (v, all) { return targetProblem(all.kind, v); } },
             secretField(first, { required: true, kindOf: function (all) { return all.kind; } }),
             { name: 'events', label: 'Events', type: 'checkboxes', required: true, options: eventOptions(), value: C.notificationEvents.slice() }
@@ -251,10 +251,10 @@
       function edit(c) {
         var telegram = c.kind === 'Telegram';
         var fields = [
-          { name: 'name', label: 'Name', required: true, maxLength: C.nameMaxLength, value: c.name }
+          { name: 'name', label: 'Name', required: true, maxLength: C.notificationNameMaxLength, value: c.name }
         ];
         if (telegram) {
-          fields.push({ name: 'target', label: 'Chat id', optionalHint: false, maxLength: 100, spellcheck: false, mono: true, value: c.target,
+          fields.push({ name: 'target', label: 'Chat id', optionalHint: false, maxLength: C.notificationTargetMaxLength, spellcheck: false, mono: true, value: c.target,
             placeholder: kindInfo.Telegram.targetPlaceholder, help: kindInfo.Telegram.targetHelp, validate: function (v) { return targetProblem('Telegram', v); } });
         }
         // A channel set up earlier may have no subscriptions. Its events stay optional so it can be renamed or corrected

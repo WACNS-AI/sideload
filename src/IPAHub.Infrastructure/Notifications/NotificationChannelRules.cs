@@ -10,10 +10,10 @@ namespace IPAHub.Infrastructure.Notifications;
 /// </summary>
 public static partial class NotificationChannelRules
 {
-    public const int SecretMax = 512;
+    public const int SecretMax = NotificationLimits.SecretMax;
     /// <summary>NotificationChannels.Name is VARCHAR(100), narrower than the general admin name limit (200).</summary>
-    public const int NameMax = 100;
-    public const int TargetMax = 200;
+    public const int NameMax = NotificationLimits.NameMax;
+    public const int TargetMax = NotificationLimits.TargetMax;
     public const int HintLength = 4;
 
     /// <summary>Hosts a Discord webhook may point at.</summary>

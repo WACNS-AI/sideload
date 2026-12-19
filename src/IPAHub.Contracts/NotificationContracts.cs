@@ -3,6 +3,17 @@ namespace IPAHub.Contracts.Admin;
 // Notification channels (/api/v1/admin/notifications/channels). The channel secret (Telegram bot token or Discord webhook
 // URL) is write-only: it is accepted by create and update, stored encrypted, and never returned, logged or audited.
 
+/// <summary>Length limits of notification channel fields, shared by the server rules and the admin UI contract.</summary>
+public static class NotificationLimits
+{
+    /// <summary>NotificationChannels.Name is VARCHAR(100), narrower than the general admin name limit (<see cref="AdminLimits.NameMax"/>).</summary>
+    public const int NameMax = 100;
+    /// <summary>Longest Telegram target (chat id or @name) accepted before the shape check.</summary>
+    public const int TargetMax = 200;
+    /// <summary>Longest channel secret (bot token or webhook URL).</summary>
+    public const int SecretMax = 512;
+}
+
 /// <summary>
 /// A Telegram or Discord channel. <c>Kind</c> is one of <see cref="NotificationChannelKinds"/>. <c>HasSecret</c> says a
 /// secret is stored in the database (it may still fail to decrypt if the key ring was lost: delivery then reports
