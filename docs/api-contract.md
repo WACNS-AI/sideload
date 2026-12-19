@@ -118,7 +118,8 @@ The admin UI sends such a session to `/admin/account.html`.
 | PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears) |
 | POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (action: SourceBulkActions) |
 | POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
-| GET | /admin/sources/{id}/history | admin.read | FetchSampleDto[] |
+| GET | /admin/sources/{id}/history | admin.read | AdminFetchSampleDto[] `limit` (1–500, default 100), newest first: the public FetchSampleDto fields plus `contentHash` (64 lowercase hex characters of the document received, null when none or unknown). On a `suspicious_shrink` row `entryCount` is the listing count of the rejected document. The public source health API never carries the hash |
+| POST | /admin/sources/{id}/accept-shrink | admin.owner | AcceptShrinkRequest `{ contentHash, reason }` → ShrinkAcceptanceDto `{ sourceId, contentHash, fetchQueued }`. Accepts the suspicious shrink of exactly the document with that hash (from the history row): its next fetch is applied. `fetchQueued` is true when a fetch was queued at once (approved, polled sources); otherwise it applies at the next fetch. 400 for a malformed hash or reason, 404 for an unknown source. Audited as `source.accept_shrink` |
 | GET | /admin/candidates | admin.read | Page&lt;CandidateDto&gt; `state` |
 | POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto (trust: ApprovalTrustStates, empty means Unreviewed; Quarantined and Blocked are refused) |
 | POST | /admin/candidates/{id}/reject | admin.operate | RejectCandidateRequest |

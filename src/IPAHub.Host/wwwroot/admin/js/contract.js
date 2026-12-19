@@ -225,6 +225,13 @@
     sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
     sourceSettingsFormat: 'GitHubReleases',
 
+    /* IngestionService.SuspiciousShrink: the AdminFetchSampleDto.errorCode of a fetch whose document was not applied because
+       it lost too many listings. An Owner accepts it with POST /admin/sources/{id}/accept-shrink (admin.owner)
+       AcceptShrinkRequest { contentHash, reason } -> ShrinkAcceptanceDto { sourceId, contentHash, fetchQueued }, where
+       contentHash is that history row's contentHash (ShrinkAcceptanceService.ContentHashLength lowercase hex characters). */
+    shrinkErrorCode: 'suspicious_shrink',
+    contentHashLength: 64,
+
     /* SettingValues.Hidden: SettingDto.Value of a secret-looking key. */
     hiddenSettingValue: '(hidden)',
 

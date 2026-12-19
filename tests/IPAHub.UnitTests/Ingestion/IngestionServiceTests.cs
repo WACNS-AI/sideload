@@ -327,6 +327,8 @@ public class IngestionServiceTests
         Assert.Contains("Ingestion:AcceptShrink:5", h.Repo.History!.ErrorMessage);
         Assert.Contains(Hash(doc), h.Repo.History.ErrorMessage);
         Assert.Equal(Hash(doc), h.Repo.History.ContentHash);
+        // The history row (not the source) records how many listings the rejected document had, for the accept dialog.
+        Assert.Equal(5, h.Repo.History.EntryCount);
     }
 
     [Fact]

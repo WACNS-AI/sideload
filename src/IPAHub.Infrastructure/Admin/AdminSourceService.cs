@@ -345,20 +345,24 @@ public sealed class AdminSourceService(
         return AdminResult<QueuedView>.Ok(new QueuedView(nameof(JobType.FetchSource), id, created));
     }
 
-    public async Task<AdminResult<IReadOnlyList<FetchSampleDto>>> HistoryAsync(long id, int? limit, CancellationToken ct)
+    /// <summary>Fetch history of one source, newest first, with the content hash of each received document (admin only;
+    /// the public health API returns <see cref="FetchSampleDto"/> without it).</summary>
+    public async Task<AdminResult<IReadOnlyList<AdminFetchSampleDto>>> HistoryAsync(long id, int? limit, CancellationToken ct)
     {
         var take = limit ?? 100;
-        if (take is < 1 or > 500) return AdminResult<IReadOnlyList<FetchSampleDto>>.Invalid("limit must be between 1 and 500.");
+        if (take is < 1 or > 500) return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.Invalid("limit must be between 1 and 500.");
         await using var c = await db.OpenAsync(ct);
         if (await c.ExecuteScalarAsync<long?>(new CommandDefinition("SELECT Id FROM Sources WHERE Id = @id", new { id }, cancellationToken: ct)) is null)
-            return AdminResult<IReadOnlyList<FetchSampleDto>>.NotFound($"Source {id} not found.");
-        var rows = await c.QueryAsync<(DateTime StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode, int? EntryCount)>(
+            return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.NotFound($"Source {id} not found.");
+        var rows = await c.QueryAsync<(DateTime StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode, int? EntryCount,
+            string? ContentHash)>(
             new CommandDefinition("""
-                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount
+                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount, ContentHash
                 FROM SourceFetchHistory WHERE SourceId = @id ORDER BY StartedAt DESC, Id DESC LIMIT @take
                 """, new { id, take }, cancellationToken: ct));
-        return AdminResult<IReadOnlyList<FetchSampleDto>>.Ok(rows
-            .Select(r => new FetchSampleDto(AdminSupport.Utc(r.StartedAt), r.DurationMs, r.HttpStatus, r.Result, r.Bytes, r.ErrorCode, r.EntryCount))
+        return AdminResult<IReadOnlyList<AdminFetchSampleDto>>.Ok(rows
+            .Select(r => new AdminFetchSampleDto(AdminSupport.Utc(r.StartedAt), r.DurationMs, r.HttpStatus, r.Result, r.Bytes, r.ErrorCode, r.EntryCount,
+                string.IsNullOrWhiteSpace(r.ContentHash) ? null : r.ContentHash))
             .ToList());
     }
 
