@@ -78,18 +78,48 @@ IPAHUB_TEST_MYSQL='Server=127.0.0.1;Port=3306;User ID=root;Password=dev-root;' b
 
 `tests/IPAHub.EndToEnd` drives headless Chromium (Microsoft.Playwright + xUnit, axe-core via Deque.AxeCore.Playwright)
 against a running site. The tests are **skipped unless `SIDELOAD_E2E_BASE_URL` is set**, so `dotnet test IPAHub.slnx`
-and CI are unchanged. They are read-only: GET page loads only, and a route guard aborts (and fails the test on) any
-request that is not GET or HEAD, so no form is submitted and nobody signs in. Tests run one at a time.
+and CI are unchanged. They are read-only: a route guard aborts (and fails the test on) any request that is not GET or
+HEAD, so no form is submitted. Nobody signs in on a live site; the one sign-in is the local admin test below. Tests
+run one at a time.
 
-They check every public clean URL (HTTP 200, a title and one `<main>`, no console or page errors, no failed same-origin
-requests, no CSP violations, no serious/critical axe violations, a keyboard-usable skip link), the 404 page, the theme
-toggle and its persistence, that the numbers and empty states shown match what the API returned, the builder's
-`/custom` URLs, `/repo.json` and every published repository, and the signed-out admin sign-in page.
+| Variable | Effect |
+|---|---|
+| `SIDELOAD_E2E_BASE_URL` | The site under test (`http://localhost:5000`, `https://sideload.wacns.com`). Unset: every test is skipped. |
+| `SIDELOAD_E2E_ADMIN_PASSWORD` | Only with a base URL on localhost: the password of a test admin account, for the phone-layout test of the admin dialogs. It signs in (the only request that is not GET or HEAD) and submits no dialog. Unset: that test is skipped. |
+| `SIDELOAD_E2E_ADMIN_USER` | The user name of that account. Default `owner`. |
+
+What runs where:
+
+- **Any site, live data**: every public clean URL (HTTP 200, a title and one `<main>`, no console or page errors, no
+  failed same-origin requests, no CSP violations, no serious/critical axe violations, a keyboard-usable skip link), the
+  404 page, the theme toggle and its persistence, that the numbers and empty states shown match what the API returned,
+  the Sources filters, history and pagination, the builder's deep links and `/custom` URLs, `/repo.json` and every
+  published repository, the "Add to installer" block, an app listed by several sources, and the signed-out admin
+  sign-in page. A test that needs data the site does not have (two sources, an app listed by two sources) reports
+  itself as skipped with that reason.
+- **Any site, stubbed data**: tests named `…_with_stubbed_…` answer chosen `GET /api/v1` paths with fixture data in the
+  browser (long unbroken names, a 4000-character description, 300-character URLs, loading and error states, a refused
+  clipboard). They check layout at phone widths and states the live data cannot be made to show. Nothing is written
+  to the site.
+- **Local server only** (`SIDELOAD_E2E_BASE_URL` on localhost): the phone layout of dialogs (`PhoneLayoutTests`). They
+  need at least one published app on the dev server.
+
+`/custom` feeds allow 30 requests a minute per network (`custom-repo`), and every "Add to installer" block checks its
+feed once. The suite therefore answers `GET` and `HEAD` of `/custom/**` with a stub, except in the few tests that
+assert a real feed answer; those draw from a budget of 19 real requests for the whole run (`FeedBudget`). Do not
+browse the same site's builder from the same network while the suite runs, and wait a minute between two full runs
+against one site, or a real feed check can be answered with 429.
+
+Every browser context asks for `prefers-reduced-motion: reduce`. The site then still runs a `.01ms` transition on
+every property (`shared/css/tokens.css`), so a style read in the same task as the change returns the old value: read
+it after `PageSession.StyleSettlesAsync`.
 
 ```bash
 dotnet build tests/IPAHub.EndToEnd
 pwsh tests/IPAHub.EndToEnd/bin/Debug/net10.0/playwright.ps1 install chromium   # once per Playwright version
 SIDELOAD_E2E_BASE_URL=http://localhost:5000 dotnet test tests/IPAHub.EndToEnd --no-build
+SIDELOAD_E2E_BASE_URL=http://localhost:5000 SIDELOAD_E2E_ADMIN_PASSWORD='the-local-owner-password' \
+  dotnet test tests/IPAHub.EndToEnd --no-build                                    # local, with the admin dialogs
 SIDELOAD_E2E_BASE_URL=https://sideload.wacns.com dotnet test tests/IPAHub.EndToEnd --no-build   # live, read-only
 ```
 
