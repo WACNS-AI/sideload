@@ -134,10 +134,31 @@ public sealed partial class StaticSiteTests
     {
         var html = Page(name);
         var scripts = ScriptTag().Matches(html).Select(m => Regex.Match(m.Groups["attrs"].Value, @"src=""([^""]+)""").Groups[1].Value).ToList();
-        string[] shared = ["/js/theme-init.js", "/lib/jquery/jquery.min.js", "/lib/bootstrap/bootstrap.bundle.min.js", "/lib/lucide/lucide.min.js", "/js/api.js", "/js/ui.js"];
+        string[] shared = ["/js/theme-init.js", "/lib/jquery/jquery.min.js", "/lib/bootstrap/bootstrap.bundle.min.js", "/shared/js/visual-viewport.js", "/lib/lucide/lucide.min.js", "/js/api.js", "/js/ui.js"];
         Assert.Equal(shared, scripts.Take(shared.Length));
         Assert.True(scripts.Count <= shared.Length + 1, $"{name}: at most one page script");
         foreach (var s in scripts) Assert.True(File.Exists(Path.Combine(WebRoot, s.TrimStart('/'))), s);
+    }
+
+    /// <summary>Phone layout (docs/testing/mobile-audit-findings.md, F1): on every public and admin page the viewport
+    /// resizes with the on-screen keyboard (Chrome on Android), and the dialog sizing and visualViewport handler for
+    /// iOS Safari are loaded.</summary>
+    [Fact]
+    public void Every_page_keeps_dialogs_above_the_on_screen_keyboard()
+    {
+        var pages = Directory.EnumerateFiles(WebRoot, "*.html").Concat(Directory.EnumerateFiles(Path.Combine(WebRoot, "admin"), "*.html")).ToList();
+        Assert.True(pages.Count >= 34, "expected the public and admin pages, found " + pages.Count);
+        foreach (var file in pages)
+        {
+            var html = File.ReadAllText(file);
+            var name = Path.GetRelativePath(WebRoot, file);
+            Assert.Contains(@"<meta name=""viewport"" content=""width=device-width, initial-scale=1, interactive-widget=resizes-content"">", html, StringComparison.Ordinal);
+            Assert.True(html.Contains(@"<link rel=""stylesheet"" href=""/shared/css/dialogs.css"">", StringComparison.Ordinal), name + ": dialogs.css missing");
+            Assert.True(html.Contains(@"<script src=""/shared/js/visual-viewport.js""></script>", StringComparison.Ordinal), name + ": visual-viewport.js missing");
+        }
+
+        Assert.True(File.Exists(Path.Combine(WebRoot, "shared", "css", "dialogs.css")));
+        Assert.True(File.Exists(Path.Combine(WebRoot, "shared", "js", "visual-viewport.js")));
     }
 
     [Fact]
