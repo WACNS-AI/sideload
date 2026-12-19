@@ -2,7 +2,9 @@
    (categories, sources, limit, updatedWithin, minScore, verified) with the shared feed helpers (ui.feeds), keeps the
    choices in this page's address (replaced, never pushed), says how many entries the feed holds, previews it in the
    page, and lists the ready-made repositories of the current publication (/api/v1/repositories).
-   The URL field, the Add links and "Open full JSON" are updated synchronously; only the entry count waits. */
+   The URL field, the Add links and "Open full JSON" are updated synchronously; only the entry count waits.
+   The count is asked for sparingly: every request for a feed (this page's count and preview, "Open full JSON" and the
+   installer's own download) draws from one budget of 30 requests a minute per network. */
 (function (window, document, $) {
   'use strict';
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
@@ -11,11 +13,22 @@
   var MAX_LIMIT = 1000;
   var MAX_SOURCES = 50;
   var SOURCE_PAGES = 5; // up to 1000 sources at 200 per page
-  var COUNT_DELAY_MS = 600; // the entry count is requested this long after the last change of the feed URL
+  // The entry count is one HEAD request for the feed. It is sent after a quiet time (longer for the source and category
+  // boxes, which are ticked in runs), never sooner than COUNT_GAP_MS after the previous one (at most 10 a minute, a
+  // third of the budget), and not at all for a feed whose count was read in the last COUNT_CACHE_MS (the server keeps a
+  // feed that long: Cache-Control max-age=300).
+  var COUNT_DELAY_MS = 600;
+  var COUNT_LIST_DELAY_MS = 2000;
+  var COUNT_GAP_MS = 6000;
+  var COUNT_CACHE_MS = 300000;
+  // After a 429 nothing is sent for the seconds its Retry-After names, kept between these bounds; 60 (the length of
+  // the server's window) when it names none.
+  var RETRY_MIN_S = 5, RETRY_MAX_S = 120, RETRY_DEFAULT_S = 60;
   var MAX_SOURCE_CHIPS = 6;
   var SCOPE = 'your filtered selection';
   var NO_CATALOG = 'No catalog has been published yet.';
   var NOT_CHECKED = 'Could not check this feed right now.';
+  var RATE_STOPPED = 'Too many requests just now, so this feed was not checked. Wait a minute, then change a filter or use Preview.';
   var REPO_GROUPS = ['By installer', 'Other editions', 'Data files'];
 
   var form;
@@ -33,6 +46,11 @@
   var lastFeed = null;        // installer and feed URL of the last update()
   var chipKey = null;
   var countTimer = 0, countCtrl = null;
+  var countUrl = '';          // the feed the request in flight asks about
+  var countSentAt = 0;        // when the last count request was sent (0: none yet)
+  var countBlockedUntil = 0;  // after a 429: nothing is sent before this time
+  var countRetried = '';      // the feed whose one automatic re-check after a 429 has been used
+  var countCache = Object.create(null); // feed URL -> { entries, at }
   var previewCtrl = null;
 
   /* ---------- reading the form ---------- */
@@ -210,8 +228,7 @@
 
   function setCount(text) {
     var node = document.getElementById('custom-count');
-    if (node.textContent !== text) node.textContent = text; // the live region
-    document.getElementById('bar-count').textContent = text; // a plain copy, not announced twice
+    if (node.textContent !== text) node.textContent = text; // a status region: written only when it changes
   }
 
   function countMessage(info, filters) {
@@ -225,34 +242,115 @@
     return text;
   }
 
+  /** The count read for this feed in the last COUNT_CACHE_MS, as { entries }, or null. */
+  function cachedCount(url, now) {
+    var hit = countCache[url];
+    if (!hit) return null;
+    if (now - hit.at > COUNT_CACHE_MS) { delete countCache[url]; return null; }
+    return { entries: hit.entries };
+  }
+
+  /** Remembers a count that was really read. An unknown count (no X-Entries) and a failed request are never remembered. */
+  function rememberCount(url, info) {
+    var n = info ? info.entries : null;
+    if (typeof n !== 'number' || !isFinite(n)) return;
+    countCache[url] = { entries: n, at: Date.now() };
+  }
+
+  /** Whole seconds to stay silent after a 429. The server may name 0 (its window is about to end) or nothing. */
+  function retrySeconds(err) {
+    var s = err && typeof err.retryAfter === 'number' && isFinite(err.retryAfter) ? Math.ceil(err.retryAfter) : RETRY_DEFAULT_S;
+    return Math.min(RETRY_MAX_S, Math.max(RETRY_MIN_S, s));
+  }
+
+  /** A 429 for a feed (count or preview): no count request is sent before the time it names. Returns the seconds. */
+  function blockCount(err) {
+    var seconds = retrySeconds(err);
+    countBlockedUntil = Math.max(countBlockedUntil, Date.now() + seconds * 1000);
+    return seconds;
+  }
+
+  function waitMessage(ms) {
+    return 'Too many requests just now. This feed will be checked again in about ' + plural(Math.max(1, Math.ceil(ms / 1000)), 'second', 'seconds')
+      + '; adding it to your installer may fail until then.';
+  }
+
+  /** Milliseconds until the next count request may be sent: the quiet time after the change, the gap since the
+      previous request, or the wait a 429 asked for, whichever is longest. */
+  function countDelay(now, quiet) {
+    return Math.max(quiet, countSentAt ? countSentAt + COUNT_GAP_MS - now : 0, countBlockedUntil - now);
+  }
+
+  /** Aborts the count request in flight, if any. */
+  function stopCount() {
+    var ctrl = countCtrl;
+    countCtrl = null;
+    countUrl = '';
+    if (ctrl) ctrl.abort();
+  }
+
+  /** The one HEAD request for the feed of state. Runs from the timer of refreshCount or of a 429 re-check only. */
+  function requestCount(state) {
+    var ctrl = new AbortController();
+    countCtrl = ctrl;
+    countUrl = state.url;
+    countSentAt = Date.now(); // an aborted request was still received by the server, so it counts as sent
+    ui.feeds.info(state.url, ctrl.signal).then(function (info) {
+      rememberCount(state.url, info);
+      if (countCtrl !== ctrl) return;
+      countCtrl = null;
+      countUrl = '';
+      countRetried = '';
+      setCount(countMessage(info, state.filters));
+    }, function (err) {
+      if (IH.api.isAbort(err) || countCtrl !== ctrl) return;
+      countCtrl = null;
+      countUrl = '';
+      if (err && err.status === 429) { countLimited(state, err); return; }
+      setCount(err && err.status === 503 && err.title === 'No publication yet' ? NO_CATALOG : NOT_CHECKED);
+    });
+  }
+
   /**
-   * Says what the feed contains. A request is made only for a filtered feed while a publication exists; it starts
-   * COUNT_DELAY_MS after the last change and the previous one is aborted. Called again when a list settles.
+   * The count request was refused with 429. Requests stop for the time the answer names, the text says so, and the
+   * feed is checked once more when that time is over. If that check is refused as well, nothing more is sent until
+   * the feed changes. A change made in the meantime sends nothing either: refreshCount only moves the timer.
    */
-  function refreshCount() {
+  function countLimited(state, err) {
+    var seconds = blockCount(err);
+    if (countRetried === state.url) {
+      setCount(RATE_STOPPED);
+      return;
+    }
+    countRetried = state.url;
+    setCount(waitMessage(seconds * 1000));
+    countTimer = window.setTimeout(function () { requestCount(state); }, countDelay(Date.now(), 0));
+  }
+
+  /**
+   * Says what the feed contains. A request is made only for a filtered feed while a publication exists, only when the
+   * count is not remembered, and no sooner than countDelay allows; a request for another feed is aborted. quiet is the
+   * quiet time after the change (COUNT_DELAY_MS when not given). Called again when a list settles.
+   */
+  function refreshCount(quiet) {
     window.clearTimeout(countTimer);
-    if (countCtrl) { countCtrl.abort(); countCtrl = null; }
     var state = current;
-    if (!state || !state.ok || !state.url) { setCount(''); return; }
-    if (repoState === 'none') { setCount(NO_CATALOG); return; }
+    if (!state || !state.ok || !state.url) { stopCount(); setCount(''); return; }
+    if (repoState === 'none') { stopCount(); setCount(NO_CATALOG); return; }
     if (!ui.feeds.isFiltered(state.filters)) {
+      stopCount();
       setCount('No filters set. The ready-made ' + state.label + ' repository below is complete and cached.');
       return;
     }
-    setCount('Checking this feed…');
+    var now = Date.now();
+    var known = cachedCount(state.url, now);
+    if (known) { stopCount(); setCount(countMessage(known, state.filters)); return; } // returning to a feed sends nothing
+    if (countCtrl && countUrl === state.url) return; // this feed is being asked about already
+    stopCount();
+    setCount(countBlockedUntil > now ? waitMessage(countBlockedUntil - now) : 'Checking this feed…');
     // The selection from the page URL may still change the feed, and /repositories says whether a catalog exists.
     if (repoState === 'loading' || catState === 'loading' || srcState === 'loading') return;
-    countTimer = window.setTimeout(function () {
-      var ctrl = new AbortController();
-      countCtrl = ctrl;
-      ui.feeds.info(state.url, ctrl.signal).then(function (info) {
-        if (countCtrl !== ctrl) return;
-        setCount(countMessage(info, state.filters));
-      }, function (err) {
-        if (IH.api.isAbort(err) || countCtrl !== ctrl) return;
-        setCount(err && err.status === 503 && err.title === 'No publication yet' ? NO_CATALOG : NOT_CHECKED);
-      });
-    }, COUNT_DELAY_MS);
+    countTimer = window.setTimeout(function () { requestCount(state); }, countDelay(now, quiet || COUNT_DELAY_MS));
   }
 
   /* ---------- preview ---------- */
@@ -336,6 +434,7 @@
     nodes.truncated.classList.add('d-none');
     ui.skeletonLines(nodes.body, 4); // sets aria-busy
     ui.feeds.preview(url, ctrl.signal).then(function (preview) {
+      rememberCount(url, preview); // the preview read the same feed: its count needs no request of its own
       if (previewCtrl !== ctrl) return;
       var facts = [];
       if (typeof preview.entries === 'number' && isFinite(preview.entries)) facts.push(plural(preview.entries, 'app entry', 'app entries'));
@@ -354,6 +453,7 @@
       ui.announce('Preview loaded.' + (facts.length ? ' ' + facts.join(', ') + '.' : ''));
     }, function (err) {
       if (IH.api.isAbort(err) || previewCtrl !== ctrl) return;
+      if (err && err.status === 429) blockCount(err); // the budget is shared: the count waits as well
       previewError(nodes, err, url); // Copy and Add stay as they are: a failed preview disables nothing
     });
   }
@@ -371,8 +471,9 @@
 
   /* ---------- validation and output ---------- */
 
-  /** Validates the form, shows field errors and the output, and returns { ok, url, limitOk, sourcesOk, filters }. url is '' when invalid. */
-  function update() {
+  /** Validates the form, shows field errors and the output, and returns { ok, url, limitOk, sourcesOk, filters }. url is '' when invalid.
+      quiet is the quiet time before the entry count of a changed feed is requested (COUNT_DELAY_MS when not given). */
+  function update(quiet) {
     var limit = limitValue();
     var sources = selectedValues('sources');
     var sourcesOk = sources.length <= MAX_SOURCES;
@@ -412,7 +513,6 @@
 
     renderSummary(ok, label, filters, sources);
     renderCategoryLabels(sources);
-    $('#bar-installer').text(label);
 
     if (lastValid && !ok) {
       ui.announce(!sourcesOk ? 'Too many sources selected. Select at most ' + MAX_SOURCES + '.'
@@ -428,7 +528,7 @@
       var hasLink = renderAdd(installer, url);
       renderFallback(installer, label, hasLink || !url);
       hidePreview();
-      refreshCount();
+      refreshCount(quiet);
     }
     return { ok: ok, url: url, limitOk: limit.ok, sourcesOk: sourcesOk, filters: filters };
   }
@@ -444,10 +544,11 @@
     ui.setParams(values, false);
   }
 
-  /** A change made by the user: show it and keep it in the page URL. */
-  function changed() {
+  /** A change made by the user: show it and keep it in the page URL. list is true for a ticked source or category box
+      and a removed chip: several usually follow, so the entry count waits longer for the last one. */
+  function changed(list) {
     installerInUrl = true;
-    var state = update();
+    var state = update(list ? COUNT_LIST_DELAY_MS : COUNT_DELAY_MS);
     syncUrl(state);
     return state;
   }
@@ -474,12 +575,32 @@
     if (text) host.appendChild(el('p', { cls: 'alert alert-info small bld-note-text', text: text }));
   }
 
-  /** A value the page URL carries but the control does not offer is dropped and named, never silently changed. */
-  function setSelect(select, value, name) {
+  function daysLabel(days) {
+    return 'Last ' + plural(days, 'day', 'days');
+  }
+
+  function scoreLabel(score) {
+    return score >= 100 ? '100' : score + '+';
+  }
+
+  /** Removes the options setSelect added for values of a link. */
+  function dropLinkOptions(select) {
+    $(select).find('option[data-from-link]').remove();
+  }
+
+  /**
+   * Selects the value the page URL carries. Every value here was accepted by ui.feeds.fromParams, so it is one the
+   * server accepts (updatedWithin 1-365, minScore 0-100). When the list does not offer it (updatedWithin=14,
+   * minScore=75) it gets an option of its own, in numeric order, and is kept: the feed offered for a link is the feed
+   * that link describes. Values fromParams rejects are named in its dropped list and never reach this function.
+   */
+  function setSelect(select, value, label) {
+    dropLinkOptions(select);
     var text = value === null || value === undefined ? '' : String(value);
     if (text && !hasOption(select, text)) {
-      ignore(name);
-      text = '';
+      var option = el('option', { attrs: { value: text, 'data-from-link': 'true' }, text: label(value) });
+      var next = $(select).find('option').filter(function () { return this.value !== '' && Number(this.value) > Number(value); }).get(0);
+      select.insertBefore(option, next || null);
     }
     select.value = text;
   }
@@ -522,8 +643,8 @@
     var installer = read.installer || ui.installers.preferred();
     if (installer && hasOption(form.elements.installer, installer)) form.elements.installer.value = installer;
     form.elements.limit.value = filters.limit === null || filters.limit === undefined ? '' : String(filters.limit);
-    setSelect(form.elements.updatedWithin, filters.updatedWithin, 'updatedWithin');
-    setSelect(form.elements.minScore, filters.minScore, 'minScore');
+    setSelect(form.elements.updatedWithin, filters.updatedWithin, daysLabel);
+    setSelect(form.elements.minScore, filters.minScore, scoreLabel);
     form.elements.verified.checked = filters.verified === true;
     applyLists();
   }
@@ -720,7 +841,7 @@
     $(form.elements.installer).on('change', function () { ui.installers.remember(this.value); });
     $(form).on('change input', function (e) {
       if (e.target && e.target.id === 'source-filter') return; // the text filter is not part of the feed
-      changed();
+      changed(!!e.target && (e.target.name === 'sources' || e.target.name === 'categories'));
     });
     $(form).on('submit', function (e) {
       e.preventDefault();
@@ -741,6 +862,8 @@
       deselect('categories');
       deselect('sources');
       form.elements.limit.value = '';
+      dropLinkOptions(form.elements.updatedWithin);
+      dropLinkOptions(form.elements.minScore);
       form.elements.updatedWithin.value = '';
       form.elements.minScore.value = '';
       form.elements.verified.checked = false;
@@ -758,7 +881,7 @@
       if (kind !== 'sources' && kind !== 'categories') return;
       var index = $('#selection-chips button').index(this);
       deselect(kind, value);
-      changed();
+      changed(true);
       // The chips were rebuilt: focus goes to the chip now in that place, or to the summary when none is left.
       var $chips = $('#selection-chips button');
       if ($chips.length) $chips.eq(Math.min(index, $chips.length - 1)).trigger('focus');
