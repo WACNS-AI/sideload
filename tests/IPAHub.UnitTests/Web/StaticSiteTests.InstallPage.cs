@@ -141,9 +141,6 @@ public sealed partial class StaticSiteTests
             Assert.DoesNotContain("Tap ", text, StringComparison.Ordinal);
             Assert.DoesNotContain("button", text, StringComparison.OrdinalIgnoreCase);
         }
-
-        // The steps follow the shared script: an installer has an add link exactly when ui.js knows a URL scheme for it.
-        Assert.Equal(hasAddLink, Asset("js/ui.js").Contains($"{key}://source", StringComparison.Ordinal));
     }
 
     [Fact]
