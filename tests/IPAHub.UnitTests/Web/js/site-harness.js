@@ -146,6 +146,23 @@ class FakeNode {
   }
   focus() { if (this.isConnected && !this.hidden && this.focusable) this.ownerDocument._active = this; }
   blur() { if (this.ownerDocument._active === this) this.ownerDocument._active = null; }
+  /* Layout is not modelled: a scenario that needs a size gives the element one (node.rect = { height: 64 }). */
+  getBoundingClientRect() {
+    if (!this.rect) throw new Error('Layout is not modelled: set rect on <' + this.tagName.toLowerCase() + '> first');
+    return Object.assign({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }, this.rect);
+  }
+  /* inline style through the CSSOM only (custom properties); the style attribute stays forbidden to the scripts */
+  get style() {
+    if (!this._style) {
+      const props = {};
+      this._style = {
+        setProperty: (name, value) => { props[name] = String(value); },
+        removeProperty: (name) => { delete props[name]; },
+        getPropertyValue: (name) => Object.prototype.hasOwnProperty.call(props, name) ? props[name] : ''
+      };
+    }
+    return this._style;
+  }
   /* text selection of a field: [start, end], or null when nothing was selected */
   get selection() { return this._selection || null; }
   select() { this._selection = [0, this.value.length]; }
@@ -386,6 +403,7 @@ function fakeResponse(spec, method) {
  *   execCommand: true | false | 'throw' (page.execCalls records the focused field at that moment);
  *   fetch(call, init): returns { status, headers, body }, 'network' (fails) or 'hang' (no answer); page.fetches records;
  *   bootstrap: true for a Modal that shows and hides (page.modals); toasts: true for the #toast-region;
+ *   resizeObserver: true for a ResizeObserver whose callbacks the scenario runs (page.resizeObservers[i].fire());
  *   prepare(sandbox): last changes before ui.js runs.
  */
 function createPage(opts) {
@@ -399,7 +417,7 @@ function createPage(opts) {
   const longTimers = [];
   let clock = 0;
   const local = Object.assign({}, opts.localData), session = Object.assign({}, opts.sessionData);
-  const clipboardWrites = [], execCalls = [], fetches = [], modals = [];
+  const clipboardWrites = [], execCalls = [], fetches = [], modals = [], resizeObservers = [];
   const url = new URL(opts.url || 'https://sideload.test/');
   const location = { origin: url.origin, pathname: url.pathname, search: url.search, href: url.href };
   const sandbox = {
@@ -494,6 +512,14 @@ function createPage(opts) {
       }
     };
   }
+  if (opts.resizeObserver) {
+    sandbox.ResizeObserver = function ResizeObserver(callback) {
+      const record = { targets: [], fire: () => callback([], this) };
+      resizeObservers.push(record);
+      this.observe = function (node) { record.targets.push(node); };
+      this.disconnect = function () { record.targets.length = 0; };
+    };
+  }
   if (opts.prepare) opts.prepare(sandbox);
   sandbox.jQuery = makeJQuery(doc, ready);
   sandbox.IPAHub = {
@@ -516,7 +542,7 @@ function createPage(opts) {
   if (opts.toasts) doc.body.appendChild(h('div', { id: 'toast-region', class: 'toast-region', 'aria-live': 'polite' }));
 
   const page = {
-    doc, h, sandbox, calls, announcements, location, local, session, clipboardWrites, execCalls, fetches, modals,
+    doc, h, sandbox, calls, announcements, location, local, session, clipboardWrites, execCalls, fetches, modals, resizeObservers,
     /** Moves the clock of the long timers and runs those that are due. */
     async advance(ms) {
       clock += ms;
@@ -1502,6 +1528,36 @@ Object.assign(scenarios, {
       const p = createPage(Object.assign({ url: 'https://sideload.test/sources?q=x' }, mode === 'none' ? {} : { session: mode }));
       return { remember: p.ui.sourcesState.remember(), returnHref: p.ui.sourcesState.returnHref() };
     });
+    return out;
+  },
+
+  /** The room kept for a page's .sticky-actions bar (--ih-sticky-actions-h on <html>) as the bar's height changes. */
+  async stickyActions() {
+    const page = createPage({ resizeObserver: true });
+    const bar = page.h('div', { id: 'selection-bar', class: 'sticky-actions' });
+    page.doc.body.appendChild(page.h('main', {}, [bar]));
+    await page.start();
+    const root = page.doc.documentElement;
+    const height = h => {
+      bar.rect = { height: h };
+      page.resizeObservers.forEach(o => o.fire());
+      return root.style.getPropertyValue('--ih-sticky-actions-h');
+    };
+    const out = { observed: page.resizeObservers.map(o => o.targets.map(t => t.id)) };
+    out.oneRow = height(64);
+    out.wrapped = height(112.4);
+    out.hidden = height(0);
+    out.shownAgain = height(64);
+
+    const without = createPage({ resizeObserver: true });
+    await without.start();
+    out.pageWithoutBar = without.resizeObservers.length;
+
+    // A browser without ResizeObserver: the stylesheet's default stays, and nothing throws.
+    const old = createPage();
+    old.doc.body.appendChild(old.h('div', { class: 'sticky-actions' }));
+    await old.start();
+    out.withoutObserver = old.doc.documentElement.style.getPropertyValue('--ih-sticky-actions-h');
     return out;
   },
 

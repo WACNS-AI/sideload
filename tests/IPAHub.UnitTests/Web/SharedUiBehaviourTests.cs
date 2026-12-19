@@ -1028,6 +1028,21 @@ public sealed class SharedUiBehaviourTests
         }
     }
 
+    /* ---------- sticky action bar ---------- */
+
+    [NodeFact]
+    public void Sticky_action_bar_room_follows_the_bars_real_height()
+    {
+        var r = SiteScripts.Run("stickyActions");
+        Assert.Equal("""[["selection-bar"]]""", r["observed"]!.ToJsonString()); // the page's bar is watched from the start
+        Assert.Equal("64px", Str(r["oneRow"]));
+        Assert.Equal("113px", Str(r["wrapped"])); // buttons wrapped to a second row: rounded up, never short
+        Assert.Equal("", Str(r["hidden"])); // a hidden bar: back to the stylesheet's default
+        Assert.Equal("64px", Str(r["shownAgain"]));
+        Assert.Equal(0, Int(r["pageWithoutBar"]));
+        Assert.Equal("", Str(r["withoutObserver"]));
+    }
+
     /* ---------- variants and hashes ---------- */
 
     private static object Variant(long id, bool verified = false, string modification = "Original", string? channel = null, long[]? sourceIds = null,
