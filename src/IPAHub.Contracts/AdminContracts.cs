@@ -399,8 +399,10 @@ public static class RestoreStatuses
     public static readonly IReadOnlyList<string> All = [Passed, Failed];
 }
 
-/// <summary>API key scopes (exact, lower-case). admin.read carries the Auditor role, admin.operate and admin.publish the
-/// Operator role, admin.moderate the Moderator role; quota.high only raises public rate limits. Keys never carry Owner.</summary>
+/// <summary>API key scopes (exact, lower-case). Every admin scope allows read-only admin access; admin.operate,
+/// admin.moderate and admin.publish each also allow only the policy of the same name (scopes never include one another).
+/// quota.high only raises public rate limits. Keys carry no roles and never satisfy the owner policy
+/// (see IPAHub.Infrastructure.Identity.ApiKeyScopes.Grants).</summary>
 public static class ApiKeyScopeNames
 {
     public const string QuotaHigh = "quota.high";

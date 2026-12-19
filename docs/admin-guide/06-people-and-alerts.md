@@ -393,10 +393,10 @@ log."
 
 | Role | Help text in the dialog | What it allows |
 |---|---|---|
-| **Owner** | Everything, including users, API keys, settings and backups. | Every page and action. |
-| **Operator** | Sources, discovery, jobs, publications, incidents and moderation. | Everything except the Owner-only areas. |
-| **Moderator** | Catalog moderation and reports. | Catalog moderation and reports, plus viewing the other pages their role includes. |
-| **Auditor** | Read-only access to every admin view. | Looking only, on the pages their role includes (not Catalog, not Users and API keys). |
+| **Owner** | Everything, including users, API keys, settings, notification channels and restarts. | Every page and action. |
+| **Operator** | Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas. | Everything except the Owner-only areas. |
+| **Moderator** | Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys. | Catalog moderation and reports, plus viewing the other pages their role includes. |
+| **Auditor** | Read-only access to the admin pages, except Catalog and Users and API keys. | Looking only, on the pages their role includes (not Catalog, not Users and API keys). |
 
 A user can hold several roles. Each role can open only the pages it includes; section 1 lists which role sees which
 page. For example, an Auditor cannot open **Catalog**, and only an Owner can open **Users and API keys**.
@@ -535,21 +535,21 @@ The table lists every key, including revoked ones.
 
 #### Scopes
 
-A key never has the Owner role, so no key can manage users, keys, settings, backups or notification channels.
-Each admin scope grants **its own area plus read-only access to the admin views**, and nothing more.
+A key has no roles and never gets Owner-only actions, so no key can manage users, keys, settings or notification
+channels, accept a shrink or restart Sideload. Each admin scope grants **its own area plus read-only access to the admin views**, and nothing more.
 
-| Scope | Help text in the dialog | What the server actually allows |
+| Scope | Help text in the dialog | What the server allows |
 |---|---|---|
 | `quota.high` | Higher rate limits on the public API. No admin access. | Higher public API rate limits only. |
-| `admin.read` | Read every admin view (Auditor role). | Read-only admin API. |
-| `admin.operate` | Sources, discovery, jobs and incidents (Operator role). | Read, plus the actions that need the Operator permission for sources, discovery, jobs and incidents. |
-| `admin.moderate` | Catalog moderation and reports (Moderator role). | Read, plus catalog moderation and reports. |
-| `admin.publish` | Generate and roll back publications. Carries the Operator role, so it also allows everything admin.operate allows. | Read, plus generating, rolling back and unpinning publications. **It does not include `admin.operate`.** |
+| `admin.read` | Read-only admin access. No changes. | Read-only admin API. |
+| `admin.operate` | Sources, discovery, jobs and incidents, plus read-only admin access. | Read, plus the operate actions for sources, discovery, jobs and incidents. |
+| `admin.moderate` | Catalog moderation and reports, plus read-only admin access. | Read, plus catalog moderation and reports. |
+| `admin.publish` | Generate, roll back and resume publications, plus read-only admin access. | Read, plus generating, rolling back and unpinning (resuming) publications. It does not include `admin.operate`. |
 
-**Pitfalls**
+**Points to know**
 
-- The help text for `admin.publish` is wrong: on the server, scopes do not include each other. A key with only
-  `admin.publish` cannot refresh sources or retry jobs. Tick `admin.operate` as well if the program needs both.
+- Scopes do not include one another. A key with only `admin.publish` cannot refresh sources or retry jobs. Tick
+  `admin.operate` as well if the program needs both.
 - A key with `admin.operate` cannot do moderation, even though a user with the Operator role can. To give a key
   everything an Operator can do, tick `admin.operate`, `admin.moderate` and `admin.publish`.
 - A key works only while the Owner who created it is **enabled and still an Owner**. It starts working again if that
@@ -562,7 +562,7 @@ Intro: "The key is shown once, right after it is created. Only a hash is stored.
 | Field | Rules |
 |---|---|
 | **Name** | Required, up to 100 characters. Who or what uses the key, for example "status dashboard". |
-| **Scopes** | Tick at least one. Help: "Grant the fewest scopes that work. A key never carries the Owner role." |
+| **Scopes** | Tick at least one. Help: "Grant the fewest scopes that work. Scopes do not include one another. A key has no roles and can never do Owner-only actions (users, API keys, settings, notification channels, restarts)." |
 | **Expires after (days)** | 1 to 3650, or leave empty for a key that does not expire. |
 | **Reason** | Required. |
 

@@ -172,7 +172,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | IncidentSeverities | IncidentDto.Severity | `Warning`, `Major`, `Critical` |
 | BackupStates | BackupDto.State (deploy/backup.sh) | `Succeeded`, `Failed` |
 | RestoreStatuses | BackupDto.RestoreStatus (deploy/restore-drill.sh) | `Passed`, `Failed`; null = never restore-tested |
-| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read` (Auditor role), `admin.operate` (Operator), `admin.moderate` (Moderator), `admin.publish` (Operator); a key never carries Owner |
+| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`; every admin scope allows read, the other three each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
 | NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
 | LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
 | AuthErrors | `code` extension of problem details | `invalid_current_password`, `invalid_code`, `weak_password` (POST /auth/password; `weak_password` also from the user admin routes), `password_change_required` (403 from the must-change gate) |

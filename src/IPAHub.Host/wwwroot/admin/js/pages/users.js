@@ -178,7 +178,7 @@
           intro: 'The key is shown once, right after it is created. Only a hash is stored.',
           fields: [
             { name: 'name', label: 'Name', required: true, maxLength: 100, help: 'Who or what uses this key, e.g. "status dashboard".' },
-            { name: 'scopes', label: 'Scopes', type: 'checkboxes', required: true, help: 'Grant the fewest scopes that work. A key never carries the Owner role.',
+            { name: 'scopes', label: 'Scopes', type: 'checkboxes', required: true, help: 'Grant the fewest scopes that work. Scopes do not include one another. A key has no roles and can never do Owner-only actions (users, API keys, settings, notification channels, restarts).',
               options: C.apiKeyScopes.map(function (s) { return { value: s, label: s, help: C.apiKeyScopeHelp[s] }; }) },
             { name: 'expiresInDays', label: 'Expires after (days)', type: 'number', min: 1, max: 3650, inputMode: 'numeric', help: 'Leave empty for a key that does not expire.' }
           ],
