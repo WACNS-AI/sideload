@@ -52,7 +52,6 @@ public sealed class CatalogHonestyTests(BrowserFixture browser)
     // updates.js): "No apps match these filters" / "No releases in this period" are only for filtered views.
     [InlineData("/explore", "/apps", "#results", ".app-card:not(.skeleton-card)", "Nothing is published yet")]
     [InlineData("/games", "/apps", "#results", ".app-card:not(.skeleton-card)", "No games are published yet")]
-    [InlineData("/sources", "/sources", "#source-list", ".source-card", "No sources found")]
     [InlineData("/updates", "/updates", "#feed", ".update-row", "No releases are published yet")]
     public async Task Lists_show_what_the_api_returned_or_an_honest_empty_state(string path, string api, string list, string item, string emptyTitle)
     {
@@ -72,6 +71,35 @@ public sealed class CatalogHonestyTests(BrowserFixture browser)
         {
             Assert.Equal(count, await s.Page.Locator($"{list} {item}").CountAsync());
             Assert.Equal(count.ToString(System.Globalization.CultureInfo.InvariantCulture), Digits(summary));
+        }
+        Assert.Empty(s.BlockedWrites);
+    }
+
+    /// <summary>
+    /// /sources has two counts: the rows are the items of the /sources answer, and the total in the summary line is
+    /// <c>matching</c> of the /sources/summary answer. Neither is computed in the page.
+    /// </summary>
+    [LiveFact]
+    public async Task Sources_list_shows_the_rows_and_the_total_the_api_returned_or_an_honest_empty_state()
+    {
+        await using var s = await browser.OpenAsync();
+        await s.GotoAsync("/sources");
+        var page = await s.ApiResponseAsync("/sources") ?? throw new Xunit.Sdk.XunitException("/sources did not load /api/v1/sources.");
+        var count = page.GetProperty("items").GetArrayLength();
+        var totals = await s.ApiResponseAsync("/sources/summary");
+        var summary = (await s.Page.Locator("#result-summary").InnerTextAsync()).Trim();
+
+        if (count == 0)
+        {
+            // Unfiltered and empty: the catalog itself has no sources, and no figure is shown for it.
+            Assert.Contains("No sources found", await s.Page.Locator("#source-list .state-box").InnerTextAsync(), StringComparison.Ordinal);
+            Assert.StartsWith("No sources found", summary, StringComparison.Ordinal);
+            Assert.Equal("", Digits(summary));
+        }
+        else
+        {
+            Assert.Equal(count, await s.Page.Locator("#source-list .source-card").CountAsync());
+            SourcesPage.AssertLoadedSummary(summary, count, totals is { } t ? t.GetProperty("matching").GetInt64() : null);
         }
         Assert.Empty(s.BlockedWrites);
     }
