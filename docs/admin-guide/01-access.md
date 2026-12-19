@@ -210,6 +210,7 @@ to the roles marked "Yes"; the others do not see it.
 | Sources | **Add source** | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | Row checkboxes, **Preview and apply…** (bulk Enable, Disable, Quarantine, Retire, Refresh now), **Clear selection** | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | **Refresh now** (one source) | operate | Yes | Yes | No | No | `admin.operate` |
+| Sources | **Accept the smaller document…** (source panel, after a suspicious shrink) | owner | Yes | No | No | No | none |
 | Sources | Edit form of a source, **Save changes** | operate | Yes | Yes | No | No | `admin.operate` |
 | Discovery queue | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Discovery queue | **Approve…**, **Reject…** | operate | Yes | Yes | No | No | `admin.operate` |
@@ -234,11 +235,10 @@ to the roles marked "Yes"; the others do not see it.
 | Your account | View, **Change password** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
 | Two-factor sign-in | **Set up an authenticator app**, **Turn on two-factor sign-in**, **Turn off two-factor sign-in…** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
 
-Two server actions have no button in the admin pages and are available only through the API:
+One server action has no button in the admin pages and is available only through the API:
 
 | API action | Permission | API key scope |
 |---|---|---|
-| Accept a shrunken source document (`POST /api/v1/admin/sources/{id}/accept-shrink`) | owner | none (only a signed-in Owner) |
 | Compare two publications (`GET /api/v1/admin/publications/compare`) | read | any admin scope |
 
 Pages where a non-permitted user sees a hint instead of a button:

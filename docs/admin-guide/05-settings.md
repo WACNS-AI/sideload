@@ -224,7 +224,7 @@ every value saved here counts as pending until a restart reads them.
   secret today. Secrets stay in the environment (see [5.5](#55-settings-that-stay-in-the-environment)).
 - Some database rows look like settings but are not on this page and cannot be edited here: the rollback pin of the
   Publications page (released with **Resume automatic publishing…** there, see section 4) and the records that accept
-  a suspicious shrink of one source (an owner-only admin API action).
+  a suspicious shrink of one source (written by the Owner-only **Accept the smaller document…** button in the source panel, see section 2).
 
 ## 5.3 Common tasks
 
