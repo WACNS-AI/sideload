@@ -697,7 +697,7 @@ Actors are recorded as:
 | `user.unlock` | A lockout cleared from the server command line | Server command line |
 | `apikey.` | `create`, `revoke` | Users and API keys page |
 | `settings.` and `system.restart` | `settings.update`, `settings.reset`, a restart requested from Settings | Settings page |
-| `source.`, `candidate.`, `discovery.auto_approve` | Source create, update, refresh, bulk actions (`source.bulk.…`); approving or rejecting discovery candidates; `source.accept_shrink` (an Owner accepting a source document that shrank suspiciously; admin API only) | Sources and Discovery queue pages, the admin API, and automatic approval |
+| `source.`, `candidate.`, `discovery.auto_approve` | Source create, update, refresh, bulk actions (`source.bulk.…`); approving or rejecting discovery candidates; `source.accept_shrink` (an Owner pressing "Accept the smaller document…" in a source panel, or the same admin API call) | Sources and Discovery queue pages, the admin API, and automatic approval |
 | `catalog.`, `report.resolve` | Moderation actions, merges, splits, corrections | Catalog and Reports pages |
 | `publication.` | `generate`, `rollback`, `unpin` | Publications page |
 | `job.` | `retry`, `cancel` | Jobs page |

@@ -99,6 +99,9 @@ public sealed class IngestionService(
         string? errorMessage = response.ErrorMessage;
         ObservationResult? observation = null;
         ParsedSource? parsed = null;
+        // Listings in a document that was parsed but not applied (suspicious shrink): recorded in the fetch history so an
+        // Owner can see what accepting it would leave. Never written to the source itself.
+        int? rejectedCount = null;
 
         switch (response.Status)
         {
@@ -127,6 +130,7 @@ public sealed class IngestionService(
                     {
                         outcome = FetchOutcome.Rejected;
                         errorCode = SuspiciousShrink;
+                        rejectedCount = listings.Count;
                         errorMessage = $"Parsed {listings.Count} listings, previously {source.EntryCount}; kept the last good data. " +
                             $"Accepted automatically after {_o.ShrinkAutoAcceptObservations} identical fetches over {_o.ShrinkAutoAcceptHours} h, " +
                             $"or now by setting {IIngestionStateStore.AcceptShrinkKey(source.Id)} to {response.ContentHash}.";
@@ -184,7 +188,7 @@ public sealed class IngestionService(
                 source.Format == SourceFormat.Unknown ? applied?.Format : null,
                 applied?.Meta.Name, applied?.Meta.Description, applied?.Meta.IconUrl),
             new FetchHistoryRecord(source.Id, started, (int)(finished - started).TotalMilliseconds, response.HttpStatus, outcome,
-                response.BytesRead, errorCode, Truncate(errorMessage, 1000), response.ContentHash, observation?.Listings, correlationId),
+                response.BytesRead, errorCode, Truncate(errorMessage, 1000), response.ContentHash, observation?.Listings ?? rejectedCount, correlationId),
             ct);
 
         if (applied is not null && state is not null)

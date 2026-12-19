@@ -208,6 +208,14 @@ public sealed record AdminVariantView(long Id, long ApplicationId, string Key, s
 /// queued at once (takedowns only).</summary>
 public sealed record ModerationResultView(string TargetType, long TargetId, string Action, int Affected, bool PublishQueued);
 
+/// <summary>One fetch attempt in GET /admin/sources/{id}/history (admin.read), newest first. The public
+/// <c>FetchSampleDto</c> plus <c>ContentHash</c>: the 64-character lowercase hexadecimal SHA-256 of the document received
+/// (null when no document was received or it is unknown). On a <c>suspicious_shrink</c> row it is the hash an Owner passes to
+/// POST /admin/sources/{id}/accept-shrink, and <c>EntryCount</c> is the number of listings in that rejected document. The
+/// hash is admin-only: the public source health API does not carry it.</summary>
+public sealed record AdminFetchSampleDto(DateTimeOffset StartedAt, int DurationMs, int? HttpStatus, string Result, long? Bytes, string? ErrorCode,
+    int? EntryCount, string? ContentHash);
+
 /// <summary>202 body for queued work (refresh, generate). <c>Created</c> is false when an identical job was already queued.</summary>
 public sealed record QueuedView(string Job, long? EntityId, bool Created);
 
