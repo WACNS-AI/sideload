@@ -257,8 +257,10 @@ Anchors and sections are unchanged.
 - Header: "Listed by 3 sources · 1 publisher-verified source", linking to the sources section. The bare verified badge
   is replaced by "N of M variants from a publisher-verified source".
 - Variants: build type chip, channel chip when stated, the number of sources, and the bundle ID when it differs from
-  the app's. Two variants with the same label get the build type appended. The chosen variant is in the URL
-  (`?variant=`); links from Home and Updates carry it. The default is deterministic: publisher verified first, then
+  the app's. Two variants with the same label get the build type appended, and the stated channel when there is one
+  ("Name (Original)" and "Name (Original, Beta)"; added at integration, when a beta listed next to the regular build
+  of the same type got the same name). The chosen variant is in the URL (`?variant=`); links from Home and Updates
+  carry it. The default is deterministic: publisher verified first, then
   not modified and no channel, then most sources, then newest.
 - "Sources listing this app" moves above the versions. Each row: source name ("Source page"), fetch status, publisher
   review ("Publisher-verified source"), which variants it lists, first and last seen, and "Add feed" for that source.
