@@ -1,0 +1,465 @@
+using System.Text.RegularExpressions;
+
+namespace IPAHub.UnitTests.Web;
+
+/// <summary>
+/// Static checks of the Sources directory (sources.html, js/pages/sources.js, css/pages/sources.css): the hooks the
+/// end-to-end tests are written against, the exact option values and summary texts of the shared contract, labels on
+/// every control, the shared functions the script relies on, guarded browser storage, honest counts, and a page
+/// stylesheet that only uses its own prefix and the design tokens.
+/// </summary>
+public sealed partial class StaticSiteTests
+{
+    private const string SourcesPageScriptPath = "js/pages/sources.js";
+    private const string SourcesPageStylesPath = "css/pages/sources.css";
+
+    private static string SourcesPage_WithoutComments(string code)
+    {
+        code = Regex.Replace(code, @"/\*.*?\*/", "", RegexOptions.Singleline);
+        return Regex.Replace(code, @"(?m)(^|\s)//.*$", "$1");
+    }
+
+    /// <summary>The opening tag of the element with this id.</summary>
+    private static string SourcesPage_Tag(string html, string id)
+    {
+        var m = Regex.Match(html, @"<[a-z][a-z0-9]*\b[^>]*\bid=""" + Regex.Escape(id) + @"""[^>]*>");
+        Assert.True(m.Success, $"sources.html: #{id} is missing");
+        return m.Value;
+    }
+
+    private static int SourcesPage_IndexOf(string html, string id)
+    {
+        var index = html.IndexOf($@"id=""{id}""", StringComparison.Ordinal);
+        Assert.True(index >= 0, $"sources.html: #{id} is missing");
+        return index;
+    }
+
+    private static List<(string Value, string Text)> SourcesPage_Options(string html, string selectId)
+    {
+        var select = Regex.Match(html, @"<select\b[^>]*\bid=""" + Regex.Escape(selectId) + @"""[^>]*>(?<o>.*?)</select>", RegexOptions.Singleline);
+        Assert.True(select.Success, $"sources.html: select #{selectId} is missing");
+        return Regex.Matches(select.Groups["o"].Value, @"<option value=""(?<v>[^""]*)""[^>]*>(?<t>[^<]*)</option>")
+            .Select(m => (m.Groups["v"].Value, m.Groups["t"].Value.Trim())).ToList();
+    }
+
+    /// <summary>The source text from one function declaration to the next named one.</summary>
+    private static string SourcesPage_Between(string js, string from, string to)
+    {
+        var start = js.IndexOf(from, StringComparison.Ordinal);
+        Assert.True(start >= 0, from + " not found in sources.js");
+        var end = js.IndexOf(to, start + from.Length, StringComparison.Ordinal);
+        Assert.True(end > start, to + " not found after " + from);
+        return js[start..end];
+    }
+
+    [Fact]
+    public void SourcesPage_markup_has_the_contract_hooks()
+    {
+        var html = Page("sources");
+
+        var form = SourcesPage_Tag(html, "source-filters");
+        Assert.StartsWith("<form", form, StringComparison.Ordinal);
+        Assert.Contains(@"role=""search""", form, StringComparison.Ordinal);
+
+        var search = SourcesPage_Tag(html, "s-q");
+        Assert.StartsWith("<input", search, StringComparison.Ordinal);
+        foreach (var attribute in new[] { @"name=""q""", @"type=""search""", @"maxlength=""100""" })
+            Assert.Contains(attribute, search, StringComparison.Ordinal);
+
+        var sort = SourcesPage_Tag(html, "s-sort");
+        Assert.StartsWith("<select", sort, StringComparison.Ordinal);
+        Assert.Contains(@"name=""sort""", sort, StringComparison.Ordinal);
+        Assert.Contains(@"name=""trust""", SourcesPage_Tag(html, "s-trust"), StringComparison.Ordinal);
+        Assert.Contains(@"name=""category""", SourcesPage_Tag(html, "s-category"), StringComparison.Ordinal);
+
+        var toggle = Regex.Match(html, @"<button\b[^>]*class=""[^""]*\bfilter-toggle\b[^""]*""[^>]*>").Value;
+        foreach (var attribute in new[] { @"type=""button""", @"data-bs-toggle=""collapse""", @"data-bs-target=""#filters-panel""", @"aria-controls=""filters-panel""", @"aria-expanded=""false""" })
+            Assert.Contains(attribute, toggle, StringComparison.Ordinal);
+        Assert.Matches(@"class=""[^""]*\bcollapse\b", SourcesPage_Tag(html, "filters-panel"));
+
+        // Search, sort and the status chips stay visible; publisher review, category and Clear sit in the panel.
+        var formEnd = html.IndexOf("</form>", StringComparison.Ordinal);
+        var panel = SourcesPage_IndexOf(html, "filters-panel");
+        foreach (var id in new[] { "s-q", "filter-count", "s-sort", "status-chips" })
+            Assert.True(SourcesPage_IndexOf(html, id) < panel, $"#{id} must come before the collapsible panel");
+        foreach (var id in new[] { "s-trust", "s-category", "clear-filters" })
+            Assert.InRange(SourcesPage_IndexOf(html, id), panel, formEnd);
+        Assert.Contains(@"type=""button""", SourcesPage_Tag(html, "clear-filters"), StringComparison.Ordinal);
+        // No submit button: filters apply as they change.
+        Assert.DoesNotContain(@"type=""submit""", html[html.IndexOf("<form", StringComparison.Ordinal)..formEnd], StringComparison.Ordinal);
+
+        Assert.Matches(@"class=""[^""]*\bresult-summary\b", SourcesPage_Tag(html, "result-summary"));
+        Assert.Contains(@"<p id=""add-note""", html, StringComparison.Ordinal);
+        Assert.Contains(">Add buttons add a feed to your installer. If nothing opens, use More to copy the feed URL.</p>", html, StringComparison.Ordinal);
+        Assert.Contains(@"aria-busy=""true""", SourcesPage_Tag(html, "source-list"), StringComparison.Ordinal);
+        var more = SourcesPage_Tag(html, "load-more");
+        Assert.StartsWith("<button", more, StringComparison.Ordinal);
+        Assert.Contains(@"type=""button""", more, StringComparison.Ordinal);
+        Assert.Contains(@"href=""/submit""", html[SourcesPage_IndexOf(html, "load-more")..html.IndexOf("</main>", StringComparison.Ordinal)], StringComparison.Ordinal);
+
+        var bar = SourcesPage_Tag(html, "selection-bar");
+        Assert.Matches(@"class=""[^""]*\bsticky-actions\b", bar);
+        Assert.Matches(@"\shidden(\s|>)", bar);
+        var barIndex = SourcesPage_IndexOf(html, "selection-bar");
+        foreach (var id in new[] { "selection-count", "selection-build", "selection-clear" })
+            Assert.True(SourcesPage_IndexOf(html, id) > barIndex, $"#{id} belongs in the selection bar");
+        var build = SourcesPage_Tag(html, "selection-build");
+        Assert.StartsWith("<a ", build, StringComparison.Ordinal);
+        Assert.Contains(@"href=""/builder""", build, StringComparison.Ordinal);
+        Assert.StartsWith("<button", SourcesPage_Tag(html, "selection-clear"), StringComparison.Ordinal);
+        Assert.Contains("Up to 50 sources", html[barIndex..], StringComparison.Ordinal);
+
+        // The legend element itself (#label-legend) is built by ui.labelLegend, into a container with another id.
+        Assert.DoesNotContain(@"id=""label-legend""", html, StringComparison.Ordinal);
+        SourcesPage_Tag(html, "label-legend-slot");
+
+        // The page stylesheet comes after the shared one.
+        Assert.Matches(@"<link rel=""stylesheet"" href=""/css/site\.css"">\s*<link rel=""stylesheet"" href=""/css/pages/sources\.css"">", html);
+        Assert.Matches(@"<h1>Sources</h1>\s*<p>[^<]+</p>", html);
+    }
+
+    [Fact]
+    public void SourcesPage_status_chips_are_four_toggle_buttons_in_a_labelled_group()
+    {
+        var html = Page("sources");
+        var group = SourcesPage_Tag(html, "status-chips");
+        Assert.Contains(@"role=""group""", group, StringComparison.Ordinal);
+        var labelledBy = Regex.Match(group, @"aria-labelledby=""([^""]+)""").Groups[1].Value;
+        Assert.Matches(@"id=""" + Regex.Escape(labelledBy) + @"""[^>]*>Fetch status<", html);
+
+        var start = SourcesPage_IndexOf(html, "status-chips");
+        var block = html[start..SourcesPage_IndexOf(html, "filters-panel")];
+        var chips = Regex.Matches(block, @"<button\b(?<a>[^>]*)>(?<text>[^<]*)<span class=""chip-count""></span></button>");
+        Assert.Equal(["", "Active", "Degraded", "Offline"], chips.Select(c => Regex.Match(c.Groups["a"].Value, @"data-status=""([^""]*)""").Groups[1].Value));
+        Assert.Equal(["All", "OK", "Degraded", "Offline"], chips.Select(c => c.Groups["text"].Value.Trim()));
+        Assert.Equal(["true", "false", "false", "false"], chips.Select(c => Regex.Match(c.Groups["a"].Value, @"aria-pressed=""([^""]*)""").Groups[1].Value));
+        foreach (Match chip in chips)
+        {
+            Assert.Matches(@"class=""chip""", chip.Groups["a"].Value);
+            Assert.Contains(@"type=""button""", chip.Groups["a"].Value, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SourcesPage_sort_and_trust_options_are_exactly_the_contract_values()
+    {
+        var html = Page("sources");
+        Assert.Equal(
+            [("", "Name A-Z"), ("AppsDesc", "Most apps"), ("AppsAsc", "Fewest apps"), ("ChangedDesc", "Recently changed")],
+            SourcesPage_Options(html, "s-sort"));
+        Assert.Equal(
+            [("", "Any"), ("PublisherVerified", "Publisher verified"), ("CommunityReviewed", "Community reviewed"), ("Unreviewed", "Unreviewed")],
+            SourcesPage_Options(html, "s-trust"));
+        // Category options come from the summary request; the markup only offers "no filter".
+        Assert.Equal([("", "Any category")], SourcesPage_Options(html, "s-category"));
+    }
+
+    [Fact]
+    public void SourcesPage_every_control_has_a_label()
+    {
+        var html = Page("sources");
+        var main = html[html.IndexOf("<main", StringComparison.Ordinal)..html.IndexOf("</main>", StringComparison.Ordinal)];
+
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["s-q"] = "Search sources",
+            ["s-sort"] = "Sort",
+            ["s-trust"] = "Publisher review",
+            ["s-category"] = "Category",
+        };
+        var controls = Regex.Matches(main, @"<(?:input|select|textarea)\b[^>]*>").Select(m => m.Value).ToList();
+        Assert.Equal(expected.Count, controls.Count);
+        foreach (var control in controls)
+        {
+            var id = Regex.Match(control, @"\bid=""([^""]+)""").Groups[1].Value;
+            Assert.True(expected.ContainsKey(id), $"unexpected control {control}");
+            var label = Regex.Match(main, @"<label\b[^>]*\bfor=""" + Regex.Escape(id) + @"""[^>]*>(?<t>[^<]+)</label>");
+            Assert.True(label.Success, $"#{id} has no visible label");
+            Assert.Equal(expected[id], label.Groups["t"].Value.Trim());
+        }
+
+        // The hint is tied to the search field.
+        var hint = Regex.Match(SourcesPage_Tag(html, "s-q"), @"aria-describedby=""([^""]+)""").Groups[1].Value;
+        Assert.Matches(@"id=""" + Regex.Escape(hint) + @"""[^>]*>Searches names and feed addresses<", main);
+
+        // Every button and link in the page body has text of its own (nothing is icon-only).
+        foreach (Match m in Regex.Matches(main, @"<(?<tag>button|a)\b[^>]*>(?<body>.*?)</\k<tag>>", RegexOptions.Singleline))
+            Assert.False(string.IsNullOrWhiteSpace(Regex.Replace(m.Groups["body"].Value, "<[^>]+>", "")), $"no text in {m.Value}");
+        // Nothing depends on a tooltip.
+        Assert.DoesNotMatch(@"\stitle=""", main);
+    }
+
+    [Fact]
+    public void SourcesPage_script_calls_the_shared_functions_and_defines_none_of_them()
+    {
+        var js = Script(SourcesPageScriptPath);
+        foreach (var call in new[]
+                 {
+                     "ui.sourcesState.read(ui.params())", "ui.sourcesState.remember()", "ui.feeds.quick({", "ui.feeds.builderHref({ sources: selection }, ui.installers.preferred())",
+                     "ui.labelLegend('label-legend')", "IH.api.get('/sources/summary', filterQuery(), signal)", "IH.api.get('/sources', query, signal)",
+                     "ui.loadMoreFocus($more)", "ui.setParams(state, push)", "ui.announce(", "ui.errorState($list, err,", "ui.toast(ui.errorMessage(err), 'error')",
+                     "var PAGE_SIZE = 30;", "'has-sticky-actions'", "'ih:installer'",
+                 })
+            Assert.Contains(call, js, StringComparison.Ordinal);
+
+        // The shared pieces live in ui.js; this page neither defines nor stubs them, and keeps its own loading rows.
+        var code = SourcesPage_WithoutComments(js);
+        Assert.DoesNotMatch(@"ui\.(feeds|installers|sourcesState|labelLegend|copy|time|statusBadge)(\.\w+)?\s*=[^=]", code);
+        Assert.DoesNotContain("ui.skeletonCards", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("repositoryAddLink", code, StringComparison.Ordinal);
+        // Installer deep links are only made by ui.feeds: no scheme is spelled out here.
+        Assert.DoesNotMatch(@"(altstore|sidestore|livecontainer|feather|ksign)://", code);
+    }
+
+    [Fact]
+    public void SourcesPage_script_sends_the_filters_to_both_requests_and_shares_one_abort_controller()
+    {
+        var js = Script(SourcesPageScriptPath);
+        Assert.Contains("return { q: state.q, status: state.status, trust: state.trust, category: state.category };", js, StringComparison.Ordinal);
+        Assert.Contains("$.extend(filterQuery(), { sort: state.sort, limit: limit, cursor: cursor || '' })", js, StringComparison.Ordinal);
+
+        var load = SourcesPage_Between(js, "function load(reset, view)", "function rememberView(");
+        // One controller per filter set: a reset aborts it; "Load more" reuses its signal, so the summary survives.
+        Assert.Single(Regex.Matches(load, @"new AbortController\(\)"));
+        Assert.Matches(@"if \(reset\) \{\s*if \(controller\) controller\.abort\(\);\s*controller = new AbortController\(\);\s*cursor = null;", load);
+        Assert.Contains("loadSummary(controller.signal);", load, StringComparison.Ordinal);
+        Assert.Contains("if (signal.aborted) return;", load, StringComparison.Ordinal);
+        // A failed first page shows the error state; a failed later page keeps the rows and re-enables the button.
+        Assert.Contains("$more.prop('disabled', false).removeAttr('aria-busy');", load, StringComparison.Ordinal);
+        Assert.Matches(@"if \(reset\) \{[^}]*ui\.errorState\(\$list, err, function \(\) \{ load\(true, null\); \}\);\s*setSummary\('Sources could not be loaded\.', true\);\s*\} else \{\s*ui\.toast\(", load);
+
+        // A failed summary is silent: no counts on the chips, no total in the line.
+        var summary = SourcesPage_Between(js, "function loadSummary(signal)", "function load(reset, view)");
+        Assert.Contains("if (!IH.api.isAbort(err)) settle(null);", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("ui.toast", summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("ui.errorState", summary, StringComparison.Ordinal);
+        Assert.Contains("$(this).find('.chip-count').text(typeof n === 'number' ? fmt.number(n) : '');", js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_has_the_exact_summary_and_empty_state_texts()
+    {
+        var js = Script(SourcesPageScriptPath);
+        foreach (var text in new[]
+                 {
+                     "setSummary('Loading sources…', false);",
+                     "'Showing ' + fmt.number(loaded) + ' of ' + fmt.number(matching) + (matching === 1 ? ' source.' : ' sources.')",
+                     "'Showing ' + fmt.number(loaded) + (loaded === 1 ? ' source.' : ' sources.') + (cursor ? ' More available.' : '')",
+                     "return filtersActive() ? 'No sources match these filters.' : 'No sources found.';",
+                     "'Sources could not be loaded.'",
+                     "ui.emptyState($list, 'No sources match these filters', 'Try fewer filters or a different search.', clear);",
+                     "ui.emptyState($list, 'No sources found', 'No source has been approved yet.',",
+                     "text: 'Clear filters'",
+                     "attrs: { href: '/submit' }",
+                 })
+            Assert.Contains(text, js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_builds_rows_with_the_contract_hooks()
+    {
+        var js = Script(SourcesPageScriptPath);
+        var row = SourcesPage_Between(js, "function sourceRow(s)", "function showSkeleton(");
+        foreach (var part in new[]
+                 {
+                     "el('article', { cls: 'source-card src-row', attrs: { 'data-source-id': id } }",
+                     "ui.appIcon(s.iconUrl, 40)",
+                     "el('h2', { cls: 'source-card-title clamp-2 src-title' }",
+                     "el('a', { cls: 'stretched-link src-link', attrs: { href: '/source/' + encodeURIComponent(id) }, text: name })",
+                     "ui.icon('chevron-right', 'src-chevron')",
+                     "ui.statusBadge(s.status), ui.trustBadge(s.trust)",
+                     "el('p', { cls: 'fact-line src-facts' }",
+                     "fact('apps', fmt.number(apps) + (apps === 1 ? ' app' : ' apps'))",
+                     "fact('fetched', ui.time(s.lastSuccessAt, 'Fetched', 'No successful fetch yet'))",
+                     "fact('changed', ui.time(s.lastChangedAt, 'Changed', 'No content change recorded'))",
+                     "ui.hostOf(s.url)",
+                     "cls: 'form-check-input src-select', attrs: { type: 'checkbox', value: id }",
+                     "el('span', { text: 'Select' }), ui.srOnly(' ' + name + ' for the builder')",
+                     "filters: { sources: [s.id] }",
+                     "scope: 'published apps from ' + name",
+                     "name: name",
+                     "idPrefix: 'src-' + id",
+                     "direct: apps !== null && apps > 0 && s.status !== 'Offline'",
+                 })
+            Assert.Contains(part, row, StringComparison.Ordinal);
+        Assert.Contains("return el('span', { attrs: { 'data-fact': name } }, [content]);", js, StringComparison.Ordinal);
+
+        // Focus order follows the DOM: the link, then the checkbox, then the feed actions.
+        var link = row.IndexOf("stretched-link", StringComparison.Ordinal);
+        var actions = row.IndexOf("el('div', { cls: 'src-actions' }", StringComparison.Ordinal);
+        Assert.True(link >= 0 && link < actions);
+        Assert.Matches(@"el\('div', \{ cls: 'src-actions' \}, \[\s*pick,\s*ui\.feeds\.quick\(", row);
+
+        // Loading rows are skeletons of their own: never .source-card, and the list stays busy until rows or a state.
+        var skeleton = SourcesPage_Between(js, "function showSkeleton(count)", "function showEmpty(");
+        Assert.Contains("ui.busy($list, true);", skeleton, StringComparison.Ordinal);
+        Assert.Contains("cls: 'src-skeleton', attrs: { 'aria-hidden': 'true' }", skeleton, StringComparison.Ordinal);
+        Assert.Contains("'skeleton src-sk-", skeleton, StringComparison.Ordinal);
+        Assert.DoesNotContain("source-card", SourcesPage_WithoutComments(skeleton), StringComparison.Ordinal);
+        Assert.DoesNotContain("ui.busy($list, false)", skeleton, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_never_shows_an_app_count_the_api_did_not_send()
+    {
+        var code = SourcesPage_WithoutComments(Script(SourcesPageScriptPath));
+        var lines = code.Split('\n').Where(l => l.Contains("publishedAppCount", StringComparison.Ordinal)).ToList();
+        // The count is read in one place, behind a type check; null and undefined both become "unknown".
+        var line = Assert.Single(lines);
+        Assert.Contains("var apps = typeof s.publishedAppCount === 'number' ? s.publishedAppCount : null;", line, StringComparison.Ordinal);
+        Assert.Contains("apps === null ? null : fact('apps',", code, StringComparison.Ordinal);
+        // Entry counts of the upstream file are not shown as app counts, and nothing falls back to zero.
+        Assert.DoesNotContain("entryCount", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("|| 0", SourcesPage_Between(code, "function sourceRow(s)", "function showSkeleton("), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_touches_storage_only_inside_try_blocks()
+    {
+        var code = SourcesPage_WithoutComments(Script(SourcesPageScriptPath));
+        Assert.DoesNotContain("localStorage", code, StringComparison.Ordinal);
+
+        var storageLines = code.Split('\n').Where(l => l.Contains("sessionStorage", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, storageLines.Count);
+        foreach (var line in storageLines)
+            Assert.Matches(@"^\s*try \{ [^}]*window\.sessionStorage\.(getItem|setItem|removeItem)\([^}]*\} catch \(e\) \{ return (null|false); \}\s*$", line);
+
+        // Two keys belong to this page, each named once and used only through the guarded helpers.
+        foreach (var (name, key) in new[] { ("VIEW_KEY", "ih-sources-view"), ("SELECTION_KEY", "ih-source-selection") })
+        {
+            Assert.Single(Regex.Matches(code, Regex.Escape("'" + key + "'")));
+            Assert.Contains($"var {name} = '{key}';", code, StringComparison.Ordinal);
+            var uses = Regex.Matches(code, @"(?<before>\w+\()?" + name + @"\b").Where(m => !code[..m.Index].EndsWith("var ", StringComparison.Ordinal)).ToList();
+            Assert.NotEmpty(uses);
+            foreach (var use in uses)
+                Assert.Contains(use.Groups["before"].Value, new[] { "readStore(", "writeStore(", "clearStore(" });
+        }
+
+        // The return address and the remembered installer are owned by ui.js.
+        Assert.DoesNotContain("ih-sources-return", code, StringComparison.Ordinal);
+        Assert.DoesNotContain("ih-installer", code, StringComparison.Ordinal);
+        // Parsing what was stored is guarded too.
+        Assert.Contains("try { view = JSON.parse(readStore(VIEW_KEY) || 'null'); } catch (e) { view = null; }", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_script_keeps_history_selection_and_restore_rules()
+    {
+        var js = Script(SourcesPageScriptPath);
+        foreach (var rule in new[]
+                 {
+                     // Search: debounced; the first search of a typing session pushes, later ones replace; Enter does not reload.
+                     "var DEBOUNCE_MS = 400;",
+                     "apply(!typing);",
+                     "$(form).on('submit', function (e) { e.preventDefault(); endSearch(); });",
+                     ".on('change blur', endSearch)",
+                     "if (debounce === null) return false;",
+                     // Chips, selects and Clear push one entry each.
+                     "apply(true);",
+                     "window.addEventListener('popstate', function () { fromUrl(false); });",
+                     // Selection for the builder, at most 50.
+                     "var MAX_SELECTED = 50;",
+                     "box.disabled = off;",
+                     "box.setAttribute('aria-describedby', 'selection-limit')",
+                     // Restore after Back/Forward; nothing is loaded when the page comes from the back-forward cache.
+                     "var RESTORE_LIMIT = 200;",
+                     "if (type !== 'back_forward') return null;",
+                     "view.search !== window.location.search",
+                     "limit = Math.max(PAGE_SIZE, Math.min(RESTORE_LIMIT, view.count));",
+                     "if (view) window.scrollTo(0, view.y);",
+                     "window.addEventListener('pagehide', rememberView);",
+                     "$list.on('click', '.source-card-title a', rememberView);",
+                     "window.addEventListener('pageshow', function (e) { if (e.persisted) renderSelection(); });",
+                 })
+            Assert.Contains(rule, js, StringComparison.Ordinal);
+
+        // A zero-count category can only stay chosen, not be chosen.
+        Assert.Contains("option.disabled = item.count === 0 && item.slug !== state.category;", js, StringComparison.Ordinal);
+        Assert.Contains("fmt.category(item.slug) + (item.count === null ? '' : ' (' + fmt.number(item.count) + ')')", js, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SourcesPage_stylesheet_uses_tokens_and_its_own_prefix_only()
+    {
+        var css = SourcesPage_WithoutComments(Asset(SourcesPageStylesPath));
+
+        // No colour literals: every colour is a design token.
+        Assert.DoesNotMatch(@"#[0-9a-fA-F]{3,8}\b", css);
+        Assert.DoesNotMatch(@"(?i)\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(", css);
+        Assert.DoesNotMatch(@"(?i):\s*[^;{}]*\b(white|black|red|green|blue|gray|grey|silver|orange|yellow|purple|transparent)\b", css);
+        foreach (Match variable in Regex.Matches(css, @"var\(\s*(--[\w-]+)"))
+            Assert.StartsWith("--ih-", variable.Groups[1].Value, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?<![\w(])--[\w-]+\s*:", css); // defines no custom property of its own
+
+        // Forbidden constructs.
+        Assert.DoesNotMatch(@"outline\s*:\s*(none|0)\b", css);
+        Assert.DoesNotContain("@import", css, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("1400px", css, StringComparison.Ordinal);
+        Assert.DoesNotContain("url(", css, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("!important", css, StringComparison.Ordinal);
+
+        // Every rule hangs off a src- class and names no class of another owner.
+        var selectors = Regex.Matches(css, @"(?<s>[^{}]+)\{").Select(m => m.Groups["s"].Value.Trim()).Where(s => !s.StartsWith('@')).ToList();
+        Assert.NotEmpty(selectors);
+        foreach (var selector in selectors.SelectMany(s => s.Split(',')).Select(s => s.Trim()))
+        {
+            var classes = Regex.Matches(selector, @"\.(-?[_a-zA-Z][\w-]*)").Select(m => m.Groups[1].Value).ToList();
+            Assert.True(classes.Count > 0, $"\"{selector}\" is not anchored on a class");
+            Assert.All(classes, c => Assert.StartsWith("src-", c, StringComparison.Ordinal));
+            Assert.DoesNotContain("#", selector, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void SourcesPage_stylesheet_lays_out_the_list_and_tap_targets_as_specified()
+    {
+        var css = SourcesPage_WithoutComments(Asset(SourcesPageStylesPath));
+        string Rule(string selector, string media = "")
+        {
+            var scope = css;
+            if (media.Length > 0)
+            {
+                var at = css.IndexOf("@media " + media + " {", StringComparison.Ordinal);
+                Assert.True(at >= 0, media + " not found");
+                scope = css[at..];
+            }
+
+            var m = Regex.Match(scope, @"(?m)^\s*" + Regex.Escape(selector) + @"\s*\{(?<b>[^}]*)\}");
+            Assert.True(m.Success, selector + " not found");
+            return m.Groups["b"].Value;
+        }
+
+        // One column with 8 px gaps, two columns from 768 px, three from 1440 px; tracks may shrink below their content.
+        Assert.Contains("grid-template-columns: minmax(0, 1fr);", Rule(".src-list"), StringComparison.Ordinal);
+        Assert.Contains("gap: 8px;", Rule(".src-list"), StringComparison.Ordinal);
+        Assert.Contains("@media (min-width: 768px) { .src-list { grid-template-columns: repeat(2, minmax(0, 1fr));", css, StringComparison.Ordinal);
+        Assert.Contains("@media (min-width: 1440px) { .src-list { grid-template-columns: repeat(3, minmax(0, 1fr)); } }", css, StringComparison.Ordinal);
+
+        // A compact row: its own padding, and long unbroken names wrap instead of widening the page.
+        Assert.Contains("padding: 8px 12px;", Rule(".src-row"), StringComparison.Ordinal);
+        Assert.Contains("min-width: 0;", Rule(".src-row"), StringComparison.Ordinal);
+        Assert.Contains("overflow-wrap: anywhere;", Rule(".src-title"), StringComparison.Ordinal);
+        Assert.Contains("min-width: 0;", Rule(".src-head-text"), StringComparison.Ordinal);
+        // The skeleton has the same box as a row.
+        Assert.Contains("padding: 8px 12px;", Rule(".src-skeleton"), StringComparison.Ordinal);
+
+        // The actions sit above the stretched link; buttons are at least 40 px high and 8 px apart; the checkbox has a 44 px hit area.
+        var actions = Rule(".src-actions");
+        Assert.Contains("position: relative; z-index: 2;", actions, StringComparison.Ordinal);
+        Assert.Contains("flex-wrap: wrap;", actions, StringComparison.Ordinal);
+        Assert.Contains("gap: 0 8px;", actions, StringComparison.Ordinal);
+        Assert.Contains("min-height: 40px;", Rule(".src-actions a, .src-actions button, .src-list button"), StringComparison.Ordinal);
+        Assert.Contains("min-width: 44px; min-height: 44px;", Rule(".src-pick"), StringComparison.Ordinal);
+        Assert.Contains("min-height: 44px;", Rule(".src-btn"), StringComparison.Ordinal);
+        Assert.Contains("min-height: 44px;", Rule(".src-toggle"), StringComparison.Ordinal);
+        Assert.Contains("min-height: 44px;", Rule(".src-sort select"), StringComparison.Ordinal);
+
+        // Description and host appear from 576 px, on one line each.
+        Assert.Contains("display: none;", Rule(".src-desc"), StringComparison.Ordinal);
+        Assert.Contains("display: none;", Rule(".src-host"), StringComparison.Ordinal);
+        var wide = Rule(".src-host, .src-desc", "(min-width: 576px)");
+        Assert.Contains("display: block;", wide, StringComparison.Ordinal);
+        Assert.Contains("white-space: nowrap;", wide, StringComparison.Ordinal);
+        Assert.Contains("text-overflow: ellipsis;", wide, StringComparison.Ordinal);
+    }
+}
