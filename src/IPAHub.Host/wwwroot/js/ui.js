@@ -33,6 +33,30 @@
     return s ? new URL(s).host : '';
   }
 
+  /** Builds an add-source link for installers with a documented import handler. */
+  function repositoryAddLink(installer, value) {
+    var url = safeUrl(value);
+    if (!url) return null;
+    var repository = new URL(url);
+    if (repository.username || repository.password) return null;
+    var installers = {
+      altstore: ['AltStore', 'altstore://source?url='],
+      sidestore: ['SideStore', 'sidestore://source?url='],
+      livecontainer: ['LiveContainer', 'livecontainer://source?url='],
+      feather: ['Feather', 'feather://source/'],
+      ksign: ['KSign', 'ksign://source/']
+    };
+    if (!Object.prototype.hasOwnProperty.call(installers, installer)) return null;
+    var entry = installers[installer];
+    var pathBased = entry[1].endsWith('/');
+    // Feather and KSign read the entire HTTPS URL after /source/ without decoding it.
+    if (pathBased && !url.startsWith('https://')) return null;
+    var link = el('a', { cls: 'btn btn-primary btn-sm', text: 'Add to ' + entry[0] });
+    // Keep the generic DOM builder's HTTP(S)-only rule. This scheme comes from the fixed map above.
+    link.setAttribute('href', entry[1] + (pathBased ? url : encodeURIComponent(url)));
+    return link;
+  }
+
   /**
    * el('a', { cls: 'x', text: 'y', attrs: { href: '/z' } }, [children])
    * href/src are dropped unless they resolve to http(s). Children: nodes or strings (as text).
@@ -693,6 +717,7 @@
     idFromPath: idFromPath,
     copy: copy,
     copyField: copyField,
+    repositoryAddLink: repositoryAddLink,
     reportDialog: reportDialog
   };
   IH.fmt = fmt;

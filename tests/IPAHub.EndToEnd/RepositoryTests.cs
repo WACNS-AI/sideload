@@ -9,6 +9,28 @@ namespace IPAHub.EndToEnd;
 public sealed class RepositoryTests(BrowserFixture browser)
 {
     [LiveFact]
+    public async Task Install_and_builder_offer_installer_specific_add_links()
+    {
+        await using var s = await browser.OpenAsync();
+        await s.GotoAsync("/install");
+        var sideStore = s.Page.Locator("#install-sidestore");
+        var publishedUrl = await sideStore.Locator("input").InputValueAsync();
+        Assert.Equal("sidestore://source?url=" + Uri.EscapeDataString(publishedUrl),
+            await sideStore.GetByRole(Microsoft.Playwright.AriaRole.Link, new() { Name = "Add to SideStore" }).GetAttributeAsync("href"));
+        Assert.Equal(0, await s.Page.Locator("#install-esign .repo-url-slot a").CountAsync());
+
+        await s.GotoAsync("/builder?installer=livecontainer");
+        await s.Page.Locator("#b-limit").FillAsync("25");
+        var customUrl = await s.Page.Locator("#custom-url").InputValueAsync();
+        Assert.Contains("limit=25", customUrl, StringComparison.Ordinal);
+        Assert.Equal("livecontainer://source?url=" + Uri.EscapeDataString(customUrl),
+            await s.Page.Locator("#custom-add a").GetAttributeAsync("href"));
+
+        await s.Page.Locator("#b-limit").FillAsync("1001");
+        Assert.Equal(0, await s.Page.Locator("#custom-add a").CountAsync());
+    }
+
+    [LiveFact]
     public async Task Builder_produces_custom_urls_that_answer_json_for_every_installer()
     {
         await using var s = await browser.OpenAsync();

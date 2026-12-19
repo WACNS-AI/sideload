@@ -58,6 +58,7 @@
     $('#source-count').text(sources.length ? sources.length + ' of ' + MAX_SOURCES + ' selected' : 'All approved sources');
 
     var url = ok ? buildUrl(limit, sources) : '';
+    $('#custom-add').empty().append(ui.repositoryAddLink(form.elements.installer.value, url));
     var field = document.getElementById('custom-url');
     field.value = url;
     field.setAttribute('placeholder', ok ? '' : 'Fix the highlighted options to get a URL');
@@ -139,11 +140,13 @@
       }
       repos.forEach(function (r, i) {
         var url = ui.safeUrl(r.url);
+        var add = url ? ui.repositoryAddLink(r.key.replace(/^repo\./, ''), url) : null;
         $box.append(el('article', { cls: 'repo-card' }, [
           el('h3', { cls: 'h6 mb-1', text: r.title }),
           r.description ? el('p', { cls: 'small text-body-secondary mb-1', text: r.description }) : null,
           el('p', { cls: 'small mb-2', text: fmt.format(r.format) + ' format · ' + fmt.number(r.entries) + ' entries · ' + fmt.bytes(r.sizeBytes) }),
-          url ? ui.copyField('repo-url-' + i, r.title + ' URL', url) : el('p', { cls: 'small text-body-secondary', text: 'URL unavailable' })
+          url ? ui.copyField('repo-url-' + i, r.title + ' URL', url) : el('p', { cls: 'small text-body-secondary', text: 'URL unavailable' }),
+          add ? el('div', { cls: 'mt-2' }, [add]) : null
         ]));
       });
       ui.icons();

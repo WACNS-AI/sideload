@@ -41,6 +41,8 @@
         return;
       }
       $slot.append(ui.copyField('repo-' + key, (this.getAttribute('data-label') || key) + ' repository URL', url));
+      var add = ui.repositoryAddLink(key, url);
+      if (add) $slot.append(el('div', { cls: 'mt-2' }, [add]));
       $slot.append(entriesNote(repo.entries));
     });
     ui.icons();
