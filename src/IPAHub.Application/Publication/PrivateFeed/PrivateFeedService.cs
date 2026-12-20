@@ -108,12 +108,15 @@ public sealed class PrivateFeedService
     /// The repository identity of one source's private feed for one installer: the source's name, and an identifier of its
     /// own, <c>{RepositoryIdentifier}.private.{sourceId}.{installer}</c>, so installers that de-duplicate sources by
     /// identifier (Feather, KSign) keep it apart from the public feeds and from other private feeds. The website is the
-    /// public site, never the feed URL.
+    /// public site, never the feed URL. The description is never empty: <c>Publication:Description</c>, or the source's name
+    /// when that is not set. The AltStore family writes it as the source's <c>subtitle</c>, and without one AltStore and
+    /// SideStore show the stored source URL there, which carries the token.
     /// </summary>
     public static RepositoryIdentity Identity(PublicationOptions o, SourceRecord source, string installer)
     {
         var baseUrl = o.BaseUrl.TrimEnd('/');
-        return new RepositoryIdentity(source.Name, $"{o.RepositoryIdentifier}.private.{source.Id}.{installer}", baseUrl, o.IconUrl, o.Description,
+        var description = string.IsNullOrWhiteSpace(o.Description) ? source.Name : o.Description;
+        return new RepositoryIdentity(source.Name, $"{o.RepositoryIdentifier}.private.{source.Id}.{installer}", baseUrl, o.IconUrl, description,
             string.IsNullOrWhiteSpace(o.Website) ? baseUrl : o.Website);
     }
 }

@@ -221,4 +221,45 @@ public sealed class PrivateFeedReaderTests(MySqlFixture db) : IClassFixture<MySq
         Assert.Null(placeholder.Description);
         Assert.Null(placeholder.IconUrl);
     }
+
+    [MySqlFact]
+    public async Task Version_fields_come_only_from_the_source_once_it_has_stated_and_else_only_while_the_version_is_published()
+    {
+        var seed = new PrivateFeedSeed(db);
+        var m = PrivateFeedSeed.Marker();
+        var listed = await seed.SourceAsync("Listed " + m, SourceVisibility.Listed);
+        var unlisted = await seed.SourceAsync("Unlisted " + m, SourceVisibility.Unlisted);
+        var bundle = $"com.{m}.versions";
+        await seed.ObserveAsync(listed, PrivateFeedSeed.Listing(bundle, "Public Name", "pub",
+            PrivateFeedSeed.Version(bundle, "1.0", "pub", Jan, "15.0", changelog: "shared notes " + m)));
+        // The unlisted source lists the same version and states no release date, minimum OS or changelog.
+        await seed.ObserveAsync(unlisted, PrivateFeedSeed.Listing(bundle, "Private Name", "priv",
+            PrivateFeedSeed.Version(bundle, "1.0", "priv", null, null, changelog: null)));
+
+        async Task<IPAHub.Application.Publication.ExportVersion> Only()
+        {
+            var catalog = await Reader().LoadAsync(unlisted, DateTimeOffset.UtcNow, CancellationToken.None);
+            return Assert.Single(Assert.Single(catalog!.Snapshot.Apps, a => a.BundleId == bundle).Versions);
+        }
+
+        // It has stated (a stated row exists): its nulls stay null, the shared row's values never fill them.
+        var v = await Only();
+        Assert.Null(v.ReleaseDate);
+        Assert.Null(v.MinOS);
+        Assert.Null(v.Changelog);
+
+        // No stated row yet: the shared values while a publishable source publishes the version...
+        await seed.ExecAsync("DELETE FROM SourceListingMetadata WHERE SourceId = @unlisted", new { unlisted });
+        v = await Only();
+        Assert.Equal(Jan, v.ReleaseDate);
+        Assert.Equal("15.0", v.MinOS);
+        Assert.Equal("shared notes " + m, v.Changelog);
+
+        // ...and nothing once no publishable source does (the public reader no longer shows the version).
+        await seed.ExecAsync("UPDATE Sources SET TrustState = 'Blocked' WHERE Id = @listed", new { listed });
+        v = await Only();
+        Assert.Null(v.ReleaseDate);
+        Assert.Null(v.MinOS);
+        Assert.Null(v.Changelog);
+    }
 }

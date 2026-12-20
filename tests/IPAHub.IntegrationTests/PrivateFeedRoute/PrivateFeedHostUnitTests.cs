@@ -176,4 +176,61 @@ public sealed class PrivateFeedHostUnitTests
         Assert.Equal("600", PrivateFeedRateLimiting.RetryAfterSeconds(TimeSpan.FromMinutes(10)));
         Assert.Equal("1", PrivateFeedRateLimiting.RetryAfterSeconds(TimeSpan.FromMilliseconds(10)));
     }
+
+    [Fact]
+    public void Lookups_in_progress_hold_the_budget_so_concurrent_guesses_cannot_pass_it()
+    {
+        using var throttle = new PrivateFeedFailureThrottle(3, TimeSpan.FromMinutes(10));
+        var running = new List<PrivateFeedFailureThrottle.Lookup>();
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.True(throttle.TryBeginLookup("net-a", out var lookup, out _));
+            running.Add(lookup);
+        }
+
+        // Nothing failed yet, but three lookups may still fail: a fourth is refused, briefly.
+        Assert.False(throttle.IsExhausted("net-a", out _));
+        Assert.False(throttle.TryBeginLookup("net-a", out var refused, out var busy));
+        Assert.Null(refused);
+        Assert.Equal(PrivateFeedFailureThrottle.BusyRetryAfter, busy);
+        Assert.True(throttle.TryBeginLookup("net-b", out var other, out _));
+        other.Dispose();
+
+        // A lookup that succeeds gives its slot back without using the budget; ending it twice changes nothing.
+        running[0].Dispose();
+        running[0].Dispose();
+        running[0].Fail();
+        Assert.True(throttle.TryBeginLookup("net-a", out var again, out _));
+        running[0] = again;
+
+        // Three failures use the budget up: refused for the rest of the window, whatever ends later.
+        foreach (var l in running) l.Fail();
+        Assert.True(throttle.IsExhausted("net-a", out _));
+        Assert.False(throttle.TryBeginLookup("net-a", out _, out var retryAfter));
+        Assert.True(retryAfter > TimeSpan.FromSeconds(1) && retryAfter <= TimeSpan.FromMinutes(10), retryAfter.ToString());
+        Assert.Equal(0, throttle.NetworksInFlight);
+    }
+
+    [Fact]
+    public async Task Parallel_lookups_never_fail_more_often_than_the_budget()
+    {
+        using var throttle = new PrivateFeedFailureThrottle(20, TimeSpan.FromMinutes(10));
+        using var start = new ManualResetEventSlim();
+        var failed = 0;
+        var tasks = Enumerable.Range(0, 200).Select(i => Task.Run(async () =>
+        {
+            start.Wait();
+            if (!throttle.TryBeginLookup("net", out var lookup, out _)) return;
+            using (lookup)
+            {
+                await Task.Yield();
+                Interlocked.Increment(ref failed);
+                lookup.Fail();
+            }
+        })).ToArray();
+        start.Set();
+        await Task.WhenAll(tasks);
+        Assert.Equal(20, failed);
+        Assert.Equal(0, throttle.NetworksInFlight);
+    }
 }
