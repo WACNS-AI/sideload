@@ -16,7 +16,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); every request counts against the search budget |
 | GET | /categories | CategoryDto[] | |
 | GET | /tags | TagDto[] | top 200 |
-| GET | /sources | Page&lt;SourceSummary&gt; | only approved sources; `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`); also `category` (a category slug: only sources with at least one published app in that category; unknown slug: 400) and the sorts `AppsDesc`, `AppsAsc` (by `publishedAppCount`, then id) and `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). See "Sources directory" |
+| GET | /sources | Page&lt;SourceSummary&gt; | only approved, listed sources (never an unlisted one); `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`); also `category` (a category slug: only sources with at least one published app in that category; unknown slug: 400) and the sorts `AppsDesc`, `AppsAsc` (by `publishedAppCount`, then id) and `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). See "Sources directory" |
 | GET | /sources/summary | SourcesSummaryDto | `q, status, trust, category`, validated as for `/sources`. `total`: all public sources; `matching`: sources matching all four filters; `byStatus`, `byTrust`, `byCategory`: counts per value, each counted with the other three filters applied and its own left out. See "Sources directory" |
 | GET | /sources/{id} | SourceDetail | |
 | GET | /sources/{id}/health | SourceHealthDto | last 50 fetches, 7-day availability |
@@ -32,6 +32,12 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 
 Only published listings are visible (same eligibility as exports: `PublicationPolicy`).
 
+**Unlisted sources are never shown here.** The public API never returns an unlisted source, its listings, its apps
+(when no listed source lists them too) or counts that include it. `GET /sources/{id}`, `/sources/{id}/health` and
+`/sources/{id}/apps` answer for the id of an unlisted source exactly as for an id that does not exist. The only way out
+for an unlisted source's apps is its private feed (see "Private feed route"). Design:
+[docs/design/unlisted-sources.md](design/unlisted-sources.md).
+
 ### Source submissions (POST /sources/submit)
 
 SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be an absolute https URL to a public host,
@@ -41,7 +47,7 @@ SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be a
   same URL (the existing candidate's id is returned; nothing is queued twice). `state` is always `Received` and
   `message` is always the same sentence, whatever happened to an earlier submission: the candidate's internal review
   state (approved, rejected, duplicate) is never revealed. The URL of a source that is not public (pending,
-  quarantined, blocked, retired) is answered the same way.
+  quarantined, blocked, retired, unlisted) is answered the same way.
 - **409** problem details ("Already listed") only when the URL, or an alias of it, is a source the public `/sources`
   directory already lists.
 - 429 after 5 submissions per hour per client network (policy `submit`).
@@ -166,6 +172,50 @@ existing `ETag`, `X-Generation` and `Access-Control-Allow-Origin: *`. `X-Entries
 written to this output, after the exporter's own rules: it equals the length of the entry array(s) in the body (see
 "Source numbers"). Filters, validation and caching are described in docs/compatibility.md, "Custom repositories".
 
+### Private feed route (unlisted sources)
+
+An **unlisted** source (`visibility: Unlisted`, see "Unlisted sources and private feeds" under Admin) exports its apps
+only through a secret per-source address that the operator hands out:
+
+| Method | Route | Returns | Notes |
+|---|---|---|---|
+| GET, HEAD | /private/{token}/{installer}.json | installer JSON | anonymous; policy `private-feed`; **not in the OpenAPI document**; `installer` is one of the seven installer keys (`altstore`, `sidestore`, `livecontainer`, `feather`, `esign`, `ksign`, `scarlet`) |
+
+`{token}` is `ihf_` followed by 64 lower-case hexadecimal characters. A presented token is lower-cased before it is
+checked, and it is looked up by its SHA-256 hash only. A query string is ignored.
+
+| Case | Answer |
+|---|---|
+| Valid token of an Unlisted source that is approved (Active, Degraded or Offline), not quarantined or blocked, with rights `Permitted`; known installer | **200**, `Content-Type: application/json; charset=utf-8`, the installer's export of this source's own listings. It can hold zero apps (first fetch pending, Offline past `Catalog:OfflineFreshnessDays`, everything taken down). HEAD: the same headers and `Content-Length`, no body |
+| Malformed token; unknown, revoked or rotated-away token; source no longer Unlisted; source that fails the rights rule (not approved, quarantined, blocked, rights not `Permitted`); unknown installer | **404**, one constant answer for every case: `Content-Type: application/problem+json`, body exactly `{"type":"about:blank","title":"Not found","status":404}` |
+| Over the request budget, or the client network's failed-lookup budget is used up | **429**, `Content-Type: application/problem+json`, `Retry-After` (seconds), body exactly `{"type":"about:blank","title":"Too many requests","status":429}`, whatever the token |
+
+The body of a 200 is the same format as the public files of that installer (docs/compatibility.md), with a per-source
+identity: `name` is the source's name, `identifier` is `{Publication:RepositoryIdentifier}.private.{sourceId}.{installer}`
+and `sourceURL` (in the formats that have one; Scarlet has none) is the private URL itself,
+`{Publication:BaseUrl}/private/{token}/{installer}.json`. It never names a `/repo.*.json` or `/custom` URL. The app
+entries prefer what the source itself stated (name, developer, description, icon, screenshots, release date, minimum
+OS, changelog). Nothing is cached: a rotation, a revoke, a visibility or rights change, a takedown and a new
+observation take effect on the next request.
+
+Headers on **every** response whose path is under `/private`, whatever the status or method (200, 404, 405, 429, 500):
+`Cache-Control: private, no-store`, `X-Robots-Tag: noindex, nofollow`, `Referrer-Policy: no-referrer`. Never on these
+responses: `Access-Control-Allow-Origin` (no CORS), `Link`, `ETag`, `Last-Modified`, `X-Generation`, `X-Entries`, or
+`public` in `Cache-Control`.
+
+Rate limits, per client network (`RateLimits.ClientNetwork`: an IPv4 address on its own, an IPv6 address by its /64;
+never keyed by the token, and no `quota.high` bucket):
+
+| Budget | Default | Configuration key |
+|---|---|---|
+| Requests to the route (policy `private-feed`) | 60 per minute | `RateLimits:PrivateFeedPerMinute` |
+| Failed lookups (every 404 of the route) | 20 per window | `RateLimits:PrivateFeedFailuresPerWindow` |
+| Length of that window | 10 minutes | `RateLimits:PrivateFeedFailureWindowMinutes` |
+
+Once a network has used up its failed lookups, every request of that network to the route is answered 429 before
+any token is looked at, until the window ends, so the answer says nothing about a token. The three keys are read at
+start-up, have these code defaults and are not in `appsettings.json` (README, "Configuration").
+
 ### Rate limits
 
 Fixed one-minute windows unless noted, per client: an API key with the `quota.high` scope gets its own, larger bucket;
@@ -180,6 +230,7 @@ fresh buckets (`RateLimits.ClientNetwork`). An exceeded limit is a 429 problem d
 | `custom-repo` | 30 / min | 300 / min | `/custom/{installer}.json` and `/custom/{installer}/{filters}.json`, GET and HEAD |
 | `submit` | 5 / hour | 5 / hour | `POST /sources/submit`, `POST /reports` |
 | `login` | 10 / 15 min | 10 / 15 min | `POST /auth/login`, `POST /auth/password`: one shared budget |
+| `private-feed` | 60 / min | 60 / min (no separate bucket) | `/private/{token}/{installer}.json`, GET and HEAD; plus the failed-lookup budget (see "Private feed route") |
 
 Sign-in lockout is separate from the `login` rate limit and is counted per account **and client network**, with
 coarser networks than the rate limits: IPv4 /24, IPv6 /64 (`LoginNetwork`, `LockoutPolicy`). After 5 consecutive
@@ -223,16 +274,18 @@ The admin UI sends such a session to `/admin/account.html`.
 | Method | Route | Policy | Body / returns |
 |---|---|---|---|
 | GET | /admin/overview | admin.read | AdminOverviewDto |
-| GET | /admin/sources | admin.read | Page&lt;AdminSourceDto&gt; `q, status, trust, rights` |
-| POST | /admin/sources | admin.operate | CreateSourceRequest → 201 AdminSourceDto (always PendingApproval, rights Unknown; optional `settingsJson`) |
+| GET | /admin/sources | admin.read | Page&lt;AdminSourceDto&gt; `q, status, trust, rights, visibility` (`Listed` or `Unlisted`; another value: 400 "Unknown visibility.") |
+| POST | /admin/sources | admin.operate | CreateSourceRequest → 201 AdminSourceDto (always PendingApproval, rights Unknown; optional `settingsJson`; optional `visibility`, default `Listed`, another value: 400 "Unknown visibility.") |
 | GET | /admin/sources/{id} | admin.read | AdminSourceDto (includes `settingsJson`) |
-| PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears) |
+| PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears; optional `visibility`: a change runs the transition described under "Unlisted sources and private feeds"; another value: 400 "Unknown visibility.") |
+| POST | /admin/sources/{id}/feed-token | admin.owner | ReasonRequest → 200 PrivateFeedCreatedDto with `Cache-Control: no-store`: creates the private feed token, or rotates it when one exists. The only answer that ever carries the token. 400 bad reason; 404 "Source {id} not found."; 409 "Only an unlisted source can have a private feed." No API key can call it |
+| POST | /admin/sources/{id}/feed-token/revoke | admin.operate | ReasonRequest → 200 AdminSourceDto (`privateFeed` null). 400 bad reason; 404 "Source {id} not found."; 409 "Source {id} has no private feed token." |
 | POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (action: SourceBulkActions) |
 | POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
 | GET | /admin/sources/{id}/history | admin.read | AdminFetchSampleDto[] `limit` (1–500, default 100), newest first: the public FetchSampleDto fields plus `contentHash` (64 lowercase hex characters of the document received, null when none or unknown). On a `suspicious_shrink` row `entryCount` is the listing count of the rejected document. The public source health API never carries the hash |
 | POST | /admin/sources/{id}/accept-shrink | admin.owner | AcceptShrinkRequest `{ contentHash, reason }` → ShrinkAcceptanceDto `{ sourceId, contentHash, fetchQueued }`. Accepts the suspicious shrink of exactly the document with that hash (from the history row): its next fetch is applied. `fetchQueued` is true when a fetch was queued at once (approved, polled sources); otherwise it applies at the next fetch. 400 for a malformed hash or reason, 404 for an unknown source. Audited as `source.accept_shrink` |
 | GET | /admin/candidates | admin.read | Page&lt;CandidateDto&gt; `state` |
-| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto (trust: ApprovalTrustStates, empty means Unreviewed; Quarantined and Blocked are refused) |
+| POST | /admin/candidates/{id}/approve | admin.operate | ApproveCandidateRequest → AdminSourceDto (trust: ApprovalTrustStates, empty means Unreviewed; Quarantined and Blocked are refused; optional `visibility`, default `Listed`, another value: 400 "Unknown visibility."; a source approved as Unlisted is never public) |
 | POST | /admin/candidates/{id}/reject | admin.operate | RejectCandidateRequest |
 | GET | /admin/catalog/apps/{id} | admin.read | AdminCatalogAppDto: any application, published or not, with every variant, eligibility counts and sources |
 | POST | /admin/catalog/moderate | admin.moderate | ModerationRequest → ModerationResultView (targetType: ModerationTargetTypes, action: ModerationActions) |
@@ -279,6 +332,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | ModerationTargetTypes | ModerationRequest.TargetType | `observation` (a download link id: that version-source pair), `version`, `variant`, `application`, `source` (every listing of the source) |
 | ModerationActions | ModerationRequest.Action | `exclude`, `include` (lifts exclude), `takedown` (queues a publication at once), `restore` (lifts takedown) |
 | SourceBulkActions | BulkSourceRequest.Action | `enable`, `disable`, `quarantine`, `retire`, `refresh` |
+| SourceVisibilities | AdminSourceDto.Visibility, `visibility` filter and request field | `Listed`, `Unlisted` (the C# enum `SourceVisibility`; a request without it means `Listed`) |
 | ReportStates | ReportDto.State, `state` filter | `Open`, `Resolved`, `Dismissed`, `Duplicate`; ResolveReportRequest.State is one of the last three (ReportStates.Closed) |
 | ReportKinds | ReportDto.Kind, `kind` filter | `abuse`, `correction`, `takedown`, `broken_link`, `other` |
 | ReportTargetTypes | ReportDto.TargetType | `application`, `variant`, `version`, `source`, `download`; the moderation target is the same name, except `download` → `observation` |
@@ -319,6 +373,79 @@ catalog that produced the bad export a minute later (`PublicationService.Rollbac
   - a publication is being generated (the rollback waits up to 15 s for the publication lock): retry when it has finished;
   - the publication was never current (state `Building`, `Validated` or `Failed`) or its generation folder has been pruned;
   - no publication control is configured (never in the shipped host).
+
+### Unlisted sources and private feeds
+
+Design: [docs/design/unlisted-sources.md](design/unlisted-sources.md). An unlisted source is fetched, reviewed,
+approved and moderated like any other source, but it never appears on a public surface (public API, search, counts,
+the Sources directory, the static editions, `/sources.json`, `/custom`, the builder, `/g/{generation}`). Its apps are
+exported only through `/private/{token}/{installer}.json` (see "Private feed route"), and only while it is approved
+with rights `Permitted`: the rights rule is the same as for a listed source.
+
+**AdminSourceDto** gains two trailing fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `visibility` | string | `Listed` or `Unlisted` (SourceVisibilities) |
+| `privateFeed` | PrivateFeedInfoDto, nullable | `{ prefix, createdAt }` of the active token: `prefix` is its first 12 characters (`ihf_` and 8 hex characters), safe to show. Null when the source has no token. The token itself and its hash are never in this DTO |
+
+**Request fields.** CreateSourceRequest, UpdateSourceRequest and ApproveCandidateRequest gain an optional trailing
+`visibility` (`Listed` or `Unlisted`, case-insensitive). Left out or null: `Listed` on create and approve, unchanged
+on update. An unknown value is a 400 "Unknown visibility.".
+
+**POST /admin/sources/{id}/feed-token** (`admin.owner`; an API key never satisfies it), body ReasonRequest
+`{ reason }`. In one transaction: the source must exist (404 "Source {id} not found.") and be Unlisted (409 "Only an
+unlisted source can have a private feed."); a new token is generated (32 random bytes from the system CSPRNG, written
+as `ihf_` + 64 lower-case hex characters) and its SHA-256 hash replaces any earlier hash in the same statement, so the
+old address stops working when the call returns. The source does not have to meet the rights rule to get a token; the
+address answers 404 until it does. 200 PrivateFeedCreatedDto, sent with `Cache-Control: no-store`:
+
+```json
+{
+  "sourceId": 42,
+  "token": "ihf_<64 hex characters>",
+  "prefix": "ihf_1a2b3c4d",
+  "createdAt": "2026-12-20T10:00:00Z",
+  "rotated": false,
+  "feeds": [
+    { "installer": "altstore", "url": "https://<site>/private/ihf_.../altstore.json", "addLink": "altstore://source?url=https%3A%2F%2F..." },
+    { "installer": "esign", "url": "https://<site>/private/ihf_.../esign.json", "addLink": null }
+  ]
+}
+```
+
+`rotated` is true when a token existed before. `feeds` has one entry per installer key, in the order `altstore`,
+`sidestore`, `livecontainer`, `feather`, `esign`, `ksign`, `scarlet` (the example shows two). `url` is
+`{Publication:BaseUrl}/private/{token}/{installer}.json`. `addLink` is `altstore://source?url=`,
+`sidestore://source?url=` or `livecontainer://source?url=` followed by the percent-encoded URL; `feather://source/` or
+`ksign://source/` followed by the raw https URL; null for ESign and Scarlet (copy the URL). This answer is the only
+place the token or a token-bearing URL is ever returned: it is not stored, not audited, not logged, and cannot be
+shown again. A lost token is replaced by rotating.
+
+**POST /admin/sources/{id}/feed-token/revoke** (`admin.operate`), body ReasonRequest. Clears the token: the address
+answers 404 from the next request. 404 "Source {id} not found."; 409 "Source {id} has no private feed token."; 200
+AdminSourceDto with `privateFeed` null.
+
+**Visibility changes** (`PATCH /admin/sources/{id}` with a different `visibility`), in the same transaction as the
+rest of the update:
+
+- Both directions: the catalog revision is bumped and the catalog marked changed, the source's parse fingerprint is
+  deleted (its next fetch re-applies the document even when it is unchanged), and a fetch is queued when the source
+  is polled (Active, Degraded, Offline, Validating).
+- Listed → Unlisted: a publication is also queued at once (as for a takedown). After the commit the source's display
+  fields and published tags are reconciled. The public API hides the source at once; the static files, `/sources.json`
+  and `/custom` follow at that publication; `/g/` and rollback treat it as a revoked source.
+- Unlisted → Listed: the feed token is cleared (the audit `after` view carries `tokenRevoked: true`), the source's
+  stated metadata is deleted, and its `Eligible` listings return to `PendingReview`. They become public only when the
+  forced fetch is applied; granting rights in the same or a later request does not promote a listing whose
+  application, variant or version so far only unlisted sources have seen.
+
+**Audit** (target type `Source`, target id the source id; the views are stored as camelCase JSON):
+`source.create` and `source.update` views carry `visibility` and `feedToken` (the token prefix or null).
+`source.feed_token.create` and `source.feed_token.rotate` carry `before` = `{ prefix, createdAt }` of the replaced token
+(null on create) and `after` = `{ prefix, createdAt }` of the new one; `source.feed_token.revoke` carries `before` =
+`{ prefix, createdAt }` and `after` null. No audit row, log line, admin
+view or other answer ever holds the token, its hash or a feed URL.
 
 ### Limits (AdminLimits)
 

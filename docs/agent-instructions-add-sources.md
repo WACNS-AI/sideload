@@ -15,11 +15,15 @@ Base URL: `https://sideload.wacns.com/api/v1/admin`. JSON, camelCase. Errors are
 | Call | Body | Result |
 |---|---|---|
 | `GET /sources?q=<text>` | none | `{ "items": [AdminSourceDto…], "nextCursor": … }` — use it to find a source that already exists |
-| `POST /sources` | `{ "url": "<source JSON URL>", "name": null, "format": null, "reason": "<why>" }` | `201` with `AdminSourceDto` (`id`, `status` = `PendingApproval`, `rights` = `Unknown`). `409` means the URL (or an alias) already exists: look it up with `GET /sources?q=` and continue with that id |
-| `PATCH /sources/{id}` | `{ "status": "Active", "rights": "Permitted", "rightsEvidence": "<evidence URL and one-line summary>", "trust": "<PublisherVerified or CommunityReviewed>", "reason": "<why>" }` — any field you leave out or set to null is unchanged | `200` with the updated `AdminSourceDto`. Setting `Active` queues the first fetch at once |
+| `POST /sources` | `{ "url": "<source JSON URL>", "name": null, "format": null, "reason": "<why>" }`; optional `"visibility": "Listed"` or `"Unlisted"` (left out: `Listed`) | `201` with `AdminSourceDto` (`id`, `status` = `PendingApproval`, `rights` = `Unknown`, `visibility`). `409` means the URL (or an alias) already exists: look it up with `GET /sources?q=` and continue with that id |
+| `PATCH /sources/{id}` | `{ "status": "Active", "rights": "Permitted", "rightsEvidence": "<evidence URL and one-line summary>", "trust": "<PublisherVerified or CommunityReviewed>", "reason": "<why>" }` — any field you leave out or set to null is unchanged, including the optional `visibility` (`Listed` or `Unlisted`) | `200` with the updated `AdminSourceDto`. Setting `Active` queues the first fetch at once |
 | `GET /sources/{id}/history` | none | recent fetches: `result` (`Changed`, `NotModified`, `TransientFailure`, `PermanentFailure`, `Rejected`), `errorCode`, `entryCount` |
 
-`format: null` lets Sideload detect the format. Status values are case-sensitive as shown. Rate limits apply: on `429`, wait for the `Retry-After` seconds, then retry once.
+`format: null` lets Sideload detect the format. Leave `visibility` out: every source in this list is a public,
+**Listed** source (the default). `Unlisted` is only for a source the owner explicitly wants kept off the public site
+(docs/design/unlisted-sources.md); an unknown value is a `400` "Unknown visibility.". Private feed tokens of unlisted
+sources (`POST /sources/{id}/feed-token`) are **Owner-only and cannot be created with an API key**: that call answers
+`403` to any key, so do not try it. Status values are case-sensitive as shown. Rate limits apply: on `429`, wait for the `Retry-After` seconds, then retry once.
 
 ## Step 0: preflight check (run this BEFORE adding anything, and again after any 401/403)
 

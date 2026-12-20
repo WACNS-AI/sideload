@@ -18,7 +18,9 @@ device ([ADR 0007](adr/0007-installer-compatibility-untested.md)).
    a rights state: `Unknown`, `Permitted`, `Restricted` or `Revoked` (`src/IPAHub.Domain/Enums.cs`).
 2. **Only reviewed sources are published.** New and discovered sources start in review/quarantine. A listing appears
    in public output only when its source is approved (Active, Degraded or Offline), not quarantined or blocked, has
-   rights state `Permitted`, and the listing itself is eligible (`src/IPAHub.Domain/PublicationPolicy.cs`).
+   rights state `Permitted`, is **listed** (not unlisted, see below), and the listing itself is eligible
+   (`src/IPAHub.Domain/PublicationPolicy.cs`). An unlisted source that meets the same rights conditions exports only
+   through its private address.
    `Permitted` is set by an administrator on evidence: the publisher runs the source, the apps are open source under a
    licence that allows distribution, or the publisher states that redistribution through its source is authorised.
    The evidence is recorded with the source (`Sources.RightsEvidence`).
@@ -28,6 +30,20 @@ device ([ADR 0007](adr/0007-installer-compatibility-untested.md)).
    restrictions, and does not expose signed URLs' tokens beyond what the source itself published.
 5. **Repeat abuse.** A source that repeatedly lists content without permission is blocked (`Revoked`), and new sources
    from the same publisher are reviewed with that history.
+
+## Unlisted sources
+
+Some approved sources are **unlisted**. They exist, are fetched, reviewed and moderated like every other source, and
+are held to the same rights rule: nothing from an unlisted source is exported unless the source is approved (Active,
+Degraded or Offline), not quarantined or blocked, with rights `Permitted`, and the listing is eligible. Unlisted
+sources are not shown on the site, in the API or in the public repository files and feeds (`/repo*.json`,
+`/sources.json`, `/custom`, `/g/`). Their apps are exported only through a private address that the operator gives
+out directly (`/private/<token>/<installer>.json`; design:
+[docs/design/unlisted-sources.md](design/unlisted-sources.md)). Anyone who has that address can use it and pass it
+on; the operator can replace or withdraw it at any time.
+
+Takedowns, corrections and appeals apply to unlisted sources exactly as to any other source: a takedown removes the
+entry from the private address at its next request.
 
 ## Takedown and correction requests
 
@@ -55,7 +71,8 @@ source page when the source publishes one.
 **Visitors and installers.** Sideload has no visitor accounts, no advertising and no third-party analytics. Requests
 reach Sideload through Cloudflare, which processes visitors' IP addresses to deliver the site
 (Cloudflare's own privacy policy applies). Sideload uses the client IP address in memory for rate limiting; its request
-logs record method, path, status and duration with a correlation id, without query strings. Container logs are kept on
+logs record method, path, status and duration with a correlation id, without query strings. In the path of a private
+feed address the secret part is replaced by `[redacted]` before anything is logged. Container logs are kept on
 a size-bounded rolling basis (3 files of 10 MB per container) and are overwritten as new entries arrive.
 
 **Browser storage.** The site keeps a few values in the browser's own storage, so that a choice survives a reload or a
