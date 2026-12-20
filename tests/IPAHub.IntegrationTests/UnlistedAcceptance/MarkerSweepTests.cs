@@ -6,6 +6,7 @@ using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.PrivateFeed;
 using IPAHub.Contracts;
 using IPAHub.Contracts.Admin;
+using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.ReadModels;
 using IPAHub.IntegrationTests.Api;
 using IPAHub.IntegrationTests.Infrastructure;
@@ -20,7 +21,9 @@ namespace IPAHub.IntegrationTests.UnlistedAcceptance;
 /// One database holding exactly the acceptance world (<see cref="MarkerWorld"/>), seeded, given a private feed token and
 /// published once. The facts of <see cref="MarkerSweepTests"/> only read it, so they hold in any order. The token is
 /// issued before the publication, so the files are built while a token exists. When the token cannot be issued
-/// (the feed-token endpoint is missing) the error is kept and the token facts fail with it; the marker facts still run.
+/// (the feed-token endpoint is missing) the error is kept and the token facts fail with it; the marker facts still run,
+/// with a token stored for U directly through the foundation (<see cref="SourceRepository.SetFeedTokenAsync"/>), so the
+/// public surfaces are still swept for a token and its hash that exist in the database.
 /// </summary>
 public sealed class MarkerSweepFixture : IAsyncLifetime
 {
@@ -31,6 +34,9 @@ public sealed class MarkerSweepFixture : IAsyncLifetime
     public WebApplicationFactory<Program> Factory { get; private set; } = null!;
     internal IssuedToken? Token { get; private set; }
     public string? TokenError { get; private set; }
+
+    /// <summary>The token U holds while the facts run: the issued one, or the one stored directly when none could be issued.</summary>
+    public string HeldToken { get; private set; } = "";
     public string Generation { get; private set; } = "";
 
     public async Task InitializeAsync()
@@ -52,6 +58,20 @@ public sealed class MarkerSweepFixture : IAsyncLifetime
             }
         }
 
+        if (Token is not null)
+        {
+            HeldToken = Token.Token;
+        }
+        else
+        {
+            var stored = PrivateFeedToken.Generate();
+            await using var c = await Db.Db.OpenAsync(CancellationToken.None);
+            await using var tx = await c.BeginTransactionAsync();
+            await SourceRepository.SetFeedTokenAsync(c, tx, World.U, stored.Hash, stored.Prefix, DateTime.UtcNow, CancellationToken.None);
+            await tx.CommitAsync();
+            HeldToken = stored.Token;
+        }
+
         var outcome = await PublishAsync(Factory);
         Generation = outcome.Generation!;
     }
@@ -66,8 +86,9 @@ public sealed class MarkerSweepFixture : IAsyncLifetime
 
     /// <summary>The forbidden strings: marker, U's name and URL, and (once issued) the token and its hash.</summary>
     internal IReadOnlyList<(string Label, string Value)> Forbidden => World.Forbidden(
-        ("the feed token", Token?.Token),
-        ("the feed token's hash", Token is null ? null : PrivateFeedToken.Hash(Token.Token)));
+        ("the feed token", HeldToken),
+        ("the feed token's hash", PrivateFeedToken.Hash(HeldToken)),
+        ("the feed token's prefix", PrivateFeedToken.PrefixOf(HeldToken)));
 
     internal IssuedToken RequireToken()
     {
@@ -231,9 +252,20 @@ public sealed class MarkerSweepTests(MarkerSweepFixture fx) : IClassFixture<Mark
         var doc = await SweepAsync(client, "/api/openapi/v1.json", HttpStatusCode.OK, fx.Forbidden);
         var paths = JsonDocument.Parse(doc).RootElement.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToList();
         Assert.DoesNotContain(paths, p => p.StartsWith(PrivateFeedRoutes.Prefix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [MySqlFact]
+    public async Task The_openapi_document_describes_the_feed_token_admin_route_like_the_other_admin_routes()
+    {
+        using var client = Anonymous(fx.Factory);
+        var doc = await SweepAsync(client, "/api/openapi/v1.json", HttpStatusCode.OK, fx.Forbidden);
+        var paths = JsonDocument.Parse(doc).RootElement.GetProperty("paths").EnumerateObject().Select(p => p.Name).ToList();
         // The new admin routes appear like the existing admin routes do.
         if (paths.Contains("/api/v1/admin/sources/{id}"))
+        {
             Assert.Contains("/api/v1/admin/sources/{id}/feed-token", paths);
+            Assert.Contains("/api/v1/admin/sources/{id}/feed-token/revoke", paths);
+        }
     }
 
     [MySqlFact]
