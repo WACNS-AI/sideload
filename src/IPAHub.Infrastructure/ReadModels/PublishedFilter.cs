@@ -9,7 +9,8 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// the API never shows a listing that the exports would leave out. The IN-lists are built from enum names at start-up,
 /// never from user input. Every query using it must pass the <c>@grace</c> parameter (see <see cref="Grace"/>).
 /// <para>A listing (a version as offered by one source through one link) is published when the source is approved
-/// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted; the provenance row is Eligible and not absent
+/// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted and Listed (an Unlisted source is never public:
+/// <see cref="SourceVisibility"/>); the provenance row is Eligible and not absent
 /// longer than the grace period; and the link is not Blocked/Expired with Permitted/Unknown rights and not retired
 /// (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this URL). An application is
 /// published when it is not merged away and has at least one published listing, its own or one of an application
@@ -20,10 +21,15 @@ public static class PublishedFilter
     public static IReadOnlyList<SourceStatus> SourceStatuses { get; } = Enum.GetValues<SourceStatus>().Where(SourceLifecycle.MayPublish).ToList();
 
     public static IReadOnlyList<TrustState> SourceTrusts { get; } = Enum.GetValues<TrustState>()
-        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted)).ToList();
+        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted, SourceVisibility.Listed)).ToList();
 
     public static IReadOnlyList<RightsState> SourceRights { get; } = Enum.GetValues<RightsState>()
-        .Where(r => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, r)).ToList();
+        .Where(r => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, r, SourceVisibility.Listed)).ToList();
+
+    /// <summary>The visibilities a public source may have (Listed only). A value the column does not hold, or that this
+    /// list does not name, never matches: an Unlisted source fails every query built on <see cref="Source"/>.</summary>
+    public static IReadOnlyList<SourceVisibility> SourceVisibilities { get; } = Enum.GetValues<SourceVisibility>()
+        .Where(v => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, RightsState.Permitted, v)).ToList();
 
     public static IReadOnlyList<Eligibility> Eligibilities { get; } = Enum.GetValues<Eligibility>()
         .Where(e => PublicationPolicy.ListingIsPublishable(e, RightsState.Permitted, LinkState.Available)).ToList();
@@ -37,6 +43,7 @@ public static class PublishedFilter
     private static readonly string StatusList = InList(SourceStatuses);
     private static readonly string TrustList = InList(SourceTrusts);
     private static readonly string SourceRightsList = InList(SourceRights);
+    private static readonly string VisibilityList = InList(SourceVisibilities);
     private static readonly string EligibilityList = InList(Eligibilities);
     private static readonly string LinkRightsList = InList(LinkRights);
     private static readonly string LinkStateList = InList(LinkStates);
@@ -44,9 +51,11 @@ public static class PublishedFilter
     /// <summary>Cut-off for absent listings: published while AbsentSince is after this instant.</summary>
     public static DateTime Grace(DateTimeOffset now, CatalogOptions options) => now.UtcDateTime.AddDays(-options.AbsentGraceDays);
 
-    /// <summary>Source alias <paramref name="s"/> is publishable (also the rule for the public sources directory).</summary>
+    /// <summary>Source alias <paramref name="s"/> is publishable (also the rule for the public sources directory): the
+    /// rights rule and Listed. Every public read goes through this, so an Unlisted source is hidden from all of them.</summary>
     public static string Source(string s) =>
-        $"{s}.Status IN ({StatusList}) AND {s}.TrustState IN ({TrustList}) AND {s}.RightsState IN ({SourceRightsList})";
+        $"{s}.Status IN ({StatusList}) AND {s}.TrustState IN ({TrustList}) AND {s}.RightsState IN ({SourceRightsList}) " +
+        $"AND {s}.Visibility IN ({VisibilityList})";
 
     /// <summary>The joins from a version alias to its provenance (<c>{p}vs</c>), source (<c>{p}s</c>) and link (<c>{p}l</c>).</summary>
     public static string ListingJoins(string version, string p) =>

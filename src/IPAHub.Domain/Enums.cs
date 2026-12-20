@@ -35,6 +35,18 @@ public enum RightsState
     Revoked,
 }
 
+/// <summary>
+/// Whether an approved source appears on public surfaces. Stored as its name. The zero value is Unlisted on purpose:
+/// EnumText.Parse returns the zero value for a missing/unknown text, so a forgotten column hides the source.
+/// <para>An Unlisted source is ingested and approved like any other, but nothing of it is ever public: its listings are
+/// exported only through its secret feed URL (<see cref="PublicationPolicy.SourceMayServePrivateFeed"/>).</para>
+/// </summary>
+public enum SourceVisibility
+{
+    Unlisted = 0,
+    Listed = 1,
+}
+
 /// <summary>Upstream schema a source is parsed with. Feather, SideStore and LiveContainer read AltStore-format sources.</summary>
 public enum SourceFormat
 {

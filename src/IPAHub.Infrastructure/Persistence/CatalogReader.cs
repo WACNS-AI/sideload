@@ -62,7 +62,9 @@ public static class ApplicationMerges
 /// <summary>
 /// Loads every publishable listing in one REPEATABLE READ transaction so all exports of a publication come from one
 /// consistent catalog revision (spec §11). Eligibility is enforced in SQL and re-checked with
-/// <see cref="PublicationPolicy"/> in code. Variants of a merged application are listed under its merge target
+/// <see cref="PublicationPolicy"/> in code. An Unlisted source (<see cref="SourceVisibility"/>) is never in the snapshot:
+/// neither its listings nor its row in the source directory, and display metadata it supplied is left out like that of
+/// any source that is not publishable. Variants of a merged application are listed under its merge target
 /// (<see cref="ApplicationMerges"/>) with the target's display metadata and their own bundle id.
 /// <para>Retired download links (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this
 /// URL) are never published. Display metadata is published only from a publishable source: when the application's
@@ -114,6 +116,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         public string SourceTrust { get; set; } = "";
         public string SourceStatus { get; set; } = "";
         public string SourceRights { get; set; } = "";
+        public string? SourceVisibility { get; set; }
         public string Eligibility { get; set; } = "";
         public decimal? SourceScore { get; set; }
 
@@ -135,12 +138,14 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         public string? DisplayStatus { get; set; }
         public string? DisplayTrust { get; set; }
         public string? DisplayRights { get; set; }
+        public string? DisplayVisibility { get; set; }
 
         /// <summary>The display metadata may be published: its provider is unknown (written before providers were
-        /// recorded) or a source that is publishable now. A deleted provider is not.</summary>
+        /// recorded) or a source that is publishable now. A deleted provider is not, nor is an Unlisted one.</summary>
         public bool DisplayPublishable => DisplaySourceId is null
             || DisplayStatus is not null && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus),
-                EnumText.Parse<TrustState>(DisplayTrust), EnumText.Parse<RightsState>(DisplayRights));
+                EnumText.Parse<TrustState>(DisplayTrust), EnumText.Parse<RightsState>(DisplayRights),
+                EnumText.Parse<SourceVisibility>(DisplayVisibility));
     }
 
     /// <summary>
@@ -255,7 +260,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                                   ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.MinOS, ver.FirstSeenAt,
                                   l.Url, l.SizeBytes, COALESCE(l.Sha256Observed, l.Sha256Claimed) AS Sha256, l.State AS LinkState, l.RightsState AS LinkRights,
                                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.Status AS SourceStatus, s.RightsState AS SourceRights,
-                                  vs.Eligibility, s.QualityScore AS SourceScore
+                                  s.Visibility AS SourceVisibility, vs.Eligibility, s.QualityScore AS SourceScore
                            FROM Versions ver
                            JOIN Variants v ON v.Id = ver.VariantId
                            JOIN Applications a ON a.Id = v.ApplicationId
@@ -265,6 +270,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                            WHERE s.Status IN ('Active','Degraded','Offline')
                              AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
                              AND s.RightsState = 'Permitted'
+                             AND s.Visibility = 'Listed'
                              AND {OfflineFresh("s")}
                              AND vs.Eligibility = 'Eligible'
                              AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace)
@@ -274,7 +280,8 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                            """, new { grace, offlineCutoff }, tx, commandTimeout: 600).WithCancellation(ct))
         {
             var trust = EnumText.Parse<TrustState>(r.SourceTrust);
-            if (!PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), trust, EnumText.Parse<RightsState>(r.SourceRights))
+            if (!PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), trust, EnumText.Parse<RightsState>(r.SourceRights),
+                    EnumText.Parse<SourceVisibility>(r.SourceVisibility))
                 || !PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
                     EnumText.Parse<LinkState>(r.LinkState)))
                 continue;
@@ -297,7 +304,8 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         {
             foreach (var t in await c.QueryAsync<Target>(new CommandDefinition("""
                          SELECT a.Id AS AppId, a.Name AS AppName, a.Subtitle, a.Description, a.IconUrl, a.Category, d.Name AS Developer,
-                                a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
+                                a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights,
+                                ds.Visibility AS DisplayVisibility
                          FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId
                          WHERE a.Id IN @ids AND a.MergedIntoId IS NULL
                          """, new { ids = chunk }, tx, cancellationToken: ct)))
@@ -392,13 +400,15 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         }
 
         // The source directory keeps an Offline source past its freshness window (it is still an approved source); only
-        // its listings are left out above.
+        // its listings are left out above. An Unlisted source is never in it (the rule in SQL, checked again in code).
         var sources = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition($"""
             SELECT {SourceRepository.Columns} FROM Sources
             WHERE Status IN ('Active','Degraded','Offline') AND TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed') AND RightsState = 'Permitted'
+              AND Visibility = 'Listed'
             ORDER BY Id
             """, transaction: tx, cancellationToken: ct)))
             .Select(r => r.ToRecord())
+            .Where(s => PublicationPolicy.SourceIsPublishable(s.Status, s.TrustState, s.RightsState, s.Visibility))
             .Select(s => new ExportSource(s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.LastSuccessAt, s.EntryCount, s.QualityScore))
             .ToList();
 
@@ -432,7 +442,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
     /// <para>Stateless: the current publication's <c>CreatedAt</c> is the instant its snapshot was taken (the publisher
     /// passes the same time to both), so the sources whose window ended since then are exactly those with
     /// <c>OfflineCutoff(published) &lt; COALESCE(LastSuccessAt, CreatedAt) &lt;= OfflineCutoff(now)</c>. Only a publishable
-    /// Offline source with a listing still in the grace period counts. Nothing is marked while the catalog is already
+    /// (so Listed: an Unlisted source has nothing in the published files) Offline source with a listing still in the grace period counts. Nothing is marked while the catalog is already
     /// dirty (the pending publication takes the snapshot after <paramref name="now"/>) or before the first publication,
     /// so repeated calls never bump the revision again. A source that turns Offline after its window already ended is a
     /// status change, which its writer must mark itself.</para>
@@ -457,6 +467,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             WHERE s.Status = @offline
               AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
               AND s.RightsState = 'Permitted'
+              AND s.Visibility = 'Listed'
               AND COALESCE(s.LastSuccessAt, s.CreatedAt) > @lower AND COALESCE(s.LastSuccessAt, s.CreatedAt) <= @upper
               AND EXISTS (SELECT 1 FROM VersionSources vs WHERE vs.SourceId = s.Id AND vs.Eligibility = 'Eligible'
                           AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace))

@@ -258,12 +258,15 @@ public sealed class AdminSourceService(
         return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!, settingsAfter));
     }
 
-    /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, or any rights change.</summary>
+    /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, any rights change,
+    /// or any visibility change (Listed to Unlisted takes the source out of every public surface; the other way starts
+    /// it contributing).</summary>
     public static bool AffectsPublication(SourceRecord before, SourceRecord after) =>
-        PublicationPolicy.SourceIsPublishable(before.Status, before.TrustState, before.RightsState)
-        != PublicationPolicy.SourceIsPublishable(after.Status, after.TrustState, after.RightsState)
+        PublicationPolicy.SourceIsPublishable(before.Status, before.TrustState, before.RightsState, before.Visibility)
+        != PublicationPolicy.SourceIsPublishable(after.Status, after.TrustState, after.RightsState, after.Visibility)
         || (after.TrustState != before.TrustState && after.TrustState is TrustState.Quarantined or TrustState.Blocked)
-        || after.RightsState != before.RightsState;
+        || after.RightsState != before.RightsState
+        || after.Visibility != before.Visibility;
 
     public async Task<AdminResult<BulkResultDto>> BulkAsync(BulkSourceRequest req, AdminActor actor, CancellationToken ct)
     {

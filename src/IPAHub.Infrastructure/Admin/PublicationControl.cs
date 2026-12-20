@@ -135,10 +135,12 @@ public sealed class MySqlPublicationControl(Db db, IPublicationStore store) : IP
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
 
         public bool Publishable =>
             Enum.TryParse<SourceStatus>(Status, out var status) && Enum.TryParse<TrustState>(TrustState, out var trust)
-            && Enum.TryParse<RightsState>(RightsState, out var rights) && PublicationPolicy.SourceIsPublishable(status, trust, rights);
+            && Enum.TryParse<RightsState>(RightsState, out var rights) && Enum.TryParse<SourceVisibility>(Visibility, out var visibility)
+            && PublicationPolicy.SourceIsPublishable(status, trust, rights, visibility);
     }
 
     public async Task<string?> RevokedSinceAsync(PublicationRecord publication, CancellationToken ct)
@@ -158,13 +160,13 @@ public sealed class MySqlPublicationControl(Db db, IPublicationStore store) : IP
         var found = new Dictionary<long, SourceRow>();
         foreach (var chunk in ids.Chunk(IdsPerQuery))
             foreach (var row in await c.QueryAsync<SourceRow>(new CommandDefinition(
-                         "SELECT Id, Status, TrustState, RightsState FROM Sources WHERE Id IN @ids", new { ids = chunk }, cancellationToken: ct)))
+                         "SELECT Id, Status, TrustState, RightsState, Visibility FROM Sources WHERE Id IN @ids", new { ids = chunk }, cancellationToken: ct)))
                 found[row.Id] = row;
         foreach (var id in ids)
         {
             if (!found.TryGetValue(id, out var source)) return $"source {id} it was built with no longer exists.";
             if (!source.Publishable)
-                return $"source {id} it was built with is no longer publishable (status {source.Status}, trust {source.TrustState}, rights {source.RightsState}).";
+                return $"source {id} it was built with is no longer publishable (status {source.Status}, trust {source.TrustState}, rights {source.RightsState}, visibility {source.Visibility ?? "unknown"}).";
         }
 
         return null;

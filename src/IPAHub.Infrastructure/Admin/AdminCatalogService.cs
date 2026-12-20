@@ -439,11 +439,13 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
         public int N { get; set; }
 
+        /// <summary>Publicly publishable: never for an Unlisted source, whose listings leave only through its private feed.</summary>
         public bool Publishable => Eligibility == ListingEligibilities.Eligible
                                    && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status), EnumText.Parse<TrustState>(TrustState),
-                                       EnumText.Parse<RightsState>(RightsState));
+                                       EnumText.Parse<RightsState>(RightsState), EnumText.Parse<SourceVisibility>(Visibility));
     }
 
     private sealed class DetailSourceRow
@@ -454,6 +456,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
         public int VersionCount { get; set; }
         public DateTime FirstSeenAt { get; set; }
         public DateTime LastSeenAt { get; set; }
@@ -492,16 +495,16 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
             FROM Variants v WHERE v.ApplicationId = @id ORDER BY v.Id
             """, new { id }, cancellationToken: ct))).ToList();
         var groups = (await c.QueryAsync<ObservationGroupRow>(new CommandDefinition("""
-            SELECT ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, COUNT(*) AS N
+            SELECT ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, s.Visibility, COUNT(*) AS N
             FROM VersionSources vs
             JOIN Versions ver ON ver.Id = vs.VersionId
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @id
-            GROUP BY ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState
+            GROUP BY ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, s.Visibility
             """, new { id }, cancellationToken: ct))).ToList();
         var sources = (await c.QueryAsync<DetailSourceRow>(new CommandDefinition("""
-            SELECT s.Id AS SourceId, s.Name AS SourceName, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState,
+            SELECT s.Id AS SourceId, s.Name AS SourceName, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, s.Visibility,
                    COUNT(DISTINCT vs.VersionId) AS VersionCount, MIN(vs.FirstSeenAt) AS FirstSeenAt, MAX(vs.LastSeenAt) AS LastSeenAt,
                    CAST(SUM(vs.AbsentSince IS NULL) AS SIGNED) AS Present
             FROM VersionSources vs
@@ -509,7 +512,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @id
-            GROUP BY s.Id, s.Name, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState
+            GROUP BY s.Id, s.Name, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, s.Visibility
             ORDER BY s.Id
             """, new { id }, cancellationToken: ct))).ToList();
 
@@ -523,7 +526,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         var sourceDtos = sources.Select(s => new AdminCatalogSourceDto(s.SourceId, s.SourceName, UrlCanonicalizer.Redact(s.CanonicalUrl), s.Status, s.TrustState,
             s.RightsState,
             PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                EnumText.Parse<RightsState>(s.RightsState)),
+                EnumText.Parse<RightsState>(s.RightsState), EnumText.Parse<SourceVisibility>(s.Visibility)),
             s.VersionCount, EligibilityCounts(groups.Where(g => g.SourceId == s.SourceId).Select(g => (g.Eligibility, g.N))),
             AdminSupport.Utc(s.FirstSeenAt), AdminSupport.Utc(s.LastSeenAt), s.Present == 0)).ToList();
 

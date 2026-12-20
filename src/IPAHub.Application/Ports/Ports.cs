@@ -78,6 +78,12 @@ public sealed record SourceRecord
     public string? DiscoveredFrom { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
+    /// <summary>Whether the source appears on public surfaces. A record built in code is Listed unless it says otherwise;
+    /// a row read from the database without a readable value is Unlisted (hidden).</summary>
+    public SourceVisibility Visibility { get; init; } = SourceVisibility.Listed;
+    /// <summary>Display prefix of the active private feed token; null: no token. The token and its hash are never on the record.</summary>
+    public string? FeedTokenPrefix { get; init; }
+    public DateTimeOffset? FeedTokenCreatedAt { get; init; }
 }
 
 public sealed record FetchHistoryRecord(long SourceId, DateTimeOffset StartedAt, int DurationMs, int? HttpStatus, FetchOutcome Result,
@@ -113,6 +119,14 @@ public interface ISourceRepository
     Task<int> CountChangesAsync(long sourceId, TimeSpan window, DateTimeOffset now, CancellationToken ct);
     /// <summary>Sources due for a fetch, for the scheduler to turn into jobs.</summary>
     Task<IReadOnlyList<(long Id, DateTimeOffset DueAt)>> ListDueAsync(DateTimeOffset now, int max, CancellationToken ct);
+}
+
+/// <summary>Finds the source a private feed token belongs to (spec §10: unlisted sources).</summary>
+public interface ISourceFeedTokenStore
+{
+    /// <summary>The source whose active feed token has this SHA-256 hash (PrivateFeedToken.Hash), or null. One indexed equality
+    /// lookup on Sources.FeedTokenHash and nothing else: callers apply the visibility and rights rules.</summary>
+    Task<SourceRecord?> FindByFeedTokenHashAsync(string tokenHash, CancellationToken ct);
 }
 
 /// <summary>Stores raw upstream documents by content hash so a malformed response never replaces a good snapshot

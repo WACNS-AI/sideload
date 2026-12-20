@@ -11,6 +11,9 @@ namespace IPAHub.Infrastructure.Persistence;
 /// application it lists, so a tag removed upstream, or stated only by a source that is no longer publishable or no longer
 /// lists the application, leaves the published set. A published tag no source was ever recorded for (copied by an admin
 /// split) is left alone.
+/// <para>An Unlisted source (<see cref="SourceVisibility"/>) never counts for an application, not even while no publishable
+/// source lists it: it states no tags in the shared tables (the writer passes an empty set for it), and tags it stated
+/// while it was Listed leave the published set at the next observation or sweep.</para>
 /// </summary>
 public static class ApplicationTagSync
 {
@@ -63,18 +66,21 @@ public static class ApplicationTagSync
         HashSet<int> managed, (long Id, bool Publishable)? observer, CancellationToken ct)
     {
         if (managed.Count == 0) return 0;
-        var listing = (await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState)>(new CommandDefinition("""
-            SELECT DISTINCT s.Id, s.Status, s.TrustState, s.RightsState
+        // Visibility is the last column: Dapper fills a value tuple by position. An Unlisted source is left out of the
+        // listing sources altogether (a missing or unknown visibility reads as Unlisted), whatever the observer says.
+        var listing = (await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState, string? Visibility)>(new CommandDefinition("""
+            SELECT DISTINCT s.Id, s.Status, s.TrustState, s.RightsState, s.Visibility
             FROM Variants v
             JOIN Versions ver ON ver.VariantId = v.Id
             JOIN VersionSources vs ON vs.VersionId = ver.Id
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
             """, new { appId }, tx, cancellationToken: ct)))
+            .Where(s => EnumText.Parse<SourceVisibility>(s.Visibility) == SourceVisibility.Listed)
             .Select(s => (s.Id, Publishable: observer is { } o && s.Id == o.Id
                 ? o.Publishable
                 : PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                    EnumText.Parse<RightsState>(s.RightsState))))
+                    EnumText.Parse<RightsState>(s.RightsState), EnumText.Parse<SourceVisibility>(s.Visibility))))
             .ToList();
         var wanted = Published(after, listing, managed);
 

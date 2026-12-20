@@ -25,8 +25,8 @@ public interface IGenerationSwitchLog
 /// <param name="CreatedAt">Publications.CreatedAt of the generation; null when no publication row has that generation.</param>
 /// <param name="LatestRevocationAt">Latest unreversed takedown or exclusion of a listing. Only when the generation's sources
 /// are unknown (<see cref="IGenerationRevocationLookup.GetAsync(string, CancellationToken)"/>) does it also include the
-/// latest change of a source that is now revoked, restricted, quarantined, blocked, disabled or retired; null when there
-/// is none.</param>
+/// latest change of a source that is now revoked, restricted, quarantined, blocked, disabled, retired or unlisted; null
+/// when there is none.</param>
 /// <param name="SourceRevoked">A source the generation was built with is gone or no longer publishable
 /// (<see cref="PublicationPolicy.SourceIsPublishable"/>); only set by
 /// <see cref="IGenerationRevocationLookup.GetAsync(string, IReadOnlyCollection{long}, CancellationToken)"/>.</param>
@@ -47,8 +47,8 @@ public interface IGenerationRevocationLookup
 /// <summary>
 /// Reads <see cref="GenerationRevocationInfo"/> with parameterized queries. Two kinds of decision remove listings:
 /// listing moderation (ModerationActions; a restore/include sets ReversedAt, so the action time is the real revocation
-/// time) and source-level revocation (rights revoked or restricted, quarantine, block, disable, retire), which records no
-/// moderation row and no revocation time. Sources.UpdatedAt is not one: every fetch sets it. So when the sources a
+/// time) and source-level revocation (rights revoked or restricted, quarantine, block, disable, retire, or the source being
+/// made Unlisted: <see cref="SourceVisibility"/>), which records no moderation row and no revocation time. Sources.UpdatedAt is not one: every fetch sets it. So when the sources a
 /// generation was built with are known, a generation is revoked by a source exactly when one of them is gone or no longer
 /// publishable now (the rule rollback applies, <see cref="MySqlPublicationControl.RevokedSinceAsync"/>): a source revoked
 /// before the build is not in it, one revoked after is. Only for a generation without a readable sources.json is the
@@ -62,6 +62,8 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
     private static readonly string[] RevokedRights = [nameof(RightsState.Restricted), nameof(RightsState.Revoked)];
     private static readonly string[] RevokedTrust = [nameof(TrustState.Quarantined), nameof(TrustState.Blocked)];
     private static readonly string[] RevokedStatus = [nameof(SourceStatus.Disabled), nameof(SourceStatus.Quarantined), nameof(SourceStatus.Retired)];
+    /// <summary>Any other visibility (Unlisted, or a value this code does not know) counts as revoked.</summary>
+    private static readonly string[] PublicVisibility = [nameof(SourceVisibility.Listed)];
 
     private const int IdsPerQuery = 500;
 
@@ -78,10 +80,12 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
 
         public bool Publishable =>
             Enum.TryParse<SourceStatus>(Status, out var status) && Enum.TryParse<TrustState>(TrustState, out var trust)
-            && Enum.TryParse<RightsState>(RightsState, out var rights) && PublicationPolicy.SourceIsPublishable(status, trust, rights);
+            && Enum.TryParse<RightsState>(RightsState, out var rights) && Enum.TryParse<SourceVisibility>(Visibility, out var visibility)
+            && PublicationPolicy.SourceIsPublishable(status, trust, rights, visibility);
     }
 
     public async Task<GenerationRevocationInfo> GetAsync(string generation, CancellationToken ct)
@@ -91,8 +95,9 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
             SELECT (SELECT p.CreatedAt FROM Publications p WHERE p.Generation = @generation) AS CreatedAt,
                    (SELECT MAX(m.At) FROM ModerationActions m WHERE m.Action IN @actions AND m.ReversedAt IS NULL) AS LatestModerationAt,
                    (SELECT MAX(s.UpdatedAt) FROM Sources s
-                    WHERE s.RightsState IN @rights OR s.TrustState IN @trust OR s.Status IN @status) AS LatestSourceRevocationAt
-            """, new { generation, actions = RevokingActions.ToArray(), rights = RevokedRights, trust = RevokedTrust, status = RevokedStatus },
+                    WHERE s.RightsState IN @rights OR s.TrustState IN @trust OR s.Status IN @status
+                       OR s.Visibility NOT IN @visible) AS LatestSourceRevocationAt
+            """, new { generation, actions = RevokingActions.ToArray(), rights = RevokedRights, trust = RevokedTrust, status = RevokedStatus, visible = PublicVisibility },
             cancellationToken: ct));
         var latest = (Utc(row.LatestModerationAt), Utc(row.LatestSourceRevocationAt)) switch
         {
@@ -113,7 +118,7 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
         var publishable = new HashSet<long>();
         foreach (var chunk in sourceIds.Distinct().Chunk(IdsPerQuery))
             foreach (var source in await c.QueryAsync<SourceRow>(new CommandDefinition(
-                         "SELECT Id, Status, TrustState, RightsState FROM Sources WHERE Id IN @ids", new { ids = chunk }, cancellationToken: ct)))
+                         "SELECT Id, Status, TrustState, RightsState, Visibility FROM Sources WHERE Id IN @ids", new { ids = chunk }, cancellationToken: ct)))
                 if (source.Publishable) publishable.Add(source.Id);
         var revoked = sourceIds.Any(id => !publishable.Contains(id));
         return new GenerationRevocationInfo(Utc(row.CreatedAt), Utc(row.LatestModerationAt), revoked);
@@ -135,8 +140,8 @@ public sealed record VersionedAccess(bool Allowed, TimeSpan MaxAge)
 /// <item>the current generation (the same bytes /repo*.json serves);</item>
 /// <item>the generation it replaced, for <see cref="Grace"/> after the switch, so a client that read an older
 /// manifest.json can finish fetching, and only if it was built after the latest listing takedown or exclusion and none
-/// of the sources it was built with (its sources.json) has since been revoked, quarantined, blocked, disabled, retired
-/// or deleted.</item>
+/// of the sources it was built with (its sources.json) has since been revoked, quarantined, blocked, disabled, retired,
+/// made unlisted or deleted.</item>
 /// </list>
 /// Everything else, and anything that cannot be checked (no switch record, no publication row, database error), is
 /// refused. Older generations stay on disk for rollback (<see cref="IPublicationStore.Prune"/>) but are not served.

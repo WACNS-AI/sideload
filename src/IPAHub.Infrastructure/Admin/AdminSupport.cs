@@ -26,7 +26,8 @@ internal static class AdminSupport
         audit.WriteAsync(new AuditEntry(actor.Name, actor.UserId, action, targetType, targetId, reason.Trim(), before, after, actor.CorrelationId), now,
             CancellationToken.None);
 
-    /// <summary>Audit-safe view of a source: URLs are redacted (spec §14: never log signed query strings).</summary>
+    /// <summary>Audit-safe view of a source: URLs are redacted (spec §14: never log signed query strings). Of a private
+    /// feed token only the display prefix is recorded (null: no token), never the token, its hash or a feed URL.</summary>
     public static object AuditView(SourceRecord s, string? settingsJson = null) => new
     {
         s.Name,
@@ -38,6 +39,8 @@ internal static class AdminSupport
         Format = s.Format.ToString(),
         s.PollOverrideMinutes,
         Settings = SourceSettings.AuditView(settingsJson),
+        Visibility = s.Visibility.ToString(),
+        FeedToken = s.FeedTokenPrefix,
     };
 
     /// <summary>Sources.SettingsJson is not part of <see cref="SourceRecord"/>; the admin services read it themselves.</summary>
@@ -63,5 +66,8 @@ internal static class AdminSupport
         s.EntryCount,
         s.QualityScore,
         s.CreatedAt,
-        string.IsNullOrWhiteSpace(settingsJson) ? null : settingsJson);
+        string.IsNullOrWhiteSpace(settingsJson) ? null : settingsJson,
+        s.Visibility.ToString(),
+        // That a token exists (prefix, created at), never the token again.
+        s.FeedTokenPrefix is { Length: > 0 } prefix && s.FeedTokenCreatedAt is { } createdAt ? new PrivateFeedInfoDto(prefix, createdAt) : null);
 }
