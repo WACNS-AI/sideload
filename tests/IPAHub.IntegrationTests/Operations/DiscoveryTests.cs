@@ -232,7 +232,8 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
         Assert.Equal(RightsState.Unknown, source.RightsState); // nothing publishes until a human sets rights
         Assert.Equal(SourceStatus.Active, source.Status);
         Assert.Equal(parent, source.ParentSourceId);
-        Assert.False(PublicationPolicy.SourceIsPublishable(source.Status, source.TrustState, source.RightsState));
+        Assert.Equal(SourceVisibility.Listed, source.Visibility); // a discovered source is Listed unless an approver chooses otherwise
+        Assert.False(PublicationPolicy.SourceIsPublishable(source.Status, source.TrustState, source.RightsState, source.Visibility));
         var row = await LoadCandidateAsync(id);
         Assert.Equal("Approved", row.State);
         Assert.Equal(source.Id, row.ApprovedSourceId);

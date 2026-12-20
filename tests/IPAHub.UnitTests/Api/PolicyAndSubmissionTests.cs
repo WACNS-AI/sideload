@@ -15,9 +15,11 @@ public class PublishedFilterTests
         foreach (var status in Enum.GetValues<SourceStatus>())
         foreach (var trust in Enum.GetValues<TrustState>())
         foreach (var rights in Enum.GetValues<RightsState>())
+        foreach (var visibility in Enum.GetValues<SourceVisibility>())
         {
-            var inSql = PublishedFilter.SourceStatuses.Contains(status) && PublishedFilter.SourceTrusts.Contains(trust) && PublishedFilter.SourceRights.Contains(rights);
-            Assert.Equal(PublicationPolicy.SourceIsPublishable(status, trust, rights), inSql);
+            var inSql = PublishedFilter.SourceStatuses.Contains(status) && PublishedFilter.SourceTrusts.Contains(trust) && PublishedFilter.SourceRights.Contains(rights)
+                        && PublishedFilter.SourceVisibilities.Contains(visibility);
+            Assert.Equal(PublicationPolicy.SourceIsPublishable(status, trust, rights, visibility), inSql);
         }
     }
 
@@ -38,7 +40,7 @@ public class PublishedFilterTests
     {
         Assert.Equal([SourceStatus.Active, SourceStatus.Degraded, SourceStatus.Offline], PublishedFilter.SourceStatuses);
         Assert.Equal("s.Status IN ('Active','Degraded','Offline') AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed') " +
-                     "AND s.RightsState IN ('Permitted')", PublishedFilter.Source("s"));
+                     "AND s.RightsState IN ('Permitted') AND s.Visibility IN ('Listed')", PublishedFilter.Source("s"));
         var listing = PublishedFilter.Listing("x_");
         Assert.Contains("x_vs.Eligibility IN ('Eligible')", listing, StringComparison.Ordinal);
         Assert.Contains("(x_vs.AbsentSince IS NULL OR x_vs.AbsentSince > @grace)", listing, StringComparison.Ordinal);

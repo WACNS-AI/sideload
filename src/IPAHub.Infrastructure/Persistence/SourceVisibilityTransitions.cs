@@ -1,0 +1,74 @@
+using Dapper;
+using IPAHub.Domain;
+using MySqlConnector;
+
+namespace IPAHub.Infrastructure.Persistence;
+
+/// <summary>The outcome of <see cref="SourceVisibilityTransitions.ApplyAsync"/>.</summary>
+/// <param name="Changed">The visibility changed (false: it already had the requested value; nothing was written).</param>
+/// <param name="ListingsHeld">Unlisted to Listed: the source's Eligible listing rows set back to PendingReview.</param>
+/// <param name="TokenCleared">Unlisted to Listed: the source had a private feed token, which was cleared.</param>
+public sealed record VisibilityTransitionResult(bool Changed, int ListingsHeld, bool TokenCleared);
+
+/// <summary>
+/// The database side of changing a source's <see cref="SourceVisibility"/> (unlisted sources). Runs inside the caller's
+/// transaction, which already holds the Sources row <c>FOR UPDATE</c>.
+/// <list type="bullet">
+/// <item>Always: <c>Sources.Visibility</c> (with UpdatedAt and RowVersion), the source's <c>SourceParseState</c> row is
+/// deleted so its next fetch applies the document again even when it did not change (Listed to Unlisted: the stated
+/// metadata gets written; Unlisted to Listed: the placeholders get adopted), and the catalog revision is bumped and marked
+/// dirty (<see cref="CatalogWriter.BumpRevisionAsync"/>).</item>
+/// <item>Listed to Unlisted: nothing else here. Every public rule hides the source from the commit on; the caller queues
+/// the publication, the fetch and runs <see cref="SourcePublicationSweep"/> after the commit.</item>
+/// <item>Unlisted to Listed: the private feed token is cleared, the source's stated metadata (<c>SourceListingMetadata</c>,
+/// the <c>Stated*</c> columns of its <c>VersionSources</c> rows) is deleted, and its Eligible listing rows go back to
+/// PendingReview: they may point at placeholders (<c>UnlistedOnly = 1</c>) that only the source's next observation, as a
+/// Listed source, adopts; that observation then promotes them to Eligible in the same batch transaction.</item>
+/// </list>
+/// It queues no job and does not run the sweep: the caller does both.
+/// </summary>
+public static class SourceVisibilityTransitions
+{
+    /// <summary>SQL condition (aliases a = Applications, v = Variants, ver = Versions) that none of the three rows is a
+    /// placeholder.</summary>
+    public const string NoPlaceholderSql = "a.UnlistedOnly = 0 AND v.UnlistedOnly = 0 AND ver.UnlistedOnly = 0";
+
+    /// <summary>
+    /// Inside the caller's transaction, which already holds the Sources row FOR UPDATE. No-op (Changed false) when from == to.
+    /// Always: sets Sources.Visibility (UpdatedAt, RowVersion + 1), deletes the source's SourceParseState row (the next fetch
+    /// re-applies the document even when unchanged), bumps the catalog revision and dirty flag (CatalogWriter.BumpRevisionAsync).
+    /// Unlisted -> Listed also: clears the feed token, deletes the source's SourceListingMetadata rows, sets the stated
+    /// columns of its VersionSources rows to NULL and sets its 'Eligible' VersionSources rows to 'PendingReview' (ListingsHeld).
+    /// It does NOT queue jobs and does not run SourcePublicationSweep: the caller does both.
+    /// </summary>
+    public static async Task<VisibilityTransitionResult> ApplyAsync(MySqlConnection c, MySqlTransaction tx, long sourceId,
+        SourceVisibility from, SourceVisibility to, DateTime nowUtc, CancellationToken ct)
+    {
+        if (from == to) return new VisibilityTransitionResult(false, 0, false);
+
+        await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE Sources SET Visibility = @visibility, UpdatedAt = @nowUtc, RowVersion = RowVersion + 1 WHERE Id = @sourceId",
+            new { visibility = to.ToString(), nowUtc, sourceId }, tx, cancellationToken: ct));
+        await c.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM SourceParseState WHERE SourceId = @sourceId", new { sourceId }, tx, cancellationToken: ct));
+
+        var held = 0;
+        var tokenCleared = false;
+        if (to == SourceVisibility.Listed)
+        {
+            tokenCleared = await SourceRepository.ClearFeedTokenAsync(c, tx, sourceId, nowUtc, ct);
+            await c.ExecuteAsync(new CommandDefinition(
+                "DELETE FROM SourceListingMetadata WHERE SourceId = @sourceId", new { sourceId }, tx, cancellationToken: ct));
+            await c.ExecuteAsync(new CommandDefinition("""
+                UPDATE VersionSources SET StatedReleaseDate = NULL, StatedMinOS = NULL, StatedChangelog = NULL
+                WHERE SourceId = @sourceId AND (StatedReleaseDate IS NOT NULL OR StatedMinOS IS NOT NULL OR StatedChangelog IS NOT NULL)
+                """, new { sourceId }, tx, cancellationToken: ct));
+            held = await c.ExecuteAsync(new CommandDefinition(
+                "UPDATE VersionSources SET Eligibility = 'PendingReview' WHERE SourceId = @sourceId AND Eligibility = 'Eligible'",
+                new { sourceId }, tx, cancellationToken: ct));
+        }
+
+        await CatalogWriter.BumpRevisionAsync(c, tx, nowUtc, ct);
+        return new VisibilityTransitionResult(true, held, tokenCleared);
+    }
+}
