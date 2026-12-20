@@ -345,7 +345,19 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 var stored = (await c.QueryAsync<ScreenshotRow>(new CommandDefinition(
                     "SELECT Url, SourceId FROM Screenshots WHERE ApplicationId = @appId ORDER BY SortOrder, Id",
                     new { appId }, tx, cancellationToken: ct))).Select(r => (r.Url, r.SourceId)).ToList();
-                if (DisplayPrecedence.Screenshots(decision, stored, display.Screenshots, sourceId) is { } shots)
+                // A set from another source that is not publishable now is never shown: a filling source may replace it.
+                var storedPublishable = true;
+                if (decision.Mode == DisplayMode.Fill && display.Screenshots.Count > 0)
+                {
+                    var storedFrom = stored.Where(r => r.SourceId is { } id && id != sourceId).Select(r => r.SourceId!.Value).Distinct().ToList();
+                    if (storedFrom.Count > 0)
+                    {
+                        var storedSources = await SourcesPublishableAsync(c, tx, storedFrom, ct);
+                        storedPublishable = storedFrom.All(id => storedSources.GetValueOrDefault(id));
+                    }
+                }
+
+                if (DisplayPrecedence.Screenshots(decision, stored, display.Screenshots, sourceId, storedPublishable) is { } shots)
                 {
                     await ReplaceScreenshotsAsync(c, tx, appId, sourceId, shots, ct);
                     n.DisplayChanges++;
@@ -1285,16 +1297,18 @@ public static class DisplayPrecedence
             .Where(id => id is { } s && s != current.DisplaySourceId).Select(id => id!.Value).Distinct().Order().ToList();
 
     /// <summary>The screenshot set to store after <paramref name="decision"/>, or null to leave the stored set as it
-    /// is. One set per application, tagged with the source that supplied it.</summary>
+    /// is. One set per application, tagged with the source that supplied it. <paramref name="storedPublishable"/> is false
+    /// when the stored set came from a source that is not publishable now (Unlisted, quarantined, rights revoked): it is
+    /// never shown, so a filling source treats it as no set and replaces it.</summary>
     public static IReadOnlyList<string>? Screenshots(DisplayDecision decision, IReadOnlyList<(string Url, long? SourceId)> stored,
-        IReadOnlyList<string> incoming, long sourceId)
+        IReadOnlyList<string> incoming, long sourceId, bool storedPublishable = true)
     {
         IReadOnlyList<string>? wanted = decision.Mode switch
         {
             DisplayMode.Replace when incoming.Count > 0 => incoming,
             // A replacing source without screenshots drops a set it may not keep (from a provider that lost the right).
             DisplayMode.Replace when !decision.KeepOld => [],
-            DisplayMode.Fill when stored.Count == 0 && incoming.Count > 0 => incoming,
+            DisplayMode.Fill when (stored.Count == 0 || !storedPublishable) && incoming.Count > 0 => incoming,
             _ => null,
         };
         if (wanted is null) return null;

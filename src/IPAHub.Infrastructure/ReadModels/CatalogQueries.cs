@@ -222,6 +222,33 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     internal static string DisplayPublishable(string app) =>
         $"({app}.DisplaySourceId IS NULL OR EXISTS (SELECT 1 FROM Sources ds WHERE ds.Id = {app}.DisplaySourceId AND {PublishedFilter.Source("ds")}))";
 
+    /// <summary>
+    /// Application alias <paramref name="app"/> is found by the words of <c>@terms</c> (positive prefix terms only, see
+    /// <see cref="SearchTerms"/>). The FULLTEXT index covers name, bundle ID and description; a description may only be
+    /// searched while it may be shown (<see cref="DisplayPublishable"/>). Otherwise, as for an application whose provider
+    /// became Unlisted or lost its rights, every word must also start a word of the name or bundle ID
+    /// (<see cref="NameTermsMatch"/>), so no word of a hidden description finds the application. The FULLTEXT match
+    /// stays first, so the index still selects the candidates.
+    /// </summary>
+    internal static string WordMatch(string app, int termCount) =>
+        $"MATCH({app}.Name, {app}.CanonicalBundleId, {app}.Description) AGAINST (@terms IN BOOLEAN MODE) " +
+        $"AND ({DisplayPublishable(app)} OR {NameTermsMatch(app, termCount)})";
+
+    /// <summary>Every term <c>@nameTerm{i}</c> (<see cref="AddNameTerms"/>) starts a word of the name or bundle ID of
+    /// application alias <paramref name="app"/>, case-insensitively: the FULLTEXT prefix match restricted to those two
+    /// columns, which have no FULLTEXT index of their own.</summary>
+    internal static string NameTermsMatch(string app, int termCount) =>
+        "(" + string.Join(" AND ", Enumerable.Range(0, Math.Max(1, termCount))
+            .Select(i => $"REGEXP_LIKE(CONCAT_WS(' ', {app}.Name, {app}.CanonicalBundleId), @nameTerm{i}, 'i')")) + ")";
+
+    /// <summary>The parameters of <see cref="NameTermsMatch"/>. A term holds only letters, digits and '_'
+    /// (<see cref="SearchTerms.Tokenize"/>), so it needs no escaping in the pattern.</summary>
+    internal static void AddNameTerms(DynamicParameters p, IReadOnlyList<string> terms)
+    {
+        for (var i = 0; i < Math.Max(1, terms.Count); i++)
+            p.Add($"nameTerm{i}", i < terms.Count ? "(^|[^[:alnum:]_])" + terms[i] : "(?!)");
+    }
+
     /// <summary>A display column of application alias <paramref name="app"/>, NULL unless <see cref="DisplayPublishable"/>.</summary>
     internal static string DisplayColumn(string app, string column) => $"CASE WHEN {DisplayPublishable(app)} THEN {app}.{column} END";
 
@@ -387,7 +414,12 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         string ownSearch = "", mergeSearch = "";
         if (q.Search is { } s)
         {
-            if (s.BooleanQuery is not null) p.Add("terms", s.BooleanQuery);
+            if (s.BooleanQuery is not null)
+            {
+                p.Add("terms", s.BooleanQuery);
+                AddNameTerms(p, s.Terms);
+            }
+
             if (s.ExactBundleId is not null) p.Add("bundle", s.ExactBundleId);
             if (s.ExactBundleId is not null)
             {
@@ -395,14 +427,14 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 // none of them. The bundle ID also finds the application a merged application is listed under.
                 var words = s.BooleanQuery is null
                     ? ""
-                    : "SELECT m1.Id FROM Applications m1 WHERE MATCH(m1.Name, m1.CanonicalBundleId, m1.Description) AGAINST (@terms IN BOOLEAN MODE) UNION ";
+                    : $"SELECT m1.Id FROM Applications m1 WHERE {WordMatch("m1", s.Terms.Count)} UNION ";
                 from = $"({words}{BundleCandidatesSql}) m JOIN Applications a ON a.Id = m.Id";
                 // The merge arm is a handful of rows read by primary key: a per-row test is cheaper than the union.
-                mergeSearch = $" AND ({BundleMatch("a")}{(s.BooleanQuery is null ? "" : " OR " + MatchExpr)})";
+                mergeSearch = $" AND ({BundleMatch("a")}{(s.BooleanQuery is null ? "" : $" OR ({WordMatch("a", s.Terms.Count)})")})";
             }
             else
             {
-                ownSearch = " AND " + MatchExpr;
+                ownSearch = " AND " + WordMatch("a", s.Terms.Count);
                 mergeSearch = ownSearch;
             }
         }
@@ -508,7 +540,11 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     private static string RelevanceExpr(SearchTerms s)
     {
         var exact = s.ExactBundleId is null ? "0" : $"(CASE WHEN {BundleMatch("a")} THEN 1000000000000 ELSE 0 END)";
-        var relevance = s.BooleanQuery is null ? "0" : $"LEAST(CAST(ROUND({MatchExpr} * 1000000) AS SIGNED), 999999999999)";
+        // A description whose provider may not be shown adds nothing (WordMatch): such an application ranks by its exact
+        // bundle ID only.
+        var relevance = s.BooleanQuery is null
+            ? "0"
+            : $"LEAST(CAST(ROUND((CASE WHEN {DisplayPublishable("a")} THEN {MatchExpr} ELSE 0 END) * 1000000) AS SIGNED), 999999999999)";
         return $"CAST({exact} + {relevance} AS SIGNED)";
     }
 

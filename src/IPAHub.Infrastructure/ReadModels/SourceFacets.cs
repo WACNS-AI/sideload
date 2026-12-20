@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using Dapper;
+using IPAHub.Infrastructure.Persistence;
 using IPAHub.Contracts;
 using Microsoft.Extensions.Options;
 
@@ -101,7 +102,8 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
 
     /// <summary>
     /// Distinct published applications per source and category. The listing rule is the public API's
-    /// (<see cref="PublishedFilter.Listing"/>, with <c>@grace</c>) and nothing more, so the counts equal what
+    /// (<see cref="PublishedFilter.Listing"/>, with <c>@grace</c>) without placeholder rows
+    /// (<see cref="SourceVisibilityTransitions.NoPlaceholderSql"/>, which the reader also drops), so the counts equal what
     /// GET /sources/{id}/apps lists. A variant's application is resolved along its merge chain
     /// (<see cref="PublishedFilter.ListedUnder"/>): a merged application counts under its target, a cyclic or too long
     /// chain under nothing.
@@ -116,6 +118,7 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
         {PublishedFilter.ListedUnderJoins("v.ApplicationId")}
         JOIN Applications a ON a.Id = {PublishedFilter.ListedUnder()}
         WHERE {PublishedFilter.Listing("")}
+          AND {SourceVisibilityTransitions.NoPlaceholderSql}
         GROUP BY vs.SourceId, a.Category
         """;
 

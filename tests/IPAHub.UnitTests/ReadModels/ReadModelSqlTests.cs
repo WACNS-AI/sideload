@@ -19,9 +19,11 @@ public class ReadModelSqlTests
     public void Bundle_and_words_search_reads_matches_as_a_union_instead_of_an_or()
     {
         var (sql, p) = AppList(AppListQuery.Parse(q: "com.spotify.client", searchRequired: true));
-        Assert.Contains("AGAINST (@terms IN BOOLEAN MODE) UNION SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle", sql);
+        Assert.Contains($"SELECT m1.Id FROM Applications m1 WHERE {CatalogQueries.WordMatch("m1", 2)} UNION SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle", sql);
         Assert.DoesNotContain(" OR a.CanonicalBundleId", sql);
         Assert.Equal("+spotify* +client*", p.Get<string>("terms"));
+        Assert.Equal("(^|[^[:alnum:]_])spotify", p.Get<string>("nameTerm0"));
+        Assert.Equal("(^|[^[:alnum:]_])client", p.Get<string>("nameTerm1"));
         Assert.Equal("com.spotify.client", p.Get<string>("bundle"));
     }
 
@@ -50,6 +52,9 @@ public class ReadModelSqlTests
     {
         var (words, _) = AppList(AppListQuery.Parse(q: "spotify", searchRequired: true));
         Assert.Contains("AND MATCH(a.Name, a.CanonicalBundleId, a.Description) AGAINST (@terms IN BOOLEAN MODE)", words);
+        // A word of a description that may not be shown finds nothing: the name or bundle ID must hold every word then.
+        Assert.Contains(" AND " + CatalogQueries.WordMatch("a", 1), words);
+        Assert.Contains($"CASE WHEN {CatalogQueries.DisplayPublishable("a")} THEN MATCH(a.Name, a.CanonicalBundleId, a.Description)", words);
         Assert.DoesNotContain("UNION SELECT", words);
     }
 
