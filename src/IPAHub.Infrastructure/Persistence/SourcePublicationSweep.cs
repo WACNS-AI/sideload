@@ -115,25 +115,7 @@ public static class SourcePublicationSweep
             var appChanged = false;
             if (kept != current)
             {
-                await c.ExecuteAsync(new CommandDefinition("""
-                    UPDATE Applications SET Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl, DeveloperId = @DeveloperId,
-                      Category = @Category, SubtitleSourceId = @SubtitleSourceId, DescriptionSourceId = @DescriptionSourceId,
-                      IconSourceId = @IconSourceId, DeveloperSourceId = @DeveloperSourceId, CategorySourceId = @CategorySourceId
-                    WHERE Id = @appId
-                    """, new
-                {
-                    kept.Subtitle,
-                    kept.Description,
-                    kept.IconUrl,
-                    kept.DeveloperId,
-                    Category = kept.Category.ToString(),
-                    kept.SubtitleSourceId,
-                    kept.DescriptionSourceId,
-                    kept.IconSourceId,
-                    kept.DeveloperSourceId,
-                    kept.CategorySourceId,
-                    appId,
-                }, tx, cancellationToken: ct));
+                await CatalogWriter.WriteTrackedFieldsAsync(c, tx, appId, kept, ct);
                 appChanged = true;
             }
 

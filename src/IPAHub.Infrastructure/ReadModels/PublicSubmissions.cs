@@ -101,6 +101,9 @@ public sealed class PublicSubmissions(Db db, IJobQueue jobs, ReporterHasher hash
         if (!UrlCanonicalizer.TryCanonicalize(request.Url, out var canonical, allowHttp: false)
             || !Uri.TryCreate(request.Url!.Trim(), UriKind.Absolute, out var uri))
             throw new QueryValidationException("url", "'url' must be an absolute https URL without user information, at most 2048 characters.");
+        // A private feed URL would be stored in clear and could be approved as a public source (PrivateFeedUrlGuard).
+        if (PrivateFeedUrlGuard.CarriesFeedToken(request.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
+            throw new QueryValidationException("url", "'url' is a private feed address; it cannot be submitted.");
 
         switch (uri.HostNameType)
         {

@@ -344,7 +344,10 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
     /// <summary>Moves the given variants into a new application with the same bundle id, in one transaction (spec §8:
     /// distinct mods are never merged merely because bundle ids match). Ingestion keeps routing those variants to the
-    /// new application because it prefers the application that already owns a variant key.</summary>
+    /// new application because it prefers the application that already owns a variant key. The split of a placeholder
+    /// (<c>UnlistedOnly = 1</c>) is a placeholder too: it holds only what Unlisted sources list, so it stays out of every
+    /// public surface, can be no merge target and is adopted (a new creation time) by the first Listed source that lists
+    /// it, as the original would be.</summary>
     public async Task<AdminResult<AdminApplicationView>> SplitAsync(SplitApplicationRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminApplicationView>.Invalid(reasonError);
@@ -372,9 +375,9 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
                 var created = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
                     INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, CategoryLocked,
-                      DisplaySourceId, CreatedAt, UpdatedAt)
+                      DisplaySourceId, CreatedAt, UpdatedAt, UnlistedOnly)
                     VALUES (@CanonicalBundleId, @DeveloperId, @name, @Subtitle, @Description, @IconUrl, @Category, @CategoryLocked,
-                      @DisplaySourceId, @now, @now);
+                      @DisplaySourceId, @now, @now, @UnlistedOnly);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
@@ -390,6 +393,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     // source (a NULL here would make it legacy metadata, shown even when its source lost the right).
                     app.DisplaySourceId,
                     now = now.UtcDateTime,
+                    app.UnlistedOnly,
                 }, tx, cancellationToken: ct));
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Variants SET ApplicationId = @created, UpdatedAt = @now WHERE Id IN @variantIds AND ApplicationId = @id",

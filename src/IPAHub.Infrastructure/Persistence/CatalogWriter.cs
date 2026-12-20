@@ -47,7 +47,10 @@ namespace IPAHub.Infrastructure.Persistence;
 /// read <c>FOR SHARE</c>; a missing or unknown value reads as Unlisted) the writer creates a missing application, variant or
 /// version as a placeholder (<c>UnlistedOnly = 1</c>: the application named by its bundle id, the variant with an empty
 /// label, the version without date, minimum OS, changelog or metadata hash), never changes an existing one (an existing
-/// version only gets its <c>LastSeenAt</c>), runs no display precedence, writes no screenshots, creates no Developers or
+/// version only gets its <c>LastSeenAt</c>; the one exception is a display field it filled for an application while it was
+/// Listed: that is withheld as for any source that is not publishable, <see cref="DisplayPrecedence.Withhold"/>, so its
+/// forced observation after the change repeats what <see cref="SourcePublicationSweep"/> does), runs no display precedence,
+/// writes no screenshots, creates no Developers or
 /// Tags rows and keeps no <c>ApplicationTagSources</c> rows. Its own rows are written as for any source
 /// (<c>VersionSources</c> with eligibility, absence and moderation replay; <c>DownloadLinks</c>), and what it states is kept
 /// with them: per variant in <c>SourceListingMetadata</c>, per version in the <c>Stated*</c> columns of its
@@ -274,8 +277,12 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 var appId = found.AppId;
                 if (unlisted)
                 {
-                    // Never a display change, whoever supplied it.
+                    // Never a display change, whoever supplied it, except that a field this source filled while it was Listed
+                    // stops being published (DisplayPrecedence.Withhold, as for any source that is not publishable). The sweep
+                    // after the visibility change does the same, but only once and at best effort: this observation, forced by
+                    // the change and queued with it, makes it durable.
                     displayMode[appId] = DisplayMode.None;
+                    if (await WithholdOwnFieldsAsync(c, tx, found, sourceId, ct)) n.DisplayChanges++;
                     continue;
                 }
 
@@ -651,6 +658,47 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         if (n.Changed) await BumpRevisionAsync(c, tx, now, ct);
         return n;
     }
+
+    /// <summary>
+    /// For an Unlisted observer: when it supplied one of the application's tracked display fields (subtitle, description,
+    /// icon, developer, category) under another, publishable provider, the stored display without the values whose own
+    /// source is not publishable now (<see cref="DisplayPrecedence.Withhold"/>, the rule of every observation and of
+    /// <see cref="SourcePublicationSweep"/>). True when it changed something. Nothing else of the display changes.
+    /// </summary>
+    private static async Task<bool> WithholdOwnFieldsAsync(MySqlConnection c, MySqlTransaction tx, FoundApp found, long sourceId, CancellationToken ct)
+    {
+        var current = found.Current;
+        var fieldSuppliers = DisplayPrecedence.FieldSuppliers(current);
+        if (!found.ProviderPublishable || !fieldSuppliers.Contains(sourceId)) return false;
+        var suppliers = await SourcesPublishableAsync(c, tx, fieldSuppliers, ct);
+        var kept = DisplayPrecedence.Withhold(current, true, id => id == current.DisplaySourceId || suppliers.GetValueOrDefault(id));
+        if (kept == current) return false;
+        await WriteTrackedFieldsAsync(c, tx, found.AppId, kept, ct);
+        return true;
+    }
+
+    /// <summary>Writes the tracked display fields of <paramref name="display"/> (subtitle, description, icon, developer,
+    /// category and the source of each) to application <paramref name="appId"/>; name and provider are left alone.</summary>
+    internal static Task WriteTrackedFieldsAsync(MySqlConnection c, MySqlTransaction tx, long appId, AppDisplay display, CancellationToken ct) =>
+        c.ExecuteAsync(new CommandDefinition("""
+            UPDATE Applications SET Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl, DeveloperId = @DeveloperId,
+              Category = @Category, SubtitleSourceId = @SubtitleSourceId, DescriptionSourceId = @DescriptionSourceId,
+              IconSourceId = @IconSourceId, DeveloperSourceId = @DeveloperSourceId, CategorySourceId = @CategorySourceId
+            WHERE Id = @appId
+            """, new
+        {
+            display.Subtitle,
+            display.Description,
+            display.IconUrl,
+            display.DeveloperId,
+            Category = display.Category.ToString(),
+            display.SubtitleSourceId,
+            display.DescriptionSourceId,
+            display.IconSourceId,
+            display.DeveloperSourceId,
+            display.CategorySourceId,
+            appId,
+        }, tx, cancellationToken: ct));
 
     private static DateTime? Max(DateTime? a, DateTime? b) => a is null ? b : b is null ? a : a > b ? a : b;
 

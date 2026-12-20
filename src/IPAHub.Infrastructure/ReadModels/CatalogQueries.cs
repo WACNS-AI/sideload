@@ -524,11 +524,14 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// <summary>The ids of the applications an exact bundle-ID search (<c>@bundle</c>) finds: those with that bundle ID,
     /// and the application each merged application with that bundle ID is listed under (the end of its merge chain,
     /// <see cref="PublishedFilter.ListedUnder"/>; a cyclic or too long chain finds nothing). Both read
-    /// <c>IX_Applications_Bundle</c>; the chain is primary-key lookups.</summary>
+    /// <c>IX_Applications_Bundle</c>; the chain is primary-key lookups. A merged placeholder (<c>UnlistedOnly = 1</c>; an
+    /// admin may merge one into a public application) finds nothing: its bundle id is one only Unlisted sources list, so a
+    /// search for it answers as for a bundle id that does not exist. (An unmerged placeholder is found here and dropped by
+    /// the published predicate.)</summary>
     internal static readonly string BundleCandidatesSql =
         "SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle " +
         $"UNION SELECT {PublishedFilter.ListedUnder("bm_")} FROM Applications m3 {PublishedFilter.ListedUnderJoins("m3.Id", "bm_")} " +
-        "WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL";
+        "WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL AND m3.UnlistedOnly = 0";
 
     /// <summary>Application alias <paramref name="app"/> is found by the exact bundle ID <c>@bundle</c>: its own, or that
     /// of an application merged into it (<see cref="BundleCandidatesSql"/>).</summary>
@@ -711,7 +714,10 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// The published application a merged application is listed under, for the redirect of GET /apps/{id}: the end of
     /// its merge chain (<see cref="PublishedFilter.ListedUnder"/>, the rule of <see cref="ApplicationMerges.Resolve"/>)
     /// when that application is published. Null when <paramref name="id"/> does not exist, is not merged, its chain is
-    /// cyclic or too long, or the application at its end is not published. Primary-key lookups only.
+    /// cyclic or too long, or the application at its end is not published. Also null for a placeholder
+    /// (<c>UnlistedOnly = 1</c>) merged into a public application: its id answers 404 like an id that never existed, never a
+    /// redirect that tells it is an application of an unlisted catalog and which public application it equals.
+    /// Primary-key lookups only.
     /// </summary>
     public Task<long?> GetMergeTargetAsync(long id, CancellationToken ct) =>
         ReadAsync(async (c, tx) => await c.ExecuteScalarAsync<long?>(new CommandDefinition(MergeTargetSql, new { id, grace = Grace() }, tx,
@@ -720,7 +726,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     internal static readonly string MergeTargetSql =
         $"SELECT a.Id FROM Applications m {PublishedFilter.ListedUnderJoins("m.Id", "rd_")} " +
         $"JOIN Applications a ON a.Id = {PublishedFilter.ListedUnder("rd_")} " +
-        $"WHERE m.Id = @id AND m.MergedIntoId IS NOT NULL AND {PublishedFilter.AppPublished("a")}";
+        $"WHERE m.Id = @id AND m.MergedIntoId IS NOT NULL AND m.UnlistedOnly = 0 AND {PublishedFilter.AppPublished("a")}";
 
     /// <summary>Screenshots shown publicly: those stored from a source that publishes a listing of this application (spec
     /// §10, §12: published data only). Rows without a source were not written by ingestion and are kept.</summary>

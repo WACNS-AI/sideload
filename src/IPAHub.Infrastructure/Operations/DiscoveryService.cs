@@ -93,7 +93,9 @@ public sealed class DiscoveryService(
         var skipped = 0;
         foreach (var raw in linked)
         {
-            if (!UrlCanonicalizer.TryCanonicalize(raw, out var canonical, allowHttp))
+            // A private feed URL (PrivateFeedUrlGuard) is never a candidate: the token would be stored in clear.
+            if (!UrlCanonicalizer.TryCanonicalize(raw, out var canonical, allowHttp)
+                || PrivateFeedUrlGuard.CarriesFeedToken(raw) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
             {
                 skipped++;
                 continue;

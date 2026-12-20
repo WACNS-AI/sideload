@@ -36,7 +36,7 @@ public class ReadModelSqlTests
             var (sql, p) = AppList(AppListQuery.Parse(q: q, searchRequired: true));
             Assert.Contains("SELECT m2.Id FROM Applications m2 WHERE m2.CanonicalBundleId = @bundle UNION SELECT (CASE WHEN bm_o.MergedIntoId IS NULL", sql);
             Assert.Contains("FROM Applications m3 JOIN Applications bm_o ON bm_o.Id = m3.Id", sql);
-            Assert.Contains("WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL) m JOIN Applications a ON a.Id = m.Id", sql);
+            Assert.Contains("WHERE m3.CanonicalBundleId = @bundle AND m3.MergedIntoId IS NOT NULL AND m3.UnlistedOnly = 0) m JOIN Applications a ON a.Id = m.Id", sql);
             Assert.DoesNotContain(" OR a.CanonicalBundleId", sql);
             Assert.Equal(q, p.Get<string>("bundle"));
         }

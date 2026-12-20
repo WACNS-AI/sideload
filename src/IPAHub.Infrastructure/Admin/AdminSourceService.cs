@@ -112,6 +112,8 @@ public sealed class AdminSourceService(
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
         if (!UrlCanonicalizer.TryCanonicalize(req.Url, out var canonical, fetcher.Value.AllowHttp))
             return AdminResult<AdminSourceDto>.Invalid("The URL must be an absolute https URL without user info.");
+        if (PrivateFeedUrlGuard.CarriesFeedToken(req.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
+            return AdminResult<AdminSourceDto>.Invalid(PrivateFeedUrlGuard.Refusal);
         var format = SourceFormat.Unknown;
         if (!string.IsNullOrWhiteSpace(req.Format) && !AdminValidation.TryParseName(req.Format, out format))
             return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
@@ -312,7 +314,9 @@ public sealed class AdminSourceService(
         // What the source supplied under its old visibility is re-evaluated now rather than at its next observation: the
         // display fields it filled under another provider and its published tags (SourcePublicationSweep). After the commit,
         // never inside the transaction (the sweep locks bundle ids first, as the writer does). The change is committed
-        // either way; a failed sweep is repeated in effect by the next observation, which applies the same rule.
+        // either way. A failed or lost sweep (an error, a restart) is repeated in effect by the observation the change
+        // queued above, inside its transaction: it applies the document again (the parse fingerprint is gone), and the
+        // writer then withholds the display fields an Unlisted source filled and removes its tags, as the sweep would.
         if (visibilityChanged)
         {
             try
@@ -565,6 +569,9 @@ public sealed class AdminSourceService(
                     throw AdminRejection.Conflict($"Candidate {id} is {cand.State}; only a candidate awaiting review can be approved.");
                 if (!UrlCanonicalizer.TryCanonicalize(cand.Url, out var canonical, fetcher.Value.AllowHttp))
                     throw AdminRejection.Conflict("The candidate URL is not an acceptable source URL.");
+                // A candidate stored before submissions and discovery refused private feed URLs.
+                if (PrivateFeedUrlGuard.CarriesFeedToken(cand.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
+                    throw AdminRejection.Conflict(PrivateFeedUrlGuard.Refusal);
                 var hash = UrlCanonicalizer.Hash(canonical);
                 var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
                     SELECT Id FROM Sources WHERE UrlHash = @hash
