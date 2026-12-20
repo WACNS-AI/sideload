@@ -29,13 +29,14 @@ public sealed class QualityService(Db db, ICatalogState catalog, TimeProvider cl
             cancellationToken: ct))).ToList();
         if (sources.Count == 0) return new QualityRunResult(0, 0, 0, false);
 
-        var fetches = (await c.QueryAsync<(long SourceId, int Total, int Successful, int ContentOk, int Rejected)>(new CommandDefinition("""
-            SELECT SourceId, COUNT(*),
-                   CAST(SUM(Result IN ('Changed','NotModified','Unchanged')) AS SIGNED),
-                   CAST(SUM(Result IN ('Changed','Unchanged')) AS SIGNED),
-                   CAST(SUM(Result = 'Rejected') AS SIGNED)
-            FROM SourceFetchHistory WHERE StartedAt >= @since AND StartedAt <= @now
-            GROUP BY SourceId
+        var fetches = (await c.QueryAsync<(long SourceId, int Total, int Successful, int ContentOk, int Rejected)>(new CommandDefinition($"""
+            SELECT h.SourceId, COUNT(*),
+                   CAST(SUM(h.Result IN ('Changed','NotModified','Unchanged')) AS SIGNED),
+                   CAST(SUM(h.Result IN ('Changed','Unchanged')) AS SIGNED),
+                   CAST(SUM(h.Result = 'Rejected') AS SIGNED)
+            FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+            WHERE h.StartedAt >= @since AND h.StartedAt <= @now AND {IPAHub.Infrastructure.ReadModels.SourceQueries.ListedSinceCutoff}
+            GROUP BY h.SourceId
             """, new { since, now = now.UtcDateTime }, cancellationToken: ct)))
             .ToDictionary(r => r.SourceId, r => new FetchStats(r.Total, r.Successful, r.ContentOk, r.Rejected));
 

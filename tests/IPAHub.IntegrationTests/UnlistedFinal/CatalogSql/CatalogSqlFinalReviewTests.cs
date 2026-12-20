@@ -360,6 +360,40 @@ public sealed class CatalogSqlFinalReviewTests(MySqlFixture db) : IClassFixture<
         Assert.Equal(now, detail.CreatedAt.UtcDateTime);
     }
 
+    [MySqlFact]
+    public async Task A_fetch_that_started_while_unlisted_and_finished_after_relisting_is_not_public_history()
+    {
+        var source = await _seed.SourceAsync(SourceVisibility.Unlisted, name: "Late fetch " + Guid.NewGuid().ToString("N")[..8]);
+        // Wall-clock times: the host reads the 7-day availability window from the real clock.
+        var wall = DateTime.UtcNow;
+        var started = Micro(wall.AddMinutes(-2));
+        var listedAt = Micro(wall.AddMinutes(-1));
+        var after = Micro(wall.AddSeconds(-10));
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        await using (var tx = await c.BeginTransactionAsync())
+        {
+            await c.ExecuteAsync("SELECT Id FROM Sources WHERE Id = @id FOR UPDATE", new { id = source.Id }, tx);
+            await SourceVisibilityTransitions.ApplyAsync(c, tx, source.Id, SourceVisibility.Unlisted, SourceVisibility.Listed, listedAt, CancellationToken.None);
+            await tx.CommitAsync();
+        }
+
+        // The fetch that was running during the transition records its row afterwards, with its original start time.
+        await _seed.ExecAsync("""
+            INSERT INTO SourceFetchHistory (SourceId, StartedAt, DurationMs, HttpStatus, Result, Bytes, EntryCount)
+            VALUES (@id, @started, 10, 200, 'Changed', 4321, 1), (@id, @after, 10, 200, 'Unchanged', 4321, 1)
+            """, new { id = source.Id, started, after });
+
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var health = await ApiSeed.GetAsync<SourceHealthDto>(client, $"/api/v1/sources/{Text(source.Id)}/health");
+        var sample = Assert.Single(health.Recent);
+        Assert.Equal(after, sample.StartedAt.UtcDateTime);
+        Assert.Equal(1, health.Samples);
+        Assert.True(listedAt < after);
+    }
+
+    private static DateTime Micro(DateTime t) => new(t.Ticks - t.Ticks % 10, DateTimeKind.Utc);
+
     // ------------------------------------------------------------------ a private feed URL as a source
 
     [MySqlFact]

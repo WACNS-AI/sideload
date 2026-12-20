@@ -323,20 +323,28 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         }, ct);
     }
 
+    /// <summary>Fetch history from before a source was last made Listed is never public. The transition deletes those rows,
+    /// but a fetch that started while the source was Unlisted can finish (and record its row with its original start time)
+    /// after the transition committed, so the cutoff is applied where history is read as well.</summary>
+    internal const string ListedSinceCutoff = "(s.ListedSince IS NULL OR h.StartedAt >= s.ListedSince)";
+
     /// <summary>The last <see cref="HealthSamples"/> fetches and the share of successful fetches over the last 7 days
     /// (null when there were none). Error messages are not exposed, only stable error codes.</summary>
     public Task<SourceHealthDto?> GetHealthAsync(long id, DateTimeOffset now, CancellationToken ct) =>
         catalog.ReadAsync(async (c, tx) =>
         {
             if (await FindAsync(c, tx, id, ct) is null) return null;
-            var recent = (await c.QueryAsync<FetchRow>(new CommandDefinition("""
-                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount FROM SourceFetchHistory
-                WHERE SourceId = @id ORDER BY StartedAt DESC, Id DESC LIMIT @take
+            var recent = (await c.QueryAsync<FetchRow>(new CommandDefinition($"""
+                SELECT h.StartedAt, h.DurationMs, h.HttpStatus, h.Result, h.Bytes, h.ErrorCode, h.EntryCount
+                FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+                WHERE h.SourceId = @id AND {ListedSinceCutoff}
+                ORDER BY h.StartedAt DESC, h.Id DESC LIMIT @take
                 """, new { id, take = HealthSamples }, tx, cancellationToken: ct))).ToList();
             var ok = new[] { nameof(FetchOutcome.Changed), nameof(FetchOutcome.NotModified), nameof(FetchOutcome.Unchanged) };
-            var a = await c.QuerySingleAsync<AvailabilityRow>(new CommandDefinition("""
-                SELECT COUNT(*) AS Total, CAST(COALESCE(SUM(Result IN @ok), 0) AS SIGNED) AS Ok FROM SourceFetchHistory
-                WHERE SourceId = @id AND StartedAt >= @since
+            var a = await c.QuerySingleAsync<AvailabilityRow>(new CommandDefinition($"""
+                SELECT COUNT(*) AS Total, CAST(COALESCE(SUM(h.Result IN @ok), 0) AS SIGNED) AS Ok
+                FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+                WHERE h.SourceId = @id AND h.StartedAt >= @since AND {ListedSinceCutoff}
                 """, new { id, ok, since = (now - AvailabilityWindow).UtcDateTime }, tx, cancellationToken: ct));
             double? availability = a.Total == 0 ? null : Math.Round(100.0 * a.Ok / a.Total, 1);
             return (SourceHealthDto?)new SourceHealthDto(id, availability, (int)a.Total,
