@@ -1,5 +1,8 @@
-/* Admin sources (spec §13): search, filters, badges, bulk actions with a previewed count, per-source panel, and the
-   adapter settings (SettingsJson, keys C.sourceSettingsKeys) that GitHub releases sources need. */
+/* Admin sources (spec §13): search, filters, badges, bulk actions with a previewed count, per-source panel, the
+   adapter settings (SettingsJson, keys C.sourceSettingsKeys) that GitHub releases sources need, and the visibility of a
+   source with the private feed address of an unlisted one (docs/design/unlisted-sources.md, section 9).
+   Admin scripts and pages are cached for up to an hour without a release token, so this script may run with an older
+   contract.js or sources.html: every new list has a fallback and every new element is created here when it is missing. */
 (function (IH, $, window) {
   'use strict';
   var h = IH.h;
@@ -82,6 +85,91 @@
     return IH.definitionList(keys.map(function (k) { return [k, k === 'iconUrl' ? IH.urlText(String(obj[k])) : String(obj[k])]; }));
   }
 
+  // ------------------------------------------------ visibility (SourceVisibilities)
+
+  var LISTED = 'Listed';
+  var UNLISTED = 'Unlisted';
+  var visibilities = C.sourceVisibilities || [LISTED, UNLISTED];
+  var visibilityLabels = {
+    Listed: 'Listed: shown on the public site and feeds when its rights allow it',
+    Unlisted: 'Unlisted: never shown publicly; exported only through its private feed address'
+  };
+  var visibilityChoices = visibilities.map(function (v) { return { value: v, label: visibilityLabels[v] || v }; });
+  /** What an edit that changes the visibility does (shown in the confirmation and under the select). */
+  var visibilityConsequence = {
+    Unlisted: 'Leaves the public site and feeds now; public files follow at the next publication, which is queued.',
+    Listed: 'Revokes the private feed address. Its apps appear publicly after the next successful fetch.'
+  };
+
+  /** A missing visibility (an older server) is Listed, the column default. */
+  function visibilityOf(s) { return s && s.visibility === UNLISTED ? UNLISTED : LISTED; }
+
+  function unlistedBadge() {
+    // ih-badge-secondary styles it with an admin.css cached from before ih-badge-unlisted existed.
+    return h('span', { 'class': 'badge ih-badge ih-badge-secondary ih-badge-unlisted', title: 'Never shown publicly', text: 'Unlisted' });
+  }
+
+  /** PublicationPolicy.SourceMeetsRightsRule: until it holds, the private feed address answers 404. */
+  var ruleStatuses = C.rightsRuleStatuses || ['Active', 'Degraded', 'Offline'];
+  var ruleExcludedTrust = C.rightsRuleExcludedTrust || ['Quarantined', 'Blocked'];
+  var rulePermitted = C.rightsRulePermitted || 'Permitted';
+  function meetsRightsRule(s) {
+    return ruleStatuses.indexOf(s.status) >= 0 && ruleExcludedTrust.indexOf(s.trust) < 0 && s.rights === rulePermitted;
+  }
+
+  // ------------------------------------------------ private feed addresses (PrivateFeedRoutes)
+
+  /* The same names as contract.js; used while a browser still holds an older cached contract.js without them. */
+  var installerNames = C.installerNames || {
+    altstore: 'AltStore', sidestore: 'SideStore', livecontainer: 'LiveContainer', feather: 'Feather', esign: 'ESign',
+    ksign: 'KSign', scarlet: 'Scarlet'
+  };
+  function installerName(key) { return installerNames[key] || String(key); }
+
+  /** The start every add link of an installer has (PrivateFeedRoutes.AddLink): AltStore, SideStore and LiveContainer take
+      the percent-encoded feed URL, Feather and KSign the raw one. ESign and Scarlet have none (copy only). The feed URL
+      itself may be http or https (it is built from Publication:BaseUrl): only the installer scheme is checked here. */
+  var addLinkStarts = {
+    altstore: 'altstore://source?url=http',
+    sidestore: 'sidestore://source?url=http',
+    livecontainer: 'livecontainer://source?url=http',
+    feather: 'feather://source/http',
+    ksign: 'ksign://source/http'
+  };
+
+  /** The server's add link as it is, or null when it is not one of the known installer schemes (IH.h would turn these
+      schemes into "#", so the href is set directly, and only after this check). */
+  function safeAddLink(installer, link) {
+    var start = Object.prototype.hasOwnProperty.call(addLinkStarts, installer) ? addLinkStarts[installer] : null;
+    if (!start || typeof link !== 'string' || link.indexOf(start) !== 0 || /[\s"'<>\\]/.test(link)) return null;
+    return link;
+  }
+
+  /** Copies an input's value (the same clipboard path and fallback as IH.showSecretOnce). */
+  function copyValue(input, status) {
+    var manual = 'The address is selected; press Ctrl+C or Cmd+C.';
+    var clip = window.navigator ? window.navigator.clipboard : null;
+    if (clip && clip.writeText) {
+      clip.writeText(input.value).then(function () { status.textContent = 'Copied to the clipboard.'; },
+        function () { input.select(); status.textContent = 'Copy failed. ' + manual; });
+    } else { input.select(); status.textContent = manual; }
+  }
+
+  /** The Visibility filter: shown when the page has it, created when an older sources.html does not. */
+  function visibilityFilter(form) {
+    if (!form) return null;
+    var sel = IH.byId('f-visibility');
+    if (!sel) {
+      sel = h('select', { id: 'f-visibility', name: 'visibility', 'class': 'form-select' });
+      var wrap = h('div', { 'class': 'ih-filter', id: 'f-visibility-wrap' }, h('label', { 'for': 'f-visibility', text: 'Visibility' }), sel);
+      var actions = form.querySelector('.ih-filter-actions');
+      if (actions && actions.parentNode) actions.parentNode.insertBefore(wrap, actions); else form.appendChild(wrap);
+    }
+    var shown = IH.byId('f-visibility-wrap');
+    if (shown) shown.hidden = false;
+    return sel;
+  }
+
   IH.page({
     id: 'sources',
     policy: 'read',
@@ -98,6 +186,11 @@
       IH.fillSelect(IH.byId('f-trust'), C.trustStates, { anyLabel: 'Any trust', selected: params.get('trust') || '' });
       IH.fillSelect(IH.byId('f-rights'), C.rightsStates, { anyLabel: 'Any rights', selected: params.get('rights') || '' });
       IH.byId('f-q').value = params.get('q') || '';
+      var visibilitySel = visibilityFilter(form);
+      if (visibilitySel) IH.fillSelect(visibilitySel, visibilities, { anyLabel: 'All', selected: params.get('visibility') || '' });
+      var canManageFeed = IH.can('owner');
+      /** The one-time block of new feed addresses: { node, inputs } while it is shown, else null. In memory only. */
+      var feedOnce = null;
 
       var bulkBar = IH.byId('bulk-bar');
       var bulkAction = IH.byId('bulk-action');
@@ -118,7 +211,7 @@
 
       function filters() {
         var v = IH.formValues(form);
-        return { q: v.q, status: v.status, trust: v.trust, rights: v.rights };
+        return { q: v.q, status: v.status, trust: v.trust, rights: v.rights, visibility: v.visibility };
       }
 
       function renderTable(items) {
@@ -145,7 +238,7 @@
           { header: 'Source', rowHeader: true, className: 'ih-cell-wrap', render: function (s) {
             var open = h('button', { type: 'button', 'class': 'btn btn-link p-0 text-start fw-semibold', text: s.name || ('Source #' + s.id), 'aria-haspopup': 'dialog' });
             $(open).on('click', function () { openPanel(s.id); });
-            return h('div', null, open, h('div', null, IH.urlText(s.url)));
+            return h('div', null, open, visibilityOf(s) === UNLISTED ? [' ', unlistedBadge()] : null, h('div', null, IH.urlText(s.url)));
           } },
           { header: 'Status', render: function (s) { return IH.badge(s.status); } },
           { header: 'Trust', render: function (s) { return IH.badge(s.trust); } },
@@ -164,6 +257,7 @@
         noun: 'Sources',
         emptyText: 'No sources match these filters.',
         fetch: function (cursor) {
+          dropFeedOnce();
           var q = filters();
           q.cursor = cursor;
           q.limit = C.pageLimit;
@@ -230,7 +324,9 @@
           { name: 'url', label: 'Repository URL', type: 'url', required: true, placeholder: 'https://', autocomplete: 'off', spellcheck: false,
             validate: function (v) { return /^https:\/\/[^\s]+$/i.test(v) ? null : 'Enter an https:// URL.'; } },
           { name: 'name', label: 'Source name', maxLength: C.nameMaxLength },
-          { name: 'format', label: 'Format', type: 'select', options: C.sourceFormats, placeholderOption: 'Detect automatically' }
+          { name: 'format', label: 'Format', type: 'select', options: C.sourceFormats, placeholderOption: 'Detect automatically' },
+          { name: 'visibility', label: 'Visibility', type: 'select', required: true, options: visibilityChoices, value: LISTED,
+            help: 'An unlisted source is held to the same rights rule but never appears on a public surface. An owner creates its private feed address in the source panel.' }
         ];
         settingsFields.forEach(function (f) {
           fields.push({
@@ -269,7 +365,7 @@
               var obj = settingsObject(raw);
               settingsJson = Object.keys(obj).length ? JSON.stringify(obj) : null;
             }
-            return IH.api('POST', '/admin/sources', { body: { url: v.url, name: v.name || null, format: v.format || null, reason: v.reason, settingsJson: settingsJson } });
+            return IH.api('POST', '/admin/sources', { body: { url: v.url, name: v.name || null, format: v.format || null, reason: v.reason, settingsJson: settingsJson, visibility: v.visibility || LISTED } });
           }
         }).then(function (s) {
           if (!s) return;
@@ -285,8 +381,11 @@
       var panelTitle = IH.byId('source-panel-title');
       var panel = new window.bootstrap.Offcanvas(panelEl);
       var panelSeq = 0;
+      // Closing the panel discards the one-time feed addresses.
+      $(panelEl).on('hidden.bs.offcanvas', function () { dropFeedOnce(); });
 
       function openPanel(id) {
+        dropFeedOnce();
         var my = ++panelSeq;
         panelTitle.textContent = 'Source #' + id;
         IH.replace(panelBody, IH.loadingNode('Loading source…'));
@@ -301,6 +400,7 @@
       }
 
       function renderPanel(s) {
+        dropFeedOnce();
         panelTitle.textContent = s.name || ('Source #' + s.id);
         var actions = h('div', { 'class': 'ih-actions mb-3' });
         if (canOperate) {
@@ -319,6 +419,7 @@
             ['Trust', IH.badge(s.trust)],
             ['Rights', IH.badge(s.rights)],
             ['Rights evidence', IH.isBlank(s.rightsEvidence) ? null : IH.preText(s.rightsEvidence)],
+            ['Visibility', visibilityOf(s) === UNLISTED ? unlistedBadge() : LISTED],
             ['Format', s.format],
             ['Activity tier', IH.humanize(s.activityTier)],
             ['Poll override', IH.isBlank(s.pollOverrideMinutes) ? 'None (adaptive polling)' : s.pollOverrideMinutes + ' minutes'],
@@ -332,6 +433,7 @@
             ['Added', IH.fmtDate(s.createdAt)],
             ['Adapter settings', settingsSummary(s.settingsJson)]
           ]),
+          visibilityOf(s) === UNLISTED ? feedPanel(s) : null,
           canOperate ? editForm(s) : null,
           h('h3', { text: 'Fetch history' }),
           history);
@@ -440,6 +542,11 @@
         var evidence = h('textarea', { 'class': 'form-control', rows: '3', maxlength: '2000' });
         evidence.value = s.rightsEvidence || '';
         var format = IH.fillSelect(h('select', { 'class': 'form-select' }), C.sourceFormats, { selected: s.format });
+        var visibility = IH.fillSelect(h('select', { 'class': 'form-select' }), visibilityChoices, { selected: visibilityOf(s) });
+        var visibilityNote = h('div', { 'class': 'form-text fw-semibold', role: 'status', 'aria-live': 'polite' });
+        $(visibility).on('change', function () {
+          visibilityNote.textContent = visibility.value !== visibilityOf(s) ? (visibilityConsequence[visibility.value] || '') : '';
+        });
         var poll = h('input', { 'class': 'form-control', type: 'number', min: String(C.pollOverrideMin), max: String(C.pollOverrideMax), step: '1', inputmode: 'numeric', value: IH.isBlank(s.pollOverrideMinutes) ? '' : String(s.pollOverrideMinutes) });
         var currentSettings = parseSettings(s.settingsJson);
         var settingInputs = {};
@@ -482,6 +589,8 @@
             h('div', { 'class': 'col-sm-4' }, field('trust', 'Trust', trust)),
             h('div', { 'class': 'col-sm-4' }, field('rights', 'Rights', rights))),
           field('rightsEvidence', 'Rights evidence', evidence, 'Where permission to list this source comes from (a link, a message, a license). Required in practice for Permitted.'),
+          field('visibility', 'Visibility', visibility, 'Unlisted sources are held to the same rights rule, are never shown publicly, and export only through their private feed address.'),
+          visibilityNote,
           field('format', 'Format', format),
           settingsBox,
           field('pollOverrideMinutes', 'Poll interval override (minutes)', poll, 'Leave empty to keep the current setting. ' + C.pollOverrideMin + ' to ' + C.pollOverrideMax + ' minutes.'),
@@ -495,7 +604,7 @@
           IH.clear(problem);
           var body = {
             name: null, status: null, trust: null, rights: null, rightsEvidence: null, format: null,
-            pollOverrideMinutes: null, clearPollOverride: null, reason: String(reason.value).trim(), settingsJson: null
+            pollOverrideMinutes: null, clearPollOverride: null, reason: String(reason.value).trim(), settingsJson: null, visibility: null
           };
           var changes = [];
           var nameV = String(name.value).trim();
@@ -506,6 +615,7 @@
           var ev2 = String(evidence.value).trim();
           if (ev2 !== (s.rightsEvidence || '')) { body.rightsEvidence = ev2; changes.push('rights evidence'); }
           if (format.value !== s.format) { body.format = format.value; changes.push('format'); }
+          if (visibility.value !== visibilityOf(s)) { body.visibility = visibility.value; changes.push('visibility ' + visibilityOf(s) + ' → ' + visibility.value); }
           if (clearPoll.checked) {
             if (!IH.isBlank(s.pollOverrideMinutes)) { body.clearPollOverride = true; changes.push('poll override removed'); }
           } else if (String(poll.value).trim() !== '') {
@@ -555,11 +665,13 @@
             if (updated && typeof updated === 'object' && updated.id) renderPanel(updated); else openPanel(s.id);
             list.refresh();
           }
-          if (destructive) {
+          var visibilityEffect = body.visibility ? visibilityConsequence[body.visibility] || null : null;
+          if (destructive || visibilityEffect) {
             IH.confirmAction({
               title: 'Confirm changes to ' + (s.name || 'source #' + s.id),
               what: 'You are changing: ' + changes.join('; ') + '.',
-              consequence: 'Listings from this source stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted.',
+              consequence: [visibilityEffect, destructive ? 'Listings from this source stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted.' : null]
+                .filter(Boolean).join(' '),
               confirmLabel: 'Save changes',
               reasonValue: body.reason,
               onConfirm: function (v) { body.reason = v.reason; return send(); }
@@ -570,6 +682,130 @@
           send().then(done, function (err) { IH.replace(problem, IH.problemNode(err)); }).then(function () { save.disabled = false; });
         });
         return formEl;
+      }
+
+      // ------------------------------------------------ private feed panel (unlisted sources only)
+
+      /** Removes the one-time block of feed addresses and blanks its fields. Runs when the panel closes, another source is
+          opened, the panel is redrawn, the list loads, or Done is pressed. */
+      function dropFeedOnce() {
+        if (!feedOnce) return;
+        feedOnce.inputs.forEach(function (input) { input.value = ''; });
+        if (feedOnce.node.parentNode) feedOnce.node.parentNode.removeChild(feedOnce.node);
+        feedOnce = null;
+      }
+
+      function feedPanel(s) {
+        var box = h('section', { id: 'private-feed-panel', 'class': 'ih-card ih-feed-panel mb-3', 'aria-labelledby': 'private-feed-title' });
+        renderFeedPanel(box, s);
+        return box;
+      }
+
+      function renderFeedPanel(box, s) {
+        var feed = s.privateFeed && s.privateFeed.prefix ? s.privateFeed : null;
+        var actions = h('div', { 'class': 'ih-actions' });
+        if (canManageFeed) {
+          var make = feed
+            ? IH.button('Rotate address…', { icon: 'RotateCw', variant: 'btn-outline-danger', onClick: function () { createFeedToken(s, box, true); } })
+            : IH.button('Generate address…', { icon: 'KeyRound', variant: 'btn-primary', onClick: function () { createFeedToken(s, box, false); } });
+          make.id = feed ? 'btn-feed-rotate' : 'btn-feed-generate';
+          actions.appendChild(make);
+        }
+        if (feed && canOperate) {
+          var revoke = IH.button('Revoke address…', { icon: 'Ban', variant: 'btn-outline-danger', onClick: function () { revokeFeedToken(s); } });
+          revoke.id = 'btn-feed-revoke';
+          actions.appendChild(revoke);
+        }
+        IH.replace(box,
+          h('h3', { id: 'private-feed-title', 'class': 'mt-0', text: 'Private feed' }),
+          feed
+            ? h('p', { 'class': 'ih-feed-state' }, 'Address created ', IH.fmtDate(feed.createdAt), ' (token ', h('code', { text: feed.prefix + '…' }),
+              '). It cannot be shown again.')
+            : h('p', { 'class': 'ih-feed-state', text: 'No private feed address yet.' }),
+          meetsRightsRule(s) ? null : h('p', { 'class': 'alert alert-warning', text: 'The address answers 404 until the source is approved with rights Permitted.' }),
+          actions.firstChild ? actions : null);
+      }
+
+      /** Owner only: POST feed-token creates the address, or replaces it when one exists (rotate). */
+      function createFeedToken(s, box, rotate) {
+        var name = s.name || 'source #' + s.id;
+        var my = panelSeq;
+        IH.confirmAction({
+          title: (rotate ? 'Rotate the private feed address of ' : 'Create a private feed address for ') + name,
+          what: rotate ? 'The current address stops working at once for everyone who has it.'
+            : 'Creates a secret address through which installer apps read this source\'s apps.',
+          consequence: 'The new address is shown once, here in the panel. Anyone who has it can use it and pass it on; if it is lost, rotate it.',
+          confirmLabel: rotate ? 'Rotate address' : 'Create address',
+          danger: !!rotate,
+          onConfirm: function (v) { return IH.api('POST', '/admin/sources/' + s.id + '/feed-token', { body: { reason: v.reason } }); }
+        }).then(function (r) {
+          if (!r || typeof r !== 'object') return;
+          if (my !== panelSeq || !window.document.body.contains(box)) {
+            IH.flash('The private feed address of ' + name + ' was ' + (rotate ? 'rotated' : 'created') + ' after its panel closed, so it cannot be shown. Rotate it to get an address you can copy.', 'warning');
+            return;
+          }
+          s.privateFeed = { prefix: r.prefix, createdAt: r.createdAt };
+          renderFeedPanel(box, s);
+          showFeedOnce(box, Array.isArray(r.feeds) ? r.feeds : []);
+          IH.flash(rotate ? 'Private feed address of ' + name + ' rotated. The previous address no longer works.' : 'Private feed address of ' + name + ' created.');
+        });
+      }
+
+      /** Operator: POST feed-token/revoke. The answer is the updated source. */
+      function revokeFeedToken(s) {
+        var name = s.name || 'source #' + s.id;
+        IH.confirmAction({
+          title: 'Revoke the private feed address of ' + name,
+          what: 'The address stops working at once.',
+          consequence: 'The source keeps its listings. An owner can create a new address later.',
+          confirmLabel: 'Revoke address',
+          onConfirm: function (v) { return IH.api('POST', '/admin/sources/' + s.id + '/feed-token/revoke', { body: { reason: v.reason } }); }
+        }).then(function (updated) {
+          if (!updated) return;
+          IH.flash('Private feed address of ' + name + ' revoked.');
+          if (typeof updated === 'object' && updated.id) renderPanel(updated); else openPanel(s.id);
+        });
+      }
+
+      /** The addresses of a new token, one row per installer, shown once: kept only in these fields until dropFeedOnce. */
+      function showFeedOnce(box, feeds) {
+        dropFeedOnce();
+        var inputs = [];
+        var block = h('div', { id: 'private-feed-once', 'class': 'ih-feed-once', role: 'region', 'aria-labelledby': 'private-feed-once-title' },
+          h('p', { id: 'private-feed-once-title', 'class': 'fw-semibold', text: 'Copy these addresses now. They are shown only once.' }));
+        feeds.forEach(function (f) {
+          var key = String(f.installer);
+          var label = installerName(key);
+          var inputId = 'private-feed-url-' + key.replace(/[^a-z0-9-]/gi, '');
+          var input = h('input', { 'class': 'form-control font-monospace', id: inputId, readonly: true, autocomplete: 'off', spellcheck: 'false' });
+          input.value = String(f.url);
+          inputs.push(input);
+          var status = h('div', { 'class': 'form-text', role: 'status', 'aria-live': 'polite' });
+          var copy = IH.button('Copy', { icon: 'Copy', variant: 'btn-outline-primary', className: 'ih-feed-copy', ariaLabel: 'Copy the ' + label + ' address' });
+          $(copy).on('click', function () { copyValue(input, status); });
+          var link = safeAddLink(key, f.addLink);
+          var add = null;
+          if (link) {
+            add = h('a', { 'class': 'btn btn-sm btn-outline-secondary ih-feed-add', rel: 'noreferrer noopener', text: 'Add to ' + label });
+            add.setAttribute('href', link);
+          }
+          block.appendChild(h('div', { 'class': 'ih-feed-row', 'data-installer': key },
+            h('label', { 'class': 'form-label', 'for': inputId, text: label }),
+            h('div', { 'class': 'input-group' }, input, copy),
+            add,
+            status));
+        });
+        var done = IH.button('Done', { variant: 'btn-primary' });
+        $(done).on('click', function () {
+          dropFeedOnce();
+          // The focused button is gone: keep keyboard focus in the panel.
+          var next = box.querySelector('button');
+          if (next) next.focus();
+        });
+        block.appendChild(h('div', { 'class': 'ih-actions' }, done));
+        box.appendChild(block);
+        feedOnce = { node: block, inputs: inputs };
+        if (inputs.length) inputs[0].focus();
       }
 
       updateBulk();
