@@ -84,6 +84,13 @@ public sealed record SourceRecord
     /// <summary>Display prefix of the active private feed token; null: no token. The token and its hash are never on the record.</summary>
     public string? FeedTokenPrefix { get; init; }
     public DateTimeOffset? FeedTokenCreatedAt { get; init; }
+    /// <summary>When the source last became Listed after being Unlisted; null: never relisted. Public answers show no time
+    /// of the source that is earlier (<see cref="SinceListed"/>).</summary>
+    public DateTimeOffset? ListedSince { get; init; }
+
+    /// <summary><paramref name="at"/> as a public answer shows it: null (unknown) while it is earlier than
+    /// <see cref="ListedSince"/>, so no time of the source's unlisted period is published.</summary>
+    public DateTimeOffset? SinceListed(DateTimeOffset? at) => at is { } t && ListedSince is { } since && t < since ? null : at;
 }
 
 public sealed record FetchHistoryRecord(long SourceId, DateTimeOffset StartedAt, int DurationMs, int? HttpStatus, FetchOutcome Result,

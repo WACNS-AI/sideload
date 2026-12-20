@@ -21,7 +21,7 @@ namespace IPAHub.IntegrationTests.UnlistedFinal.CatalogSql;
 /// neither the bundle search nor the merge redirect; a split of a placeholder stays a placeholder; an Unlisted source's
 /// own observation withholds the display fields it filled while Listed (so a lost sweep is repaired); a quick
 /// Unlisted -> Listed -> Unlisted leaves the private feed its rows; relisting hides the unlisted-era link check times,
-/// fetch history and quality; a private feed URL never becomes a candidate or a source.
+/// fetch history, quality and source times; a private feed URL never becomes a candidate or a source.
 /// </summary>
 [Collection(PublicApiCollection.Name)]
 public sealed class CatalogSqlFinalReviewTests(MySqlFixture db) : IClassFixture<MySqlFixture>
@@ -304,6 +304,58 @@ public sealed class CatalogSqlFinalReviewTests(MySqlFixture db) : IClassFixture<
         using var client = factory.CreateClient();
         var health = await ApiSeed.GetAsync<SourceHealthDto>(client, $"/api/v1/sources/{Text(source.Id)}/health");
         Assert.DoesNotContain(health.Recent, s => s.StartedAt.UtcDateTime < now);
+    }
+
+    [MySqlFact]
+    public async Task Relisting_shows_no_unlisted_era_creation_change_success_or_fetch_time_on_the_public_source()
+    {
+        var marker = Guid.NewGuid().ToString("N")[..12];
+        var source = await _seed.SourceAsync(SourceVisibility.Unlisted, name: "Relisted " + marker);
+        var never = await _seed.SourceAsync(SourceVisibility.Listed, name: "Never relisted " + marker);
+        var unlistedEra = _seed.Clock.GetUtcNow().AddDays(-3).UtcDateTime;
+        await _seed.ExecAsync("""
+            UPDATE Sources SET CreatedAt = @unlistedEra, LastChangedAt = @unlistedEra, LastSuccessAt = @unlistedEra,
+              LastFetchAt = @unlistedEra WHERE Id IN @ids
+            """, new { unlistedEra, ids = new[] { source.Id, never.Id } });
+
+        _seed.Clock.Advance(TimeSpan.FromMinutes(1));
+        var now = _seed.Clock.GetUtcNow().UtcDateTime;
+        await TransitionAsync(source.Id, SourceVisibility.Unlisted, SourceVisibility.Listed);
+        Assert.Equal(now, await _seed.ScalarAsync<DateTime?>("SELECT ListedSince FROM Sources WHERE Id = @id", new { id = source.Id }));
+        // The stored values stay as they are (admin views, the offline window and the scheduler read them).
+        Assert.Equal(unlistedEra, await _seed.ScalarAsync<DateTime>("SELECT CreatedAt FROM Sources WHERE Id = @id", new { id = source.Id }));
+
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var detail = await ApiSeed.GetAsync<SourceDetail>(client, $"/api/v1/sources/{Text(source.Id)}");
+        Assert.Equal(now, detail.CreatedAt.UtcDateTime);
+        Assert.Null(detail.Source.LastChangedAt);
+        Assert.Null(detail.Source.LastSuccessAt);
+        Assert.Null(detail.Source.LastFetchAt);
+        var plain = await ApiSeed.GetAsync<SourceDetail>(client, $"/api/v1/sources/{Text(never.Id)}");
+        Assert.Equal(unlistedEra, plain.CreatedAt.UtcDateTime);
+        Assert.Equal(unlistedEra, plain.Source.LastChangedAt?.UtcDateTime);
+        Assert.Equal(unlistedEra, plain.Source.LastSuccessAt?.UtcDateTime);
+
+        // The last-change order uses the value it shows: the relisted source counts as never changed, so it comes last.
+        var page = await ApiSeed.GetAsync<Page<SourceSummary>>(client, $"/api/v1/sources?q={marker}&sort=ChangedDesc");
+        Assert.Equal([never.Id, source.Id], page.Items.Select(i => i.Id));
+        Assert.Null(page.Items[1].LastChangedAt);
+
+        // The published source directory leaves the unlisted-era last success out too.
+        var snapshot = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);
+        Assert.Null(Assert.Single(snapshot.Sources, x => x.Id == source.Id).LastSuccessAt);
+        Assert.Equal(unlistedEra, Assert.Single(snapshot.Sources, x => x.Id == never.Id).LastSuccessAt?.UtcDateTime);
+
+        // Times from after the change are shown again.
+        var later = now.AddMinutes(5);
+        await _seed.ExecAsync("UPDATE Sources SET LastChangedAt = @later, LastSuccessAt = @later, LastFetchAt = @later WHERE Id = @id",
+            new { later, id = source.Id });
+        detail = await ApiSeed.GetAsync<SourceDetail>(client, $"/api/v1/sources/{Text(source.Id)}");
+        Assert.Equal(later, detail.Source.LastChangedAt?.UtcDateTime);
+        Assert.Equal(later, detail.Source.LastSuccessAt?.UtcDateTime);
+        Assert.Equal(later, detail.Source.LastFetchAt?.UtcDateTime);
+        Assert.Equal(now, detail.CreatedAt.UtcDateTime);
     }
 
     // ------------------------------------------------------------------ a private feed URL as a source

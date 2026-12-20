@@ -14,7 +14,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         Id, Name, CanonicalUrl, Format, Status, TrustState, RightsState, RightsEvidence, Description, IconUrl, Website,
         ActivityTier, PollOverrideMinutes, NextRunAt, LastFetchAt, LastSuccessAt, LastChangedAt, ConsecutiveFailures,
         ETag, LastModified, LastContentHash, EntryCount, QualityScore, QualitySamples, ParentSourceId, DiscoveredFrom,
-        CreatedAt, UpdatedAt, Visibility, FeedTokenPrefix, FeedTokenCreatedAt
+        CreatedAt, UpdatedAt, Visibility, FeedTokenPrefix, FeedTokenCreatedAt, ListedSince
         """;
 
     internal sealed class Row
@@ -51,6 +51,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         public string? Visibility { get; set; }
         public string? FeedTokenPrefix { get; set; }
         public DateTime? FeedTokenCreatedAt { get; set; }
+        public DateTime? ListedSince { get; set; }
 
         public SourceRecord ToRecord() => new()
         {
@@ -85,6 +86,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
             Visibility = SourceVisibilityText.Parse(Visibility),
             FeedTokenPrefix = FeedTokenPrefix,
             FeedTokenCreatedAt = Utc(FeedTokenCreatedAt),
+            ListedSince = Utc(ListedSince),
         };
     }
 

@@ -110,7 +110,10 @@ has `UnlistedOnly = 0` for good.
 The private reader prefers the source's own stated values (4.1, last bullet) and its own first-seen time
 (`VersionSources.FirstSeenAt`). Only when no stated row exists yet (the first minutes after a Listed source was made
 Unlisted, before its forced refresh) does it fall back to the shared rows, and then to exactly what the public reader
-would show for that application.
+would show for that application. For a version's release date, minimum OS and changelog this holds field by field: a
+variant with a stated row shows only the source's own values (a NULL stays NULL, the shared value never fills it); a
+variant without one shows the shared `Versions` values only while the public reader publishes that version
+(`PublishedFilter.VersionPublished`), and nothing otherwise.
 
 ### 4.4 Quality score, visibility of apps and versions
 
@@ -176,6 +179,13 @@ after which every request of that network to the route gets 429 until the window
 (so the answer says nothing about a token). All three numbers are configurable (`RateLimits:PrivateFeedPerMinute`,
 `RateLimits:PrivateFeedFailuresPerWindow`, `RateLimits:PrivateFeedFailureWindowMinutes`).
 
+The failed-lookup budget is reserved before the lookup, in one locked step (`PrivateFeedFailureThrottle.TryBeginLookup`):
+a lookup in progress holds one unit of its network's budget until it ends, a 404 then records the failure and a 200 (or
+an error) gives the unit back. So concurrent wrong guesses never get more lookups than the budget. The cost: a network's
+concurrent lookups are capped at its remaining budget, and a request with a valid token can get the 429 with
+`Retry-After: 1` while other lookups from the same network are running. Once the budget is used up, `Retry-After` is
+the time until the window ends.
+
 ## 7. Token lifecycle (D4)
 
 - Format: `ihf_` + 64 lower-case hex characters (32 bytes from the system CSPRNG). Hex, not base64url: AltStore and
@@ -196,9 +206,14 @@ after which every request of that network to the route gets 429 until the window
 
 In the admin transaction: `Visibility = Unlisted`; the catalog revision is bumped and marked dirty; an **immediate
 publication** is queued (as a takedown does); the source's parse fingerprint is deleted and a fetch is queued, so the
-next fetch re-applies the document even if it is unchanged and writes the stated metadata. After the commit the
-existing `SourcePublicationSweep` runs for the source: display fields it filled under another provider are dropped,
-and published tags are reconciled.
+next fetch re-applies the document even if it is unchanged and writes the stated metadata. When the source's rights are
+`Permitted`, its `PendingReview` listing rows become `Eligible` (the writer's promotion; nothing of it is public now),
+so an Unlisted -> Listed -> Unlisted round trip before the forced observation does not leave the private feed empty;
+`Excluded` and `TakenDown` rows are untouched and other rights keep the rows held. After the commit the existing
+`SourcePublicationSweep` runs for the source: display fields it filled under another provider are dropped, and
+published tags are reconciled. The sweep is best effort; the forced observation repeats it durably, because the writer's
+Unlisted branch withholds the display fields the observing source filled under a publishable provider
+(`DisplayPrecedence.Withhold`, the sweep's rule) and removes its tags.
 
 Effect: the public API hides the source and the apps only it lists at once (live SQL; revision-keyed caches are
 invalidated). The static editions, `/sources.json` and `/custom` follow at the queued publication. The previous
@@ -218,6 +233,15 @@ observation applies them**: the writer first adopts the placeholders (real names
 only then promotes the rows to `Eligible`, in the same transaction per batch. If the source cannot be fetched, its
 listings stay unpublished until it can. Granting rights never promotes a row whose application, variant or version is
 still a placeholder.
+
+Nothing about the unlisted period is published afterwards: the `FirstSeenAt` of its `VersionSources` and
+`DownloadLinks` rows becomes the time of the change; its links' `LastCheckedAt` is cleared and `NextCheckAt` set to now
+(state kept); its `SourceFetchHistory` rows started before the change are deleted (the admin fetch log of that period
+goes too) and `QualityScore`/`QualitySamples` reset; `Sources.ListedSince` (migration 0170) is set to the time of the
+change. The public source answers (`SourceQueries`) report `createdAt` as `ListedSince` when that is later and
+`lastChangedAt`, `lastSuccessAt` and `lastFetchAt` as null while they are earlier, and the change-date order uses the
+same value; the published source directory leaves out a `lastSuccessAt` earlier than it. The stored columns are kept
+for the admin views, the offline window and the scheduler.
 
 ## 9. Admin (D7)
 
@@ -247,8 +271,9 @@ tolerates their absence, and the new HTML works with the old script.
 | Surface | Finding | Decision |
 |---|---|---|
 | Notification channels | The only events are `incident.opened` / `incident.resolved`; the text is "Source #<id> failed N consecutive fetches" or a count, never a name or URL (`HealthMonitor.cs`, `NotificationText.cs`). Channels are the owner's own Telegram/Discord targets. | No change. An unlisted source's id can appear in the owner's channel. |
-| Discovery | Links in an unlisted source's snapshot become candidates with `DiscoveredFrom` = its URL. `DiscoveredFrom` and `ParentSourceId` are read only by admin views. | Discovery stays on. A child source is Listed unless the approver chooses otherwise. |
+| Discovery | Links in an unlisted source's snapshot become candidates with `DiscoveredFrom` = its URL. `DiscoveredFrom` and `ParentSourceId` are read only by admin views. | Discovery stays on. A child source is Listed unless the approver chooses otherwise. A link that carries a private feed token is skipped (`PrivateFeedUrlGuard`). |
 | Public submit | "Already listed" uses the public rule, so the URL of an unlisted source is answered like a new URL (202). | No change; covered by the acceptance test. |
+| A private feed URL as a source | Stored as a candidate or source URL, the token would sit in clear in the database and its backups, and an approved source would publish it. | Refused wherever a URL can become a candidate or a source, by the token's shape (`ihf_` and 9 or more hex characters, as written or percent-decoded), whatever the host: public submit 400, admin "Add a source" 400, approving a stored candidate 409, discovery skips it. |
 | Public reports | The target is not checked for existence. | No change. |
 | `/api/v1/status` queue depth | Counts every due job, including fetches of non-public sources. A number without identity; already true for pending and quarantined sources. | Accepted, documented. |
 | Download checks, quality | Both run for approved sources whatever their visibility; the feed needs link states. They contact only the upstream. Public link and score figures use the public rule. | No change. |
@@ -273,6 +298,9 @@ source"; because those two scripts changed, the asset token of every public page
 `SourceListingMetadata`. Every live source stays Listed. The previous image runs unchanged against the new schema
 (it names its columns in every INSERT and never selects `*`), which is what the deploy needs: `--migrate` runs before
 the new image serves.
+
+`database/migrations/0170_source_listed_since.sql`, additive: the nullable `Sources.ListedSince` (section 8, Unlisted ->
+Listed). The previous image ignores it.
 
 **Rollback warning:** the previous image does not know `Visibility`. Rolling the image back after a source was made
 Unlisted would publish that source. Before such a rollback, disable every Unlisted source (or set its rights to
@@ -323,7 +351,10 @@ something other than `Permitted`). The runbook says so.
 - **Admin catalog pages** show an application only an unlisted source lists under its placeholder name (the bundle
   id); the stated name is in the feed.
 - **Stated metadata of a source that was never fetched while Unlisted** does not exist; the feed falls back to the
-  shared rows until the forced refresh succeeds.
+  shared rows, and only to what the public reader publishes, until the forced refresh succeeds (4.3).
+- **After Unlisted -> Listed, until the forced observation,** the public source answers still show the entry count and
+  the consecutive failures from the unlisted period (no dates: section 8). The admin loses the source's fetch log of the
+  unlisted period, which is deleted.
 - **No Playwright test of the admin flow** was added: the end-to-end suite is skipped without a running site and its
   admin coverage is the signed-out sign-in page.
 - **Same-network lockout.** A client that burns the failed-lookup budget locks the route for its own network for up

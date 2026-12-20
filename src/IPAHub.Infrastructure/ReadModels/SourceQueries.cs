@@ -30,12 +30,25 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
     /// <summary>Sort key of <see cref="SourceSort.ChangedDesc"/>: the last content change, and a fixed minimum date for a
     /// source that never changed, so those come last and still have a key a cursor can carry. The cursor predicate, the
     /// ORDER BY and the cursor value all use this one expression.</summary>
-    internal const string ChangedKeySql = "COALESCE(s.LastChangedAt, " + CatalogQueries.NotPublishedSql + ")";
+    internal const string ChangedKeySql = "COALESCE(" + LastChangedSql + ", " + CatalogQueries.NotPublishedSql + ")";
 
-    private const string Columns = """
-        s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.IconUrl, s.Description, s.EntryCount, s.LastSuccessAt,
-        s.LastChangedAt, s.QualityScore, s.QualitySamples, s.Website, s.ActivityTier, s.NextRunAt, s.ConsecutiveFailures, s.CreatedAt,
-        s.LastFetchAt, s.RightsState
+    /// <summary>A source time column as the public answers show it: unknown (NULL) while it is earlier than
+    /// <c>Sources.ListedSince</c>, the time the source last became Listed after being Unlisted (unlisted sources), so no
+    /// date of its unlisted period is published. A source that was never relisted (ListedSince NULL) shows the column.</summary>
+    private static string SinceListedSql(string column) =>
+        $"CASE WHEN s.ListedSince IS NOT NULL AND s.{column} < s.ListedSince THEN NULL ELSE s.{column} END";
+
+    /// <summary><see cref="SinceListedSql"/> of LastChangedAt (a constant, for <see cref="ChangedKeySql"/>).</summary>
+    private const string LastChangedSql = "CASE WHEN s.ListedSince IS NOT NULL AND s.LastChangedAt < s.ListedSince THEN NULL ELSE s.LastChangedAt END";
+
+    /// <summary>The selected columns. CreatedAt is reported as ListedSince when that is later; LastSuccessAt, LastChangedAt
+    /// and LastFetchAt go through <see cref="SinceListedSql"/>.</summary>
+    private static readonly string Columns = $"""
+        s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.IconUrl, s.Description, s.EntryCount,
+        {SinceListedSql("LastSuccessAt")} AS LastSuccessAt, {LastChangedSql} AS LastChangedAt, s.QualityScore, s.QualitySamples,
+        s.Website, s.ActivityTier, s.NextRunAt, s.ConsecutiveFailures,
+        GREATEST(s.CreatedAt, COALESCE(s.ListedSince, s.CreatedAt)) AS CreatedAt, {SinceListedSql("LastFetchAt")} AS LastFetchAt,
+        s.RightsState
         """;
 
     private sealed class Row

@@ -43,9 +43,10 @@ public sealed record VisibilityTransitionResult(bool Changed, int ListingsHeld, 
 /// <c>FirstSeenAt</c> of its <c>VersionSources</c> and <c>DownloadLinks</c> rows becomes the time of the change: the public
 /// API shows when a source first listed a version (GET /api/v1/apps/{id}/sources), and when it did so while unlisted
 /// must never be published. For the same reason the <c>LastCheckedAt</c> of its links is cleared (each link is checked
-/// again from now on), its fetch history before the change is deleted and its quality score is reset (GET
+/// again from now on), its fetch history before the change is deleted, its quality score is reset (GET
 /// /api/v1/sources/{id}/health and the source's quality would otherwise show how and since when it was fetched while
-/// unlisted).</item>
+/// unlisted) and <c>Sources.ListedSince</c> is set: the public source answers show no CreatedAt earlier than it and no
+/// LastSuccessAt, LastFetchAt or LastChangedAt earlier than it.</item>
 /// </list>
 /// It queues no job and does not run the sweep: the caller does both.
 /// </summary>
@@ -63,7 +64,7 @@ public static class SourceVisibilityTransitions
     /// columns of its VersionSources rows to NULL and sets its 'Eligible' VersionSources rows to 'PendingReview' (ListingsHeld),
     /// and sets FirstSeenAt of its VersionSources and DownloadLinks rows to <paramref name="nowUtc"/>, clears LastCheckedAt of
     /// its DownloadLinks rows (due for a check now), deletes its SourceFetchHistory rows started before <paramref name="nowUtc"/>
-    /// and resets its QualityScore and QualitySamples.
+    /// and resets its QualityScore and QualitySamples and sets its ListedSince to <paramref name="nowUtc"/>.
     /// Listed -> Unlisted also: when its RightsState is Permitted, sets its 'PendingReview' VersionSources rows to 'Eligible'.
     /// It does NOT queue jobs and does not run SourcePublicationSweep: the caller does both.
     /// </summary>
@@ -107,9 +108,11 @@ public static class SourceVisibilityTransitions
             await c.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM SourceFetchHistory WHERE SourceId = @sourceId AND StartedAt < @nowUtc",
                 new { sourceId, nowUtc }, tx, cancellationToken: ct));
+            // ListedSince: the public source answers show its creation as this time when it is earlier, and its last
+            // success, fetch and change as unknown until one happens from now on.
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE Sources SET QualityScore = NULL, QualitySamples = 0 WHERE Id = @sourceId",
-                new { sourceId }, tx, cancellationToken: ct));
+                "UPDATE Sources SET QualityScore = NULL, QualitySamples = 0, ListedSince = @nowUtc WHERE Id = @sourceId",
+                new { sourceId, nowUtc }, tx, cancellationToken: ct));
         }
         else
         {

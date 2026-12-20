@@ -50,6 +50,10 @@ SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be a
   quarantined, blocked, retired, unlisted) is answered the same way.
 - **409** problem details ("Already listed") only when the URL, or an alias of it, is a source the public `/sources`
   directory already lists.
+- **400** (parameter `url`) for a private feed address: a URL that carries a feed token (`ihf_` and 9 or more hex
+  characters, as written or percent-decoded), whatever its host. The same URL is refused by `POST /admin/sources`
+  (400 "The URL is a private feed address; it cannot be a source."), by `POST /admin/candidates/{id}/approve` (409, same
+  message) and skipped by discovery.
 - 429 after 5 submissions per hour per client network (policy `submit`).
 
 ### AppSummary and AppDetail times
@@ -213,7 +217,10 @@ never keyed by the token, and no `quota.high` bucket):
 | Length of that window | 10 minutes | `RateLimits:PrivateFeedFailureWindowMinutes` |
 
 Once a network has used up its failed lookups, every request of that network to the route is answered 429 before
-any token is looked at, until the window ends, so the answer says nothing about a token. The three keys are read at
+any token is looked at, until the window ends, so the answer says nothing about a token. A lookup in progress holds one
+unit of its network's failed-lookup budget until it ends (a 404 keeps it as a failure, a 200 gives it back), so a
+network's concurrent lookups are capped at its remaining budget: a request with a valid token can get the 429 with
+`Retry-After: 1` while other lookups from the same network are running. The three keys are read at
 start-up, have these code defaults and are not in `appsettings.json` (README, "Configuration").
 
 ### Rate limits
@@ -432,13 +439,20 @@ rest of the update:
 - Both directions: the catalog revision is bumped and the catalog marked changed, the source's parse fingerprint is
   deleted (its next fetch re-applies the document even when it is unchanged), and a fetch is queued when the source
   is polled (Active, Degraded, Offline, Validating).
-- Listed → Unlisted: a publication is also queued at once (as for a takedown). After the commit the source's display
-  fields and published tags are reconciled. The public API hides the source at once; the static files, `/sources.json`
-  and `/custom` follow at that publication; `/g/` and rollback treat it as a revoked source.
+- Listed → Unlisted: a publication is also queued at once (as for a takedown). When the source's rights are
+  `Permitted`, its `PendingReview` listings become `Eligible` (only its private feed shows them; `Excluded` and
+  `TakenDown` are untouched). After the commit the source's display fields and published tags are reconciled; the
+  forced fetch repeats that. The public API hides the source at once; the static files, `/sources.json` and `/custom`
+  follow at that publication; `/g/` and rollback treat it as a revoked source.
 - Unlisted → Listed: the feed token is cleared (the audit `after` view carries `tokenRevoked: true`), the source's
   stated metadata is deleted, and its `Eligible` listings return to `PendingReview`. They become public only when the
   forced fetch is applied; granting rights in the same or a later request does not promote a listing whose
-  application, variant or version so far only unlisted sources have seen.
+  application, variant or version so far only unlisted sources have seen. No time of the unlisted period is published:
+  the first-seen times of its versions and links become the time of the change, its links' last check is cleared,
+  its fetch history from before the change is deleted (`/sources/{id}/health` and the admin fetch log), its quality
+  score is reset, and `SourceSummary`/`SourceDetail` give `createdAt` as the time of the change when the stored one is
+  earlier and `lastChangedAt`, `lastSuccessAt` and `lastFetchAt` as null while they are earlier than it (the
+  `ChangedDesc` sort uses the same value; the published `sources.json` leaves out such a `lastSuccessAt`).
 
 **Audit** (target type `Source`, target id the source id; the views are stored as camelCase JSON):
 `source.create` and `source.update` views carry `visibility` and `feedToken` (the token prefix or null).

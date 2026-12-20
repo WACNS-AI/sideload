@@ -262,4 +262,27 @@ public sealed class PrivateFeedReaderTests(MySqlFixture db) : IClassFixture<MySq
         Assert.Null(v.MinOS);
         Assert.Null(v.Changelog);
     }
+
+    [MySqlFact]
+    public async Task Back_to_unlisted_before_the_forced_observation_the_feed_still_lists_the_sources_apps()
+    {
+        // Unlisted -> Listed holds the source's rows (PendingReview) until its next observation as a Listed source; going
+        // back to Unlisted before that observation must not leave the private feed empty until the next fetch.
+        var seed = new PrivateFeedSeed(db);
+        var m = PrivateFeedSeed.Marker();
+        var unlisted = await seed.SourceAsync("Unlisted " + m, SourceVisibility.Unlisted);
+        var bundle = $"com.{m}.roundtrip";
+        await seed.ObserveAsync(unlisted, PrivateFeedSeed.Listing(bundle, "Round Trip " + m, "priv",
+            PrivateFeedSeed.Version(bundle, "1.0", "priv", Feb, "16.0", 2222, ShaPrivate, "notes " + m)));
+        var before = await Reader().LoadAsync(unlisted, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Single(before!.Snapshot.Apps, a => a.BundleId == bundle);
+
+        await seed.SetVisibilityAsync(unlisted, SourceVisibility.Unlisted, SourceVisibility.Listed);
+        await seed.SetVisibilityAsync(unlisted, SourceVisibility.Listed, SourceVisibility.Unlisted);
+
+        var after = await Reader().LoadAsync(unlisted, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.NotNull(after);
+        var app = Assert.Single(after.Snapshot.Apps, a => a.BundleId == bundle);
+        Assert.Equal("1.0", Assert.Single(app.Versions).Version);
+    }
 }

@@ -413,7 +413,8 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             """, transaction: tx, cancellationToken: ct)))
             .Select(r => r.ToRecord())
             .Where(s => PublicationPolicy.SourceIsPublishable(s.Status, s.TrustState, s.RightsState, s.Visibility))
-            .Select(s => new ExportSource(s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.LastSuccessAt, s.EntryCount, s.QualityScore))
+            .Select(s => new ExportSource(s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.SinceListed(s.LastSuccessAt),
+                s.EntryCount, s.QualityScore))
             .ToList();
 
         await tx.CommitAsync(ct);

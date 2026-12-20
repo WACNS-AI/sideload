@@ -478,6 +478,8 @@ https://<site>/private/<token>/<installer>.json
 
 The list shows the badge "Unlisted" after the name of an Unlisted source (2.3.2), and the "Visibility" filter (2.3.1) shows only Listed or only Unlisted sources.
 
+A private feed address is never accepted as the URL of a source, of this site or of any other (the test is the token's shape, `ihf_` followed by hex characters, so another host name or a short link that carries it is refused too): "Add a source" answers "The URL is a private feed address; it cannot be a source.", the public submission form refuses it, discovery skips such a link, and approving a candidate stored with one is refused with the same message.
+
 #### The private feed panel
 
 The source panel of an Unlisted source has a section "Private feed". It is not shown for a Listed source.
@@ -535,6 +537,8 @@ What stays public: an app name, developer or category the source had supplied as
 - the source's listings return to waiting for review, and a read of the source is queued;
 - **its apps appear publicly only after that read has been applied**, with one exception below. If the source cannot be read, its listings stay unpublished until it can.
 - Setting rights to Permitted, in the same or a later save, does not publish a listing whose app, variant or version so far only Unlisted sources have seen. A later save that sets Permitted does publish, before that read, the source's listings of apps, variants and versions that a Listed source already lists.
+- Nothing about the unlisted period becomes public. The time each version and download link was first seen becomes the time of the change; the link check times are cleared, so the links are checked again; the source's fetch history from before the change is **deleted** (it is gone from the panel's "Fetch history" too) and its quality score starts again from nothing. The public source answers give the time of the change as the source's creation time and show no last change, last success or last fetch from before it until a read after the change sets them. The admin pages keep the real creation time.
+- **Changed back to Unlisted before that read:** when its rights are Permitted, the listings that were waiting for the read are back in the private feed at once. Listings you excluded or took down stay so, and with other rights they keep waiting.
 
 #### What the admin pages show
 
