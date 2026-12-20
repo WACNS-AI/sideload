@@ -91,11 +91,12 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                 else
                 {
                     var (from, to) = EligibilityChange(action);
+                    var include = action == ModerationActions.Include;
                     n = await c.ExecuteAsync(new CommandDefinition($"""
                         UPDATE VersionSources vs
-                        {ScopeJoin(target)}
+                        {(include ? IncludeJoin(target) : ScopeJoin(target))}
                         SET vs.Eligibility = @to
-                        WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from
+                        WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from{(include ? " AND " + IncludePlaceholderGuard : string.Empty)}
                         """, new { id = req.TargetId, to = to.ToString(), from = from.Select(e => e.ToString()).ToArray() }, tx, cancellationToken: ct));
                 }
 
@@ -134,6 +135,21 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         ModerationTargetTypes.Application => "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId",
         _ => string.Empty,
     };
+
+    /// <summary>Joins from <c>VersionSources vs</c> for an include: the scope's joins plus the version, variant, application
+    /// and source rows that <see cref="IncludePlaceholderGuard"/> reads.</summary>
+    internal static string IncludeJoin(string target) =>
+        (target == ModerationTargetTypes.Observation ? ObservationJoin + " " : string.Empty)
+        + "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId "
+        + "JOIN Applications a ON a.Id = v.ApplicationId JOIN Sources s ON s.Id = vs.SourceId";
+
+    /// <summary>
+    /// An include never makes a Listed source's row that points at a placeholder (<c>UnlistedOnly = 1</c>) Eligible. After an
+    /// Unlisted to Listed change the source's rows are PendingReview and may still point at placeholders until its next
+    /// observation; that observation promotes them. An Unlisted source's own rows may become Eligible: the private feed needs them.
+    /// </summary>
+    internal const string IncludePlaceholderGuard =
+        "NOT (s.Visibility = 'Listed' AND NOT (" + SourceVisibilityTransitions.NoPlaceholderSql + "))";
 
     /// <summary>The variants an application owns itself (not those merged into it).</summary>
     private const string OwnVariants = "v.ApplicationId = @id";

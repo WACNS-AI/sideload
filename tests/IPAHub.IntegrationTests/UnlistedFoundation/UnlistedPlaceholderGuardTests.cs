@@ -4,6 +4,7 @@ using IPAHub.Domain;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.ReadModels;
+using IPAHub.IntegrationTests.Api;
 using IPAHub.IntegrationTests.Infrastructure;
 using static IPAHub.IntegrationTests.UnlistedFoundation.UnlistedFoundationSeed;
 
@@ -40,7 +41,7 @@ public sealed class UnlistedPlaceholderGuardTests(MySqlFixture db) : IClassFixtu
         $"SELECT a.Id FROM Applications a WHERE a.Id IN @ids AND {PublishedFilter.AppPublished("a")}", new { ids, grace = Grace });
 
     [MySqlFact]
-    public async Task Placeholder_rows_made_eligible_by_an_include_stay_hidden_until_a_listed_observation_adopts_them()
+    public async Task Placeholder_rows_are_not_made_eligible_by_an_include_and_stay_hidden_until_a_listed_observation_adopts_them()
     {
         var marker = Marker();
         var listed = await _seed.SourceAsync(SourceVisibility.Listed);
@@ -59,15 +60,22 @@ public sealed class UnlistedPlaceholderGuardTests(MySqlFixture db) : IClassFixtu
         Assert.Equal(2, placeholderVersions.Count);
 
         // Made Listed: its rows are held until its next observation. A moderator includes the source before that
-        // observation: the rows on placeholders are Eligible, the placeholders are not adopted.
+        // observation: only the row on the shared, non-placeholder version becomes Eligible; the rows on placeholders
+        // stay held (AdminCatalogService.IncludePlaceholderGuard).
         _seed.Clock.Advance(TimeSpan.FromMinutes(1));
         await TransitionAsync(source.Id, SourceVisibility.Unlisted, SourceVisibility.Listed);
         var include = await Admin.ModerateAsync(
             new ModerationRequest(ModerationTargetTypes.Source, source.Id, ModerationActions.Include, "include before the observation", null),
             Actor, CancellationToken.None);
         Assert.True(include.IsOk, include.Error);
-        Assert.Equal(3, await _seed.ScalarAsync<int>("SELECT COUNT(*) FROM VersionSources WHERE SourceId = @id AND Eligibility = 'Eligible'",
+        Assert.Equal(1, include.Value!.Affected);
+        Assert.Equal(1, await _seed.ScalarAsync<int>("SELECT COUNT(*) FROM VersionSources WHERE SourceId = @id AND Eligibility = 'Eligible'",
             new { id = source.Id }));
+        Assert.Equal(2, await _seed.ScalarAsync<int>("SELECT COUNT(*) FROM VersionSources WHERE SourceId = @id AND Eligibility = 'PendingReview'",
+            new { id = source.Id }));
+
+        // Rows on placeholders made Eligible some other way (a direct UPDATE): the public rule itself still hides them.
+        await _seed.ExecAsync("UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id", new { id = source.Id });
 
         // Neither the snapshot nor the SQL predicate publishes a placeholder.
         var snapshot = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);
@@ -128,5 +136,55 @@ public sealed class UnlistedPlaceholderGuardTests(MySqlFixture db) : IClassFixtu
         Assert.Empty(await PublishedAppsAsync(placeholderId, publicId));
         await _seed.ExecAsync("UPDATE Applications SET MergedIntoId = NULL WHERE Id = @publicId", new { publicId });
         Assert.Equal([publicId], await PublishedAppsAsync(placeholderId, publicId));
+    }
+
+    /// <summary>
+    /// An include never makes a Listed source's row on a placeholder Eligible, whatever its target (each target type builds
+    /// its own UPDATE); an Unlisted source's own rows on placeholders it may include (its private feed lists them).
+    /// </summary>
+    [MySqlTheory]
+    [InlineData(ModerationTargetTypes.Observation)]
+    [InlineData(ModerationTargetTypes.Version)]
+    [InlineData(ModerationTargetTypes.Variant)]
+    [InlineData(ModerationTargetTypes.Application)]
+    [InlineData(ModerationTargetTypes.Source)]
+    public async Task An_include_of_any_target_leaves_a_listed_sources_rows_on_placeholders_held(string target)
+    {
+        var marker = Marker();
+        var relisted = await _seed.SourceAsync(SourceVisibility.Unlisted);
+        var unlisted = await _seed.SourceAsync(SourceVisibility.Unlisted);
+        var bundle = Bundle("incg");
+        var url = $"https://dl.example.com/{bundle}/{marker}.ipa";
+        await _seed.ApplyAsync(relisted, Listing(bundle, "Include guard", "default", Version(url)));
+        await _seed.ApplyAsync(unlisted, Listing(bundle, "Include guard", "default", Version(url)));
+        _seed.Clock.Advance(TimeSpan.FromMinutes(1));
+        await TransitionAsync(relisted.Id, SourceVisibility.Unlisted, SourceVisibility.Listed);
+        // The other source's row was excluded earlier: an include of the same target lifts that one.
+        await _seed.ExecAsync("UPDATE VersionSources SET Eligibility = 'Excluded' WHERE SourceId = @id", new { id = unlisted.Id });
+
+        var ids = await _seed.SingleAsync<(long LinkId, long VersionId, long VariantId, long AppId)>("""
+            SELECT l.Id, ver.Id, v.Id, a.Id FROM DownloadLinks l JOIN Versions ver ON ver.Id = l.VersionId JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Applications a ON a.Id = v.ApplicationId WHERE a.CanonicalBundleId = @bundle AND l.SourceId = @sourceId
+            """, new { bundle, sourceId = relisted.Id });
+        Assert.Equal(1, await _seed.ScalarAsync<int>("SELECT UnlistedOnly FROM Versions WHERE Id = @id", new { id = ids.VersionId }));
+        var targetId = target switch
+        {
+            ModerationTargetTypes.Observation => ids.LinkId,
+            ModerationTargetTypes.Version => ids.VersionId,
+            ModerationTargetTypes.Variant => ids.VariantId,
+            ModerationTargetTypes.Application => ids.AppId,
+            _ => relisted.Id,
+        };
+
+        var include = await Admin.ModerateAsync(new ModerationRequest(target, targetId, ModerationActions.Include, "include", null), Actor,
+            CancellationToken.None);
+        Assert.True(include.IsOk, include.Error);
+
+        Assert.Equal("PendingReview", await _seed.ScalarAsync<string>("SELECT Eligibility FROM VersionSources WHERE SourceId = @id",
+            new { id = relisted.Id }));
+        // A version, variant or application covers the unlisted source's row too (an observation or a source does not).
+        if (target is ModerationTargetTypes.Version or ModerationTargetTypes.Variant or ModerationTargetTypes.Application)
+            Assert.Equal("Eligible", await _seed.ScalarAsync<string>("SELECT Eligibility FROM VersionSources WHERE SourceId = @id",
+                new { id = unlisted.Id }));
     }
 }
