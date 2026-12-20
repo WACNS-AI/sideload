@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Normalization;
 using IPAHub.Application.Ports;
@@ -41,6 +42,20 @@ namespace IPAHub.Infrastructure.Persistence;
 /// changes, so they are published without waiting for an unrelated one.</para>
 /// <para>Tags are recorded per source (<see cref="ApplicationTagSync"/>): each observation replaces the observing source's
 /// tags, and only the tags of the sources that count for an application are published.</para>
+/// <para>Unlisted sources (<see cref="SourceVisibility"/>) write nothing a public reader can show. Applications, Variants
+/// and Versions rows are shared by every source, so while the source is Unlisted (decided per batch from the Sources row
+/// read <c>FOR SHARE</c>; a missing or unknown value reads as Unlisted) the writer creates a missing application, variant or
+/// version as a placeholder (<c>UnlistedOnly = 1</c>: the application named by its bundle id, the variant with an empty
+/// label, the version without date, minimum OS, changelog or metadata hash), never changes an existing one (an existing
+/// version only gets its <c>LastSeenAt</c>), runs no display precedence, writes no screenshots, creates no Developers or
+/// Tags rows and keeps no <c>ApplicationTagSources</c> rows. Its own rows are written as for any source
+/// (<c>VersionSources</c> with eligibility, absence and moderation replay; <c>DownloadLinks</c>), and what it states is kept
+/// with them: per variant in <c>SourceListingMetadata</c>, per version in the <c>Stated*</c> columns of its
+/// <c>VersionSources</c> rows. Those are read only by the private feed and are not catalog changes. The first Listed source
+/// that observes a placeholder adopts it as if it created it now (its own display metadata, label, version metadata, a new
+/// <c>CreatedAt</c>/<c>FirstSeenAt</c>, the flag cleared), so nothing an unlisted source stated, nor when it first listed
+/// something, can become public. A Listed source writes NULL stated columns. "A publishable source lists the application"
+/// and "another source lists the version" ignore Unlisted sources.</para>
 /// </summary>
 public sealed class CatalogWriter(Db db) : ICatalogWriter
 {
@@ -56,15 +71,32 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var now = observedAt.UtcDateTime;
         var totals = new Counters();
         await using var c = await db.OpenAsync(ct);
+        // Developers and Tags are shared dimension rows resolved before the batch transaction: none are created for a source
+        // whose record says it is not Listed. The batch decides again from the Sources row it reads FOR SHARE: an Unlisted
+        // row ignores the ids, and a Listed row without resolved dimensions (the source was made Listed since its record
+        // was read) has the batch rolled back, the dimensions resolved and the batch applied again.
+        var resolveDimensions = source.Visibility == SourceVisibility.Listed;
         foreach (var batch in Batches(listings, BatchSize))
         {
             ct.ThrowIfCancellationRequested();
             var bundles = batch.Select(l => l.CanonicalBundleId).Distinct(StringComparer.Ordinal).ToList();
             // Outside the batch transaction, each in its own short statement: no lock on a shared row is held for long.
             await EnsureBundleLockRowsAsync(c, bundles, ct);
-            var developers = await DevelopersAsync(c, batch, now, ct);
-            var tags = await TagsAsync(c, batch, ct);
-            totals.Add(await InTransactionAsync(c, tx => ApplyBatchAsync(c, tx, source.Id, batch, bundles, developers, tags, now, ct), ct));
+            while (true)
+            {
+                var resolved = resolveDimensions;
+                var developers = resolved ? await DevelopersAsync(c, batch, now, ct) : NoDevelopers;
+                var tags = resolved ? await TagsAsync(c, batch, ct) : NoTags;
+                try
+                {
+                    totals.Add(await InTransactionAsync(c, tx => ApplyBatchAsync(c, tx, source.Id, batch, bundles, developers, tags, resolved, now, ct), ct));
+                    break;
+                }
+                catch (DimensionsNotResolvedException) when (!resolved)
+                {
+                    resolveDimensions = true;
+                }
+            }
         }
 
         // Listings this source no longer lists: absent observation, not deletion (spec §8). Only after every batch
@@ -137,9 +169,16 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             listings.Select(l => l.Screenshots).FirstOrDefault(s => s.Count > 0) ?? []);
     }
 
+    private static readonly IReadOnlyDictionary<string, long> NoDevelopers = new Dictionary<string, long>();
+    private static readonly IReadOnlyDictionary<string, int> NoTags = new Dictionary<string, int>();
+
+    /// <summary>A batch found its source Listed while the developer and tag ids were not resolved for it (the record said
+    /// otherwise): the batch is rolled back and applied again with them.</summary>
+    private sealed class DimensionsNotResolvedException : Exception;
+
     private static async Task<Counters> ApplyBatchAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, IReadOnlyList<NormalizedListing> batch,
-        IReadOnlyList<string> bundles, IReadOnlyDictionary<string, long> developers, IReadOnlyDictionary<string, int> tagIds, DateTime now,
-        CancellationToken ct)
+        IReadOnlyList<string> bundles, IReadOnlyDictionary<string, long> developers, IReadOnlyDictionary<string, int> tagIds, bool dimensionsResolved,
+        DateTime now, CancellationToken ct)
     {
         var n = new Counters();
 
@@ -152,12 +191,24 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         // The source as it is now, not as it was before the fetch. FOR SHARE: a concurrent admin update of the source
         // waits for this batch, then sees (and promotes) its rows.
         var src = await c.QuerySingleOrDefaultAsync<SourceStateRow>(new CommandDefinition(
-                      "SELECT Status, TrustState, RightsState FROM Sources WHERE Id = @sourceId FOR SHARE", new { sourceId }, tx, cancellationToken: ct))
+                      "SELECT Status, TrustState, RightsState, Visibility FROM Sources WHERE Id = @sourceId FOR SHARE", new { sourceId }, tx,
+                      cancellationToken: ct))
                   ?? throw new InvalidOperationException($"Source {sourceId} no longer exists.");
         var permitted = EnumText.Parse<RightsState>(src.RightsState) == RightsState.Permitted;
         var authoritative = EnumText.Parse<TrustState>(src.TrustState) == TrustState.PublisherVerified;
         var publishable = src.IsPublishable;
         var defaultEligibility = permitted ? Eligibility.Eligible : Eligibility.PendingReview;
+        // Unlisted mode (see the type's summary): fail closed, anything but Listed is Unlisted.
+        var unlisted = src.Unlisted;
+        if (unlisted)
+        {
+            developers = NoDevelopers;
+            tagIds = NoTags;
+        }
+        else if (!dimensionsResolved)
+        {
+            throw new DimensionsNotResolvedException();
+        }
 
         // Loaded once per batch, not per row: the merge graph and the moderation actions that can cover rows of the
         // applications this batch can land in (found by bundle id, merged ones included).
@@ -181,6 +232,21 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             {
                 // A bundle id new to the catalog (the lookup is by bundle id, so no listing of it found anything): every
                 // listing of it lands on the application created here.
+                if (unlisted)
+                {
+                    // A placeholder: nothing the source states, named by its bundle id, no display provider.
+                    var bundle = resolved[0].Listing.CanonicalBundleId;
+                    var placeholderId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
+                        INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, DisplaySourceId,
+                          CreatedAt, UpdatedAt, UnlistedOnly)
+                        VALUES (@bundle, NULL, @name, NULL, NULL, NULL, @category, NULL, @now, @now, 1);
+                        SELECT LAST_INSERT_ID();
+                        """, new { bundle, name = Cap(bundle, 200), category = nameof(AppCategory.Unknown), now }, tx, cancellationToken: ct));
+                    n.NewApps++;
+                    displayMode[placeholderId] = DisplayMode.None;
+                    continue;
+                }
+
                 var display = CombinedDisplay(group.ToList(), developers);
                 var appId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
                     INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, DisplaySourceId, CreatedAt, UpdatedAt)
@@ -208,7 +274,41 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             {
                 var found = app.First().Found!;
                 var appId = found.AppId;
+                if (unlisted)
+                {
+                    // Never a display change, whoever supplied it.
+                    displayMode[appId] = DisplayMode.None;
+                    continue;
+                }
+
                 var display = CombinedDisplay(app.Select(r => r.Listing).ToList(), developers);
+                if (found.UnlistedOnly)
+                {
+                    // A placeholder an unlisted source created: adopted as if this source created the application now.
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE Applications SET Name = @Name, Subtitle = @Subtitle, Description = @Description, IconUrl = @IconUrl,
+                          DeveloperId = @DeveloperId, Category = CASE WHEN CategoryLocked THEN Category ELSE @Category END, DisplaySourceId = @sourceId,
+                          SubtitleSourceId = NULL, DescriptionSourceId = NULL, IconSourceId = NULL, DeveloperSourceId = NULL, CategorySourceId = NULL,
+                          LatestReleaseDate = NULL, CreatedAt = @now, UpdatedAt = @now, UnlistedOnly = 0
+                        WHERE Id = @appId AND UnlistedOnly = 1
+                        """, new
+                    {
+                        display.Name,
+                        display.Subtitle,
+                        display.Description,
+                        display.IconUrl,
+                        display.DeveloperId,
+                        Category = display.Category.ToString(),
+                        sourceId,
+                        now,
+                        appId,
+                    }, tx, cancellationToken: ct));
+                    n.NewApps++;
+                    displayMode[appId] = DisplayMode.Replace;
+                    await ReplaceScreenshotsAsync(c, tx, appId, sourceId, display.Screenshots, ct);
+                    continue;
+                }
+
                 // Only needed when neither this source nor the recorded provider is publishable (a legacy NULL provider
                 // included): a publishable source that lists the application but has not taken over yet must win.
                 var publishableListing = !publishable && !found.ProviderPublishable && await PublishableListingExistsAsync(c, tx, appId, ct);
@@ -261,7 +361,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
             // Looked up again: an earlier listing of this batch may have created the application or the variant.
             var found = await c.QueryFirstOrDefaultAsync<FoundVariant>(new CommandDefinition(
-                              FindSql("a.Id AS AppId, v.Id AS VariantId", ""), new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct))
+                              FindSql("a.Id AS AppId, v.Id AS VariantId, v.UnlistedOnly AS VariantUnlistedOnly", ""),
+                              new { Bundle = l.CanonicalBundleId, l.VariantKey }, tx, cancellationToken: ct))
                           ?? throw new InvalidOperationException("The application of a listing was neither found nor created.");
             var appId = found.AppId;
             // The application this listing is published under: the end of the merge chain (itself when not merged).
@@ -269,21 +370,39 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
             // The lookup above already returned the variant when this application owns the key.
             var variantId = found.VariantId;
+            // What a new variant gets; a placeholder (Unlisted mode) holds nothing the source states.
+            var variantLabel = unlisted ? "" : l.VariantLabel;
+            var variantMod = (unlisted ? ModificationType.Unknown : l.Modification).ToString();
+            var variantProv = (!unlisted && authoritative ? ProvenanceState.PublisherClaimed : ProvenanceState.Unverified).ToString();
             if (variantId is null)
             {
                 variantId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Variants (ApplicationId, VariantKey, Label, ModificationType, ProvenanceState, CreatedAt, UpdatedAt)
-                    VALUES (@appId, @VariantKey, @Label, @Mod, @Prov, @now, @now);
+                    INSERT INTO Variants (ApplicationId, VariantKey, Label, ModificationType, ProvenanceState, CreatedAt, UpdatedAt, UnlistedOnly)
+                    VALUES (@appId, @VariantKey, @Label, @Mod, @Prov, @now, @now, @unlisted);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
                     appId,
                     l.VariantKey,
-                    Label = l.VariantLabel,
-                    Mod = l.Modification.ToString(),
-                    Prov = (authoritative ? ProvenanceState.PublisherClaimed : ProvenanceState.Unverified).ToString(),
+                    Label = variantLabel,
+                    Mod = variantMod,
+                    Prov = variantProv,
                     now,
+                    unlisted,
                 }, tx, cancellationToken: ct));
+                n.NewVariants++;
+            }
+            else if (unlisted)
+            {
+                // An existing variant is never changed by an unlisted source.
+            }
+            else if (found.VariantUnlistedOnly == true)
+            {
+                // A placeholder an unlisted source created: adopted as if this source created the variant now.
+                await c.ExecuteAsync(new CommandDefinition("""
+                    UPDATE Variants SET Label = @Label, ModificationType = @Mod, ProvenanceState = @Prov, CreatedAt = @now, UpdatedAt = @now, UnlistedOnly = 0
+                    WHERE Id = @variantId AND UnlistedOnly = 1
+                    """, new { Label = variantLabel, Mod = variantMod, Prov = variantProv, now, variantId }, tx, cancellationToken: ct));
                 n.NewVariants++;
             }
             else if (l.Modification != ModificationType.Unknown)
@@ -293,6 +412,9 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     new { Mod = l.Modification.ToString(), now, variantId }, tx, cancellationToken: ct));
             }
 
+            // What an unlisted source states about the listing, kept with its own rows for its private feed.
+            if (unlisted) await UpsertListingMetadataAsync(c, tx, sourceId, variantId.Value, l, now, ct);
+
             DateTime? latestRelease = null;
             var anyNew = false;
             var releaseLowered = false;
@@ -300,27 +422,47 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             {
                 var incoming = VersionMetadata.Of(v, now);
                 var existing = await c.QueryFirstOrDefaultAsync<VersionRow>(new CommandDefinition(
-                    "SELECT Id, ReleaseDate, MinOS, Changelog FROM Versions WHERE VariantId = @variantId AND VersionRaw = @VersionRaw AND BuildRaw = @BuildRaw",
+                    "SELECT Id, ReleaseDate, MinOS, Changelog, UnlistedOnly FROM Versions WHERE VariantId = @variantId AND VersionRaw = @VersionRaw AND BuildRaw = @BuildRaw",
                     new { variantId, v.VersionRaw, v.BuildRaw }, tx, cancellationToken: ct));
                 long? versionId = existing?.Id;
-                var effectiveRelease = incoming.ReleaseDate;
+                // A placeholder version (Unlisted mode) has no date, minimum OS, changelog or metadata hash.
+                var effectiveRelease = unlisted ? null : incoming.ReleaseDate;
                 if (existing is null)
                 {
                     versionId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                        INSERT INTO Versions (VariantId, VersionRaw, BuildRaw, ReleaseDate, MinOS, Changelog, MetadataHash, FirstSeenAt, LastSeenAt)
-                        VALUES (@variantId, @VersionRaw, @BuildRaw, @ReleaseDate, @MinOS, @Changelog, @MetadataHash, @now, @now);
+                        INSERT INTO Versions (VariantId, VersionRaw, BuildRaw, ReleaseDate, MinOS, Changelog, MetadataHash, FirstSeenAt, LastSeenAt, UnlistedOnly)
+                        VALUES (@variantId, @VersionRaw, @BuildRaw, @ReleaseDate, @MinOS, @Changelog, @MetadataHash, @now, @now, @unlisted);
                         SELECT LAST_INSERT_ID();
                         """, new
                     {
                         variantId,
                         v.VersionRaw,
                         v.BuildRaw,
-                        incoming.ReleaseDate,
-                        incoming.MinOS,
-                        incoming.Changelog,
-                        v.MetadataHash,
+                        ReleaseDate = effectiveRelease,
+                        MinOS = unlisted ? null : incoming.MinOS,
+                        Changelog = unlisted ? null : incoming.Changelog,
+                        MetadataHash = unlisted ? null : v.MetadataHash,
                         now,
+                        unlisted,
                     }, tx, cancellationToken: ct));
+                    n.NewVersions++;
+                    anyNew = true;
+                }
+                else if (unlisted)
+                {
+                    // An existing version is never changed by an unlisted source; LastSeenAt is read by nothing public.
+                    await c.ExecuteAsync(new CommandDefinition(
+                        "UPDATE Versions SET LastSeenAt = @now WHERE Id = @versionId", new { now, versionId }, tx, cancellationToken: ct));
+                }
+                else if (existing.UnlistedOnly)
+                {
+                    // A placeholder an unlisted source created: adopted as if this source created the version now (no merge
+                    // with what is stored: a placeholder holds nothing).
+                    await c.ExecuteAsync(new CommandDefinition("""
+                        UPDATE Versions SET ReleaseDate = @ReleaseDate, MinOS = @MinOS, Changelog = @Changelog, MetadataHash = @MetadataHash,
+                          FirstSeenAt = @now, LastSeenAt = @now, UnlistedOnly = 0
+                        WHERE Id = @versionId AND UnlistedOnly = 1
+                        """, new { incoming.ReleaseDate, incoming.MinOS, incoming.Changelog, v.MetadataHash, now, versionId }, tx, cancellationToken: ct));
                     n.NewVersions++;
                     anyNew = true;
                 }
@@ -372,10 +514,14 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                         || before.AbsentSince is not null))
                     n.EligibilityChanges++;
 
+                // The Stated* columns: what an unlisted source states about the version (its private feed shows them); NULL
+                // for a Listed source, whose statements go to the shared row.
                 await c.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO VersionSources (VersionId, SourceId, ExternalEntryId, FirstSeenAt, LastSeenAt, AbsentSince, Eligibility, RawMetadata)
-                    VALUES (@versionId, @sourceId, @Ext, @now, @now, NULL, @Elig, @Raw)
+                    INSERT INTO VersionSources (VersionId, SourceId, ExternalEntryId, FirstSeenAt, LastSeenAt, AbsentSince, Eligibility, RawMetadata,
+                      StatedReleaseDate, StatedMinOS, StatedChangelog)
+                    VALUES (@versionId, @sourceId, @Ext, @now, @now, NULL, @Elig, @Raw, @statedRelease, @statedMinOS, @statedChangelog)
                     ON DUPLICATE KEY UPDATE LastSeenAt = @now, AbsentSince = NULL, RawMetadata = @Raw,
+                      StatedReleaseDate = @statedRelease, StatedMinOS = @statedMinOS, StatedChangelog = @statedChangelog,
                       Eligibility = CASE
                         WHEN @imposed = 'TakenDown' THEN 'TakenDown'
                         WHEN @imposed = 'Excluded' AND Eligibility <> 'TakenDown' THEN 'Excluded'
@@ -392,6 +538,9 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     Raw = l.RawJson,
                     permitted,
                     imposed = imposed?.ToString(),
+                    statedRelease = unlisted ? incoming.ReleaseDate : null,
+                    statedMinOS = unlisted ? incoming.MinOS : null,
+                    statedChangelog = unlisted ? incoming.Changelog : null,
                 }, tx, cancellationToken: ct));
 
                 var link = await c.QueryFirstOrDefaultAsync<LinkRow>(new CommandDefinition(
@@ -432,14 +581,15 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
 
             // A corrected (earlier) release date: the application's latest release date is recomputed from its versions,
             // since the update below only ever moves it forward.
-            if (releaseLowered)
+            if (releaseLowered && !unlisted)
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Applications a SET LatestReleaseDate = (
                       SELECT MAX(ver.ReleaseDate) FROM Versions ver JOIN Variants v ON v.Id = ver.VariantId WHERE v.ApplicationId = a.Id)
                     WHERE a.Id = @appId
                     """, new { appId }, tx, cancellationToken: ct));
 
-            if (anyNew || latestRelease is not null)
+            // An unlisted source never moves an application's freshness (its own or a merge target's).
+            if (!unlisted && (anyNew || latestRelease is not null))
             {
                 await c.ExecuteAsync(new CommandDefinition("""
                     UPDATE Applications SET
@@ -458,10 +608,12 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             }
 
             // Tags are recorded per source whatever the display mode; ApplicationTagSync decides which are published.
+            // An unlisted source states no tags (tagIds is empty for it): the empty set removes those it stated before.
             var appTags = tagsByApp.TryGetValue(appId, out var set) ? set : tagsByApp[appId] = [];
-            foreach (var tag in l.Tags)
-                if (TagSlug(tag) is { } slug && tagIds.TryGetValue(slug, out var tagId))
-                    appTags.Add(tagId);
+            if (!unlisted)
+                foreach (var tag in l.Tags)
+                    if (TagSlug(tag) is { } slug && tagIds.TryGetValue(slug, out var tagId))
+                        appTags.Add(tagId);
         }
 
         // In application id order: the union of this source's listings of each application replaces what it stated before.
@@ -507,9 +659,9 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         """;
 
     private const string DisplayColumns = """
-        a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked,
+        a.Name, a.Subtitle, a.Description, a.IconUrl, a.DeveloperId, a.Category, a.CategoryLocked, a.UnlistedOnly,
         a.DisplaySourceId, a.SubtitleSourceId, a.DescriptionSourceId, a.IconSourceId, a.DeveloperSourceId, a.CategorySourceId,
-        ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights
+        ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights, ds.Visibility AS DisplayVisibility
         """;
 
     private static readonly string FindAppSql = FindSql($"a.Id AS AppId, v.Id AS VariantId, {DisplayColumns}", "LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId");
@@ -523,12 +675,18 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             cancellationToken: ct));
 
     private static readonly string[] PublishingStatuses = Enum.GetValues<SourceStatus>()
-        .Where(st => PublicationPolicy.SourceIsPublishable(st, TrustState.Unreviewed, RightsState.Permitted)).Select(st => st.ToString()).ToArray();
+        .Where(st => PublicationPolicy.SourceIsPublishable(st, TrustState.Unreviewed, RightsState.Permitted, SourceVisibility.Listed))
+        .Select(st => st.ToString()).ToArray();
 
     private static readonly string[] PublishingTrusts = Enum.GetValues<TrustState>()
-        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted)).Select(t => t.ToString()).ToArray();
+        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted, SourceVisibility.Listed))
+        .Select(t => t.ToString()).ToArray();
 
-    /// <summary>A publishable source currently lists a version of the application (not absent).</summary>
+    /// <summary>The visibility a source must have to count in <see cref="PublishableListingExistsAsync"/> and
+    /// <see cref="OtherSourceListsAsync"/>: an Unlisted source never does.</summary>
+    private const string ListedVisibility = nameof(SourceVisibility.Listed);
+
+    /// <summary>A publishable (so Listed) source currently lists a version of the application (not absent).</summary>
     private static async Task<bool> PublishableListingExistsAsync(MySqlConnection c, MySqlTransaction tx, long appId, CancellationToken ct) =>
         await c.ExecuteScalarAsync<int>(new CommandDefinition("""
             SELECT EXISTS (
@@ -537,9 +695,9 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
               JOIN VersionSources vs ON vs.VersionId = ver.Id
               JOIN Sources s ON s.Id = vs.SourceId
               WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
-                AND s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted)
-            """, new { appId, statuses = PublishingStatuses, trusts = PublishingTrusts, permitted = nameof(RightsState.Permitted) }, tx,
-            cancellationToken: ct)) == 1;
+                AND s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted AND s.Visibility = @listed)
+            """, new { appId, statuses = PublishingStatuses, trusts = PublishingTrusts, permitted = nameof(RightsState.Permitted), listed = ListedVisibility },
+            tx, cancellationToken: ct)) == 1;
 
     /// <summary>Whether each of <paramref name="ids"/> is publishable now; a deleted source is absent from the result
     /// (read as not publishable).</summary>
@@ -547,14 +705,16 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         CancellationToken ct)
     {
         if (ids.Count == 0) return new Dictionary<long, bool>();
-        var rows = await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState)>(new CommandDefinition(
-            "SELECT Id, Status, TrustState, RightsState FROM Sources WHERE Id IN @ids", new { ids }, tx, cancellationToken: ct));
+        // Visibility is the last column: Dapper fills a value tuple by position.
+        var rows = await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState, string? Visibility)>(new CommandDefinition(
+            "SELECT Id, Status, TrustState, RightsState, Visibility FROM Sources WHERE Id IN @ids", new { ids }, tx, cancellationToken: ct));
         return rows.ToDictionary(r => r.Id, r => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.Status),
-            EnumText.Parse<TrustState>(r.TrustState), EnumText.Parse<RightsState>(r.RightsState)));
+            EnumText.Parse<TrustState>(r.TrustState), EnumText.Parse<RightsState>(r.RightsState), EnumText.Parse<SourceVisibility>(r.Visibility)));
     }
 
-    /// <summary>Another source lists the version now (not absent); with <paramref name="publishableOnly"/>, another source
-    /// that is publishable now.</summary>
+    /// <summary>Another Listed source lists the version now (not absent); with <paramref name="publishableOnly"/>, another
+    /// source that is publishable now. An Unlisted co-lister never counts, so it never changes which source may correct a
+    /// value.</summary>
     private static async Task<bool> OtherSourceListsAsync(MySqlConnection c, MySqlTransaction tx, long versionId, long sourceId, bool publishableOnly,
         CancellationToken ct) =>
         await c.ExecuteScalarAsync<int>(new CommandDefinition("""
@@ -562,6 +722,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
               SELECT 1 FROM VersionSources vs
               JOIN Sources s ON s.Id = vs.SourceId
               WHERE vs.VersionId = @versionId AND vs.SourceId <> @sourceId AND vs.AbsentSince IS NULL
+                AND s.Visibility = @listed
                 AND (NOT @publishableOnly OR (s.Status IN @statuses AND s.TrustState IN @trusts AND s.RightsState = @permitted)))
             """, new
         {
@@ -571,6 +732,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
             statuses = PublishingStatuses,
             trusts = PublishingTrusts,
             permitted = nameof(RightsState.Permitted),
+            listed = ListedVisibility,
         }, tx, cancellationToken: ct)) == 1;
 
     private static string? TagSlug(string tag)
@@ -579,6 +741,70 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         if (slug.Length == 0) return null;
         return slug.Length > 64 ? slug[..64] : slug;
     }
+
+    /// <summary><paramref name="text"/> cut to <paramref name="max"/> characters (never inside a surrogate pair).</summary>
+    private static string? Cap(string? text, int max)
+    {
+        if (text is null || text.Length <= max) return text;
+        var cut = char.IsHighSurrogate(text[max - 1]) ? max - 1 : max;
+        return text[..cut];
+    }
+
+    /// <summary>
+    /// Records what an unlisted source states about one listing (<c>SourceListingMetadata</c>, per source and variant),
+    /// values cut to the column sizes (a URL too long for its column is dropped, not cut). Written only when something
+    /// differs from what is stored, so applying the same observation again changes nothing. Not a catalog change: only
+    /// the source's private feed reads it.
+    /// </summary>
+    private static async Task UpsertListingMetadataAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, long variantId, NormalizedListing l,
+        DateTime now, CancellationToken ct)
+    {
+        var stated = new ListingMetadataRow
+        {
+            Name = Cap(l.Name, 200)!,
+            VariantLabel = Cap(l.VariantLabel, 200)!,
+            Developer = Cap(l.Developer, 200),
+            Subtitle = Cap(l.Subtitle, 300),
+            Description = Cap(l.Description, MaxStatedDescription),
+            IconUrl = l.IconUrl is { Length: <= 2048 } icon ? icon : null,
+            Category = l.Category.ToString(),
+            ModificationType = l.Modification.ToString(),
+            ScreenshotsJson = l.Screenshots.Count > 0 ? JsonSerializer.Serialize(l.Screenshots) : null,
+            TagsJson = l.Tags.Count > 0 ? JsonSerializer.Serialize(l.Tags) : null,
+        };
+        var stored = await c.QuerySingleOrDefaultAsync<ListingMetadataRow>(new CommandDefinition("""
+            SELECT Name, VariantLabel, Developer, Subtitle, Description, IconUrl, Category, ModificationType, ScreenshotsJson, TagsJson
+            FROM SourceListingMetadata WHERE SourceId = @sourceId AND VariantId = @variantId
+            """, new { sourceId, variantId }, tx, cancellationToken: ct));
+        if (stored is not null && stored.SameAs(stated)) return;
+        await c.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO SourceListingMetadata (SourceId, VariantId, Name, VariantLabel, Developer, Subtitle, Description, IconUrl, Category,
+              ModificationType, ScreenshotsJson, TagsJson, UpdatedAt)
+            VALUES (@sourceId, @variantId, @Name, @VariantLabel, @Developer, @Subtitle, @Description, @IconUrl, @Category,
+              @ModificationType, CAST(@ScreenshotsJson AS JSON), CAST(@TagsJson AS JSON), @now)
+            ON DUPLICATE KEY UPDATE Name = @Name, VariantLabel = @VariantLabel, Developer = @Developer, Subtitle = @Subtitle,
+              Description = @Description, IconUrl = @IconUrl, Category = @Category, ModificationType = @ModificationType,
+              ScreenshotsJson = CAST(@ScreenshotsJson AS JSON), TagsJson = CAST(@TagsJson AS JSON), UpdatedAt = @now
+            """, new
+        {
+            sourceId,
+            variantId,
+            stated.Name,
+            stated.VariantLabel,
+            stated.Developer,
+            stated.Subtitle,
+            stated.Description,
+            stated.IconUrl,
+            stated.Category,
+            stated.ModificationType,
+            stated.ScreenshotsJson,
+            stated.TagsJson,
+            now,
+        }, tx, cancellationToken: ct));
+    }
+
+    /// <summary>Characters of a stated description: a TEXT column holds 65,535 bytes, at most 4 per character.</summary>
+    private const int MaxStatedDescription = 16_000;
 
     internal static async Task BumpRevisionAsync(MySqlConnection c, MySqlTransaction tx, DateTime now, CancellationToken ct) =>
         await c.ExecuteAsync(new CommandDefinition("""
@@ -740,9 +966,13 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
+
+        /// <summary>Anything but Listed (a missing or unknown value included) is Unlisted: fail closed.</summary>
+        public bool Unlisted => EnumText.Parse<SourceVisibility>(Visibility) != SourceVisibility.Listed;
 
         public bool IsPublishable => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status),
-            EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState));
+            EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState), EnumText.Parse<SourceVisibility>(Visibility));
     }
 
     internal sealed class FoundApp
@@ -756,6 +986,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public long? DeveloperId { get; set; }
         public string Category { get; set; } = "";
         public bool CategoryLocked { get; set; }
+        /// <summary>A placeholder an unlisted source created (Applications.UnlistedOnly).</summary>
+        public bool UnlistedOnly { get; set; }
         public long? DisplaySourceId { get; set; }
         public long? SubtitleSourceId { get; set; }
         public long? DescriptionSourceId { get; set; }
@@ -765,14 +997,15 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public string? DisplayStatus { get; set; }
         public string? DisplayTrust { get; set; }
         public string? DisplayRights { get; set; }
+        public string? DisplayVisibility { get; set; }
 
         public AppDisplay Current => new(Name, Subtitle, Description, IconUrl, DeveloperId, EnumText.Parse<AppCategory>(Category), CategoryLocked,
             DisplaySourceId, SubtitleSourceId, DescriptionSourceId, IconSourceId, DeveloperSourceId, CategorySourceId);
 
-        /// <summary>The recorded provider exists and is publishable now (a deleted source is not).</summary>
+        /// <summary>The recorded provider exists and is publishable now (a deleted source is not, nor an Unlisted one).</summary>
         public bool ProviderPublishable => DisplaySourceId is not null && DisplayStatus is not null
             && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus), EnumText.Parse<TrustState>(DisplayTrust),
-                EnumText.Parse<RightsState>(DisplayRights));
+                EnumText.Parse<RightsState>(DisplayRights), EnumText.Parse<SourceVisibility>(DisplayVisibility));
 
         public bool ProviderAuthoritative => DisplayTrust is not null && EnumText.Parse<TrustState>(DisplayTrust) == TrustState.PublisherVerified;
     }
@@ -781,6 +1014,47 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
     {
         public long AppId { get; set; }
         public long? VariantId { get; set; }
+        /// <summary>The variant is a placeholder an unlisted source created; null when there is no variant.</summary>
+        public bool? VariantUnlistedOnly { get; set; }
+    }
+
+    private sealed class ListingMetadataRow
+    {
+        public string Name { get; set; } = "";
+        public string VariantLabel { get; set; } = "";
+        public string? Developer { get; set; }
+        public string? Subtitle { get; set; }
+        public string? Description { get; set; }
+        public string? IconUrl { get; set; }
+        public string Category { get; set; } = "";
+        public string ModificationType { get; set; } = "";
+        public string? ScreenshotsJson { get; set; }
+        public string? TagsJson { get; set; }
+
+        /// <summary>Text compared ordinally (the column collation ignores case); JSON arrays by their elements (MySQL
+        /// rewrites the stored text).</summary>
+        public bool SameAs(ListingMetadataRow o) =>
+            string.Equals(Name, o.Name, StringComparison.Ordinal) && string.Equals(VariantLabel, o.VariantLabel, StringComparison.Ordinal)
+            && string.Equals(Developer, o.Developer, StringComparison.Ordinal) && string.Equals(Subtitle, o.Subtitle, StringComparison.Ordinal)
+            && string.Equals(Description, o.Description, StringComparison.Ordinal) && string.Equals(IconUrl, o.IconUrl, StringComparison.Ordinal)
+            && string.Equals(Category, o.Category, StringComparison.Ordinal)
+            && string.Equals(ModificationType, o.ModificationType, StringComparison.Ordinal)
+            && JsonList(ScreenshotsJson).SequenceEqual(JsonList(o.ScreenshotsJson), StringComparer.Ordinal)
+            && JsonList(TagsJson).SequenceEqual(JsonList(o.TagsJson), StringComparer.Ordinal)
+            && ScreenshotsJson is null == o.ScreenshotsJson is null && TagsJson is null == o.TagsJson is null;
+
+        private static string[] JsonList(string? json)
+        {
+            if (json is null) return [];
+            try
+            {
+                return JsonSerializer.Deserialize<string[]>(json) ?? [];
+            }
+            catch (JsonException)
+            {
+                return ["\u0000invalid"];
+            }
+        }
     }
 
     private sealed class ScreenshotRow
@@ -809,6 +1083,8 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public DateTime? ReleaseDate { get; set; }
         public string? MinOS { get; set; }
         public string? Changelog { get; set; }
+        /// <summary>A placeholder an unlisted source created (Versions.UnlistedOnly).</summary>
+        public bool UnlistedOnly { get; set; }
 
         public VersionMetadata Metadata => new(ReleaseDate is { } d ? DateTime.SpecifyKind(d, DateTimeKind.Utc) : null, MinOS, Changelog);
     }
