@@ -257,13 +257,13 @@ tolerates their absence, and the new HTML works with the old script.
 | OpenAPI document | Generated from mapped routes. | The private route is excluded; the new admin routes appear like the existing admin routes. |
 | Cloudflare edge | Not configurable from the repository. | The route relies on `private, no-store`; see "Not covered". |
 
-Nothing public changes visibly (D8): no public script or stylesheet changes, so the `?v=20261220` asset token
-stays. The wording of `/transparency`, `docs/privacy-and-rights.md` and the README is corrected to say that unlisted
+Nothing public changes visibly (D8) beyond wording. The wording of `/transparency`, `docs/privacy-and-rights.md` and the README is corrected to say that unlisted
 sources exist, are held to the same rights rule, and are not shown publicly. Two other public pages had sentences that
 became untrue and were corrected in their HTML only: `app.html` ("every public source that lists this app") and
-`builder.html` ("all public sources", twice). The builder's script still says "All approved sources" in its source
-counter and "from all approved sources" in its summary, and `source.js` calls an unlisted source's id "not an
-approved source"; changing them needs a script change and an asset-token bump.
+`builder.html` ("all public sources", twice). The builder's script says "All public sources" in its source counter and
+"from all public sources" in its summary, and `source.js` says an unknown or unlisted source's id is "not a public
+source"; because those two scripts changed, the asset token of every public page moved from `?v=20261220` to
+`?v=20261221`.
 
 ## 11. Migration and deployment (D10)
 
