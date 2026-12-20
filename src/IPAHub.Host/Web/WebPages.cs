@@ -33,9 +33,10 @@ public static class WebPages
 
     /// <summary>
     /// Paths owned by the API, operations or publication endpoints. The site never answers these with HTML, even when
-    /// they 404: machine clients must get their own error shape.
+    /// they 404: machine clients must get their own error shape. <c>/private</c> (the private feeds of unlisted sources)
+    /// carries a secret in its path: an unmatched one must not get the site's page either.
     /// </summary>
-    private static readonly string[] ReservedPrefixes = ["/api", "/health", "/g", "/custom", "/metrics"];
+    private static readonly string[] ReservedPrefixes = ["/api", "/health", "/g", "/custom", "/metrics", "/private"];
 
     public static bool IsReserved(PathString path)
     {
