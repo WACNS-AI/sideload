@@ -198,20 +198,30 @@ public partial class AdminUiBehaviourTests
     }
 
     [NodeTheory]
-    [InlineData("Active", "Unreviewed", "Permitted", false)]
-    [InlineData("Offline", "PublisherVerified", "Permitted", false)]
-    [InlineData("PendingApproval", "Unreviewed", "Permitted", true)]
-    [InlineData("Active", "Quarantined", "Permitted", true)]
-    [InlineData("Active", "Unreviewed", "Unknown", true)]
-    [InlineData("Disabled", "Unreviewed", "Permitted", true)]
-    public void The_panel_says_the_address_answers_404_until_the_rights_rule_holds(string status, string trust, string rights, bool note)
+    [InlineData("Active", "Unreviewed", "Permitted", null)]
+    [InlineData("Offline", "PublisherVerified", "Permitted", null)]
+    [InlineData("PendingApproval", "Unreviewed", "Permitted", "status Pending Approval")]
+    [InlineData("Active", "Quarantined", "Permitted", "trust Quarantined")]
+    [InlineData("Active", "Blocked", "Permitted", "trust Blocked")]
+    [InlineData("Active", "Unreviewed", "Unknown", "rights Unknown")]
+    [InlineData("Disabled", "Unreviewed", "Permitted", "status Disabled")]
+    [InlineData("Retired", "Quarantined", "Revoked", "status Retired, trust Quarantined, rights Revoked")]
+    public void The_panel_says_the_address_answers_404_and_names_what_fails(string status, string trust, string rights, string? failing)
     {
         var r = AdminUiScripts.Run("sources-panel", new
         {
             roles = new[] { "Owner" }, sources = new[] { Source(7, "Hidden Repo", "Unlisted", ExistingFeed, status, trust, rights) }, open = 7,
         });
         var text = r["feedPanel"]!["text"]!.GetValue<string>();
-        Assert.Equal(note, text.Contains("The address answers 404 until the source is approved with rights Permitted.", StringComparison.Ordinal));
+        const string rule = "The address answers 404 until the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted.";
+        if (failing is null)
+        {
+            Assert.DoesNotContain("answers 404", text, StringComparison.Ordinal);
+            return;
+        }
+
+        // The whole rule, then only the part that fails: a quarantined source with rights Permitted is told about its trust.
+        Assert.Contains(rule + " Not met now: " + failing + ".", text, StringComparison.Ordinal);
     }
 
     [NodeFact]
@@ -269,10 +279,24 @@ public partial class AdminUiBehaviourTests
     }
 
     [NodeFact]
-    public void An_http_base_url_still_gets_the_add_links_the_server_built()
+    public void An_http_base_url_keeps_the_query_add_links_and_drops_feather_and_ksign()
     {
+        // Feather and KSign ignore anything after /source/ that does not start with https://, so an http address gets no
+        // add link for them even when an (older) server built one; the three ?url= installers accept an http address.
         const string httpBase = "http://localhost:5080";
-        var (token, created) = NewToken(baseUrl: httpBase);
+        var t = PrivateFeedToken.Generate();
+        var feeds = InstallerKeys.All.Select(i =>
+        {
+            var url = PrivateFeedRoutes.Url(httpBase, t.Token, i);
+            string? addLink = i switch
+            {
+                InstallerKeys.AltStore or InstallerKeys.SideStore or InstallerKeys.LiveContainer => i + "://source?url=" + Uri.EscapeDataString(url),
+                InstallerKeys.Feather or InstallerKeys.KSign => i + "://source/" + url,
+                _ => null,
+            };
+            return new { installer = i, url, addLink };
+        }).ToArray();
+        var created = new { sourceId = 7, token = t.Token, prefix = t.Prefix, createdAt = "2026-12-20T10:00:00Z", rotated = false, feeds };
         var r = AdminUiScripts.Run("sources-feed-token", new { roles = new[] { "Owner" }, sources = TwoSources(), open = 7, created });
 
         var rows = r["shown"]!["once"]!["rows"]!.AsArray().Select(x => x!).ToArray();
@@ -280,10 +304,14 @@ public partial class AdminUiBehaviourTests
         foreach (var row in rows)
         {
             var installer = row["installer"]!.GetValue<string>();
-            var expected = PrivateFeedRoutes.AddLink(installer, PrivateFeedRoutes.Url(httpBase, token, installer));
-            if (expected is null) Assert.Null(row["add"]);
-            else Assert.Equal(expected, row["add"]!["href"]!.GetValue<string>());
+            var url = PrivateFeedRoutes.Url(httpBase, t.Token, installer);
+            Assert.Equal(url, row["url"]!.GetValue<string>());
+            if (installer is InstallerKeys.AltStore or InstallerKeys.SideStore or InstallerKeys.LiveContainer)
+                Assert.Equal(installer + "://source?url=" + Uri.EscapeDataString(url), row["add"]!["href"]!.GetValue<string>());
+            else Assert.Null(row["add"]);
         }
+
+        AssertNothingKept(r, t.Token);
     }
 
     [NodeFact]
@@ -309,6 +337,7 @@ public partial class AdminUiBehaviourTests
     [InlineData("other")]
     [InlineData("reload")]
     [InlineData("filter")]
+    [InlineData("pagehide")]
     public void Leaving_the_addresses_removes_them_and_the_token_from_the_page(string leave)
     {
         var (token, created) = NewToken();

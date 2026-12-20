@@ -402,7 +402,7 @@ If nothing changed, the form says "Nothing has changed." and sends nothing.
 - the rights to Restricted or Revoked, or
 - the trust to Quarantined or Blocked.
 
-The dialog "Confirm changes to <name>" lists the changes and explains that listings stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and Permitted. Press "Save changes" in the dialog to go ahead. Some changes also unpublish but are **not** confirmed: rights from Permitted to Unknown, and the status to Pending Approval or Validating. Check before you save.
+The dialog "Confirm changes to <name>" lists the changes and explains that listings stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and Permitted. For a source that is Unlisted after the save, which publishes nothing, it says instead: "Its private feed address answers 404 from the next request until the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted again." Everyone the address was given to loses access at once, not at the next publication. Press "Save changes" in the dialog to go ahead. Some changes also unpublish but are **not** confirmed: rights from Permitted to Unknown, and the status to Pending Approval or Validating. Check before you save.
 
 **What a save does**
 
@@ -483,7 +483,7 @@ The list shows the badge "Unlisted" after the name of an Unlisted source (2.3.2)
 The source panel of an Unlisted source has a section "Private feed". It is not shown for a Listed source.
 
 - **State line.** "No private feed address yet." or "Address created <time> (token <prefix>…). It cannot be shown again." The prefix is the first 12 characters of the token, for example `ihf_1a2b3c4d`, enough to tell which token is active.
-- When the source does not pass the rights rule, the panel adds: "The address answers 404 until the source is approved with rights Permitted."
+- When the source does not pass the rights rule, the panel adds: "The address answers 404 until the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted. Not met now: …", followed by what fails, for example "trust Quarantined" or "status Disabled, rights Unknown"
 - **"Generate address…"** (no token yet) and **"Rotate address…"** (a token exists): Owner only. Each opens a dialog with a reason and a confirm button ("Create address" or "Rotate address"). Rotate warns: "The current address stops working at once for everyone who has it."
 - **"Revoke address…"**: Owner and Operator, shown only when a token exists. Asks for a reason and confirms with "Revoke address": "The address stops working at once." The source keeps its listings, and an Owner can generate a new address later.
 
@@ -492,10 +492,12 @@ After Generate or Rotate, the panel shows the addresses **once**, under "Copy th
 | Installer | What the row offers |
 |---|---|
 | AltStore, SideStore, LiveContainer | The address in a read-only field with a "Copy" button, and an "Add to <installer>" link (`altstore://source?url=`, `sidestore://source?url=`, `livecontainer://source?url=` followed by the percent-encoded address) |
-| Feather, KSign | The address with a "Copy" button, and an "Add to <installer>" link (`feather://source/`, `ksign://source/` followed by the address as it is) |
+| Feather, KSign | The address with a "Copy" button, and an "Add to <installer>" link (`feather://source/`, `ksign://source/` followed by the address as it is) when the address starts with `https://`. Feather and KSign ignore an `http://` address in a link, so a site configured with an http address (a test setup) gets no link for them; copy the address instead |
 | ESign, Scarlet | The address with a "Copy" button only. These installers get no add link: the person pastes the address in the installer |
 
-Copy what you need before you leave. Pressing "Done", closing the panel, opening another source, reloading the list or reloading the page removes the block. If the panel was closed before the answer arrived, the address was still created or rotated but is not shown; a warning says so, and only a new rotation gives an address you can copy. **The token cannot be shown again**, not to you and not to any other administrator: the server keeps only a one-way hash of it. If it is lost, rotate.
+Copy what you need before you leave. Pressing "Done", closing the panel, opening another source, reloading the list, reloading the page or leaving it (also when the browser keeps it for its Back button) removes the block.
+
+Closing the dialog ("Cancel", the close button or Escape) after pressing "Create address" or "Rotate address" does not stop the request: the server still creates or rotates the address, and a rotated address stops working. When the answer arrives and the panel of that source is still open, the addresses are shown there as usual. When the panel was closed, or another source opened, before the answer arrived, the addresses are not shown: a warning says "The private feed address of <name> was created (or rotated) after its panel closed, so it cannot be shown.", and only a new rotation gives an address you can copy. **The token cannot be shown again**, not to you and not to any other administrator: the server keeps only a one-way hash of it. If it is lost, rotate.
 
 Whether the installers accept a private address, and whether the add links open them, has not been tested on an iPhone (`docs/compatibility.md`, "Private feeds").
 
@@ -531,7 +533,8 @@ What stays public: an app name, developer or category the source had supplied as
 
 - the private feed address is revoked at once (the audit entry `source.update` records `tokenRevoked: true` in its "after" view);
 - the source's listings return to waiting for review, and a read of the source is queued;
-- **its apps appear publicly only after that read has been applied.** If the source cannot be read, its listings stay unpublished until it can. Setting rights to Permitted in the same or a later save does not publish them earlier.
+- **its apps appear publicly only after that read has been applied**, with one exception below. If the source cannot be read, its listings stay unpublished until it can.
+- Setting rights to Permitted, in the same or a later save, does not publish a listing whose app, variant or version so far only Unlisted sources have seen. A later save that sets Permitted does publish, before that read, the source's listings of apps, variants and versions that a Listed source already lists.
 
 #### What the admin pages show
 

@@ -116,6 +116,16 @@
   function meetsRightsRule(s) {
     return ruleStatuses.indexOf(s.status) >= 0 && ruleExcludedTrust.indexOf(s.trust) < 0 && s.rights === rulePermitted;
   }
+  var rightsRuleText = 'the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted';
+
+  /** The parts of the rights rule the source fails now, e.g. "trust Quarantined" (empty when it meets the rule). */
+  function rightsRuleFailures(s) {
+    var out = [];
+    if (ruleStatuses.indexOf(s.status) < 0) out.push('status ' + IH.humanize(s.status));
+    if (ruleExcludedTrust.indexOf(s.trust) >= 0) out.push('trust ' + IH.humanize(s.trust));
+    if (s.rights !== rulePermitted) out.push('rights ' + IH.humanize(s.rights));
+    return out;
+  }
 
   // ------------------------------------------------ private feed addresses (PrivateFeedRoutes)
 
@@ -127,14 +137,15 @@
   function installerName(key) { return installerNames[key] || String(key); }
 
   /** The start every add link of an installer has (PrivateFeedRoutes.AddLink): AltStore, SideStore and LiveContainer take
-      the percent-encoded feed URL, Feather and KSign the raw one. ESign and Scarlet have none (copy only). The feed URL
-      itself may be http or https (it is built from Publication:BaseUrl): only the installer scheme is checked here. */
+      the percent-encoded feed URL, which may be http or https (it is built from Publication:BaseUrl). Feather and KSign
+      take the raw URL and ignore anything after /source/ that does not start with https://, so an http link for them is
+      dropped here (the address can still be copied). ESign and Scarlet have none (copy only). */
   var addLinkStarts = {
     altstore: 'altstore://source?url=http',
     sidestore: 'sidestore://source?url=http',
     livecontainer: 'livecontainer://source?url=http',
-    feather: 'feather://source/http',
-    ksign: 'ksign://source/http'
+    feather: 'feather://source/https://',
+    ksign: 'ksign://source/https://'
   };
 
   /** The server's add link as it is, or null when it is not one of the known installer schemes (IH.h would turn these
@@ -381,8 +392,10 @@
       var panelTitle = IH.byId('source-panel-title');
       var panel = new window.bootstrap.Offcanvas(panelEl);
       var panelSeq = 0;
-      // Closing the panel discards the one-time feed addresses.
+      // Closing the panel discards the one-time feed addresses, and so does leaving the page: the admin pages may be kept
+      // in the back/forward cache, which would otherwise show the block again on Back.
       $(panelEl).on('hidden.bs.offcanvas', function () { dropFeedOnce(); });
+      window.addEventListener('pagehide', function () { dropFeedOnce(); });
 
       function openPanel(id) {
         dropFeedOnce();
@@ -666,12 +679,16 @@
             list.refresh();
           }
           var visibilityEffect = body.visibility ? visibilityConsequence[body.visibility] || null : null;
+          // An Unlisted source (after this edit) publishes nothing: what stops is its private feed address, at once.
+          var unlistedAfter = (body.visibility || visibilityOf(s)) === UNLISTED;
+          var destructiveEffect = !destructive ? null : unlistedAfter
+            ? 'Its private feed address answers 404 from the next request until ' + rightsRuleText + ' again.'
+            : 'Listings from this source stop being published at the next publication unless ' + rightsRuleText + '.';
           if (destructive || visibilityEffect) {
             IH.confirmAction({
               title: 'Confirm changes to ' + (s.name || 'source #' + s.id),
               what: 'You are changing: ' + changes.join('; ') + '.',
-              consequence: [visibilityEffect, destructive ? 'Listings from this source stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted.' : null]
-                .filter(Boolean).join(' '),
+              consequence: [visibilityEffect, destructiveEffect].filter(Boolean).join(' '),
               confirmLabel: 'Save changes',
               reasonValue: body.reason,
               onConfirm: function (v) { body.reason = v.reason; return send(); }
@@ -722,14 +739,24 @@
             ? h('p', { 'class': 'ih-feed-state' }, 'Address created ', IH.fmtDate(feed.createdAt), ' (token ', h('code', { text: feed.prefix + '…' }),
               '). It cannot be shown again.')
             : h('p', { 'class': 'ih-feed-state', text: 'No private feed address yet.' }),
-          meetsRightsRule(s) ? null : h('p', { 'class': 'alert alert-warning', text: 'The address answers 404 until the source is approved with rights Permitted.' }),
+          meetsRightsRule(s) ? null : h('p', { 'class': 'alert alert-warning ih-feed-rule',
+            text: 'The address answers 404 until ' + rightsRuleText + '. Not met now: ' + rightsRuleFailures(s).join(', ') + '.' }),
           actions.firstChild ? actions : null);
       }
 
-      /** Owner only: POST feed-token creates the address, or replaces it when one exists (rotate). */
+      /** Owner only: POST feed-token creates the address, or replaces it when one exists (rotate). The server commits the
+          new token even when the dialog is closed while the request runs, so the answer is handled then too: normally once
+          the dialog has closed with it, otherwise as soon as it arrives. */
       function createFeedToken(s, box, rotate) {
         var name = s.name || 'source #' + s.id;
         var my = panelSeq;
+        var dialogOpen = true;
+        var handled = false;
+        function handle(r) {
+          if (handled || !r || typeof r !== 'object') return;
+          handled = true;
+          feedTokenCreated(s, box, rotate, my, r);
+        }
         IH.confirmAction({
           title: (rotate ? 'Rotate the private feed address of ' : 'Create a private feed address for ') + name,
           what: rotate ? 'The current address stops working at once for everyone who has it.'
@@ -737,18 +764,32 @@
           consequence: 'The new address is shown once, here in the panel. Anyone who has it can use it and pass it on; if it is lost, rotate it.',
           confirmLabel: rotate ? 'Rotate address' : 'Create address',
           danger: !!rotate,
-          onConfirm: function (v) { return IH.api('POST', '/admin/sources/' + s.id + '/feed-token', { body: { reason: v.reason } }); }
-        }).then(function (r) {
-          if (!r || typeof r !== 'object') return;
-          if (my !== panelSeq || !window.document.body.contains(box)) {
-            IH.flash('The private feed address of ' + name + ' was ' + (rotate ? 'rotated' : 'created') + ' after its panel closed, so it cannot be shown. Rotate it to get an address you can copy.', 'warning');
-            return;
+          onConfirm: function (v) {
+            return IH.api('POST', '/admin/sources/' + s.id + '/feed-token', { body: { reason: v.reason } }).then(function (r) {
+              if (!dialogOpen) handle(r);
+              return r;
+            });
           }
-          s.privateFeed = { prefix: r.prefix, createdAt: r.createdAt };
-          renderFeedPanel(box, s);
-          showFeedOnce(box, Array.isArray(r.feeds) ? r.feeds : []);
-          IH.flash(rotate ? 'Private feed address of ' + name + ' rotated. The previous address no longer works.' : 'Private feed address of ' + name + ' created.');
+        }).then(function (r) {
+          dialogOpen = false;
+          handle(r);
         });
+      }
+
+      /** Shows a new token's addresses in the panel they were made in, if it is still open; otherwise warns. */
+      function feedTokenCreated(s, box, rotate, my, r) {
+        var name = s.name || 'source #' + s.id;
+        var samePanel = my === panelSeq && window.document.body.contains(box);
+        s.privateFeed = { prefix: r.prefix, createdAt: r.createdAt };
+        if (samePanel) renderFeedPanel(box, s);
+        // Bootstrap keeps "show" while the panel slides out, with "hiding" added.
+        var panelOpen = panelEl.classList.contains('show') && !panelEl.classList.contains('hiding');
+        if (!samePanel || !panelOpen) {
+          IH.flash('The private feed address of ' + name + ' was ' + (rotate ? 'rotated' : 'created') + ' after its panel closed, so it cannot be shown. Rotate it to get an address you can copy.', 'warning');
+          return;
+        }
+        showFeedOnce(box, Array.isArray(r.feeds) ? r.feeds : []);
+        IH.flash(rotate ? 'Private feed address of ' + name + ' rotated. The previous address no longer works.' : 'Private feed address of ' + name + ' created.');
       }
 
       /** Operator: POST feed-token/revoke. The answer is the updated source. */

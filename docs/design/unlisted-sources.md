@@ -178,8 +178,9 @@ after which every request of that network to the route gets 429 until the window
 
 ## 7. Token lifecycle (D4)
 
-- Format: `ihf_` + 64 lower-case hex characters (32 bytes from the system CSPRNG). Hex, not base64url: some installers
-  lower-case URL paths. A presented token is lower-cased before it is checked.
+- Format: `ihf_` + 64 lower-case hex characters (32 bytes from the system CSPRNG). Hex, not base64url: AltStore and
+  SideStore identify a source by its lower-cased host and path, so tokens must stay unique when case is ignored (they
+  fetch the address in its original case). A presented token is lower-cased before it is checked.
 - Stored: SHA-256 (hex) of the token, the first 12 characters as a display prefix, and the creation time.
 - Created or rotated by `POST /api/v1/admin/sources/{id}/feed-token` (Owner only; API keys can never do it). The
   answer carries the token and the ready URLs **once**; rotation replaces the hash in the same statement, so the old

@@ -44,7 +44,7 @@ thing that protects that address.
 
 | Aspect | Rule |
 |---|---|
-| Format | `ihf_` followed by 64 lower-case hexadecimal characters: 32 bytes from the system CSPRNG (`RandomNumberGenerator`). Hex rather than base64url because some installers lower-case URL paths; a presented token is lower-cased before it is checked. The format is public; a malformed token is refused without a database query. |
+| Format | `ihf_` followed by 64 lower-case hexadecimal characters: 32 bytes from the system CSPRNG (`RandomNumberGenerator`). Hex rather than base64url because AltStore and SideStore identify a source by its lower-cased host and path, so tokens must stay unique when case is ignored (no installer was found to change the case of the path it fetches); a presented token is lower-cased before it is checked. The format is public; a malformed token is refused without a database query. |
 | Storage | Only the SHA-256 hash (`Sources.FeedTokenHash`, unique index), the first 12 characters as a display prefix (`FeedTokenPrefix`) and the creation time. The token cannot be recovered from the database or a backup; a lost token is replaced by rotating. |
 | Lookup | One indexed equality on the hash. How many leading characters of a guess are right has no effect on the time taken. |
 | Issue | `POST /api/v1/admin/sources/{id}/feed-token`, Owner only (`admin.owner`, which no API key satisfies). The token and the ready URLs are in that one answer only (`Cache-Control: no-store`). Rotation replaces the hash in one statement, so the old address is dead when the call returns. Revoke (`admin.operate`) clears it, and so does making the source Listed. Only an unlisted source can have a token. |
