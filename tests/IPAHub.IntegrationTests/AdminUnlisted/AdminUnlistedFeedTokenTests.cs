@@ -34,14 +34,10 @@ public sealed partial class AdminUnlistedFeedTokenTests(MySqlFixture db) : IClas
     /// <summary>Neither the token nor its hash appears in the source list, the source, the audit trail or the audit table.</summary>
     private async Task AssertNowhereAsync(HttpClient c, long id, params string[] secrets)
     {
-        var bodies = new[]
-        {
-            await (await c.Get("/sources?limit=200")).Content.ReadAsStringAsync(),
-            await (await c.Get($"/sources?visibility=Unlisted&limit=200")).Content.ReadAsStringAsync(),
-            await (await c.Get($"/sources/{id}")).Content.ReadAsStringAsync(),
-            await (await c.Get("/audit?limit=200")).Content.ReadAsStringAsync(),
-            await (await c.Get($"/audit?targetType=Source&targetId={Text(id)}")).Content.ReadAsStringAsync(),
-        };
+        var bodies = new List<string>();
+        foreach (var path in new[] { "/sources?limit=200", "/sources?visibility=Unlisted&limit=200", $"/sources/{id}", "/audit?limit=200",
+                     $"/audit?targetType=Source&targetId={Text(id)}" })
+            bodies.Add((await (await c.Get(path)).JsonAsync(HttpStatusCode.OK)).GetRawText());
         foreach (var secret in secrets)
         {
             foreach (var body in bodies) Assert.DoesNotContain(secret, body, StringComparison.OrdinalIgnoreCase);
