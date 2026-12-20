@@ -129,7 +129,7 @@ internal static class ModerationRestore
     /// </summary>
     public static Task<int> ApplyAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<Row> rows, CancellationToken ct) =>
         RecomputeAsync(c, tx, rows, (row, imposed) => Lift(imposed, EnumText.Parse<RightsState>(row.RightsState),
-            AwaitsObservation(EnumText.Parse<SourceVisibility>(row.Visibility), row.OnPlaceholder)), ct);
+            AwaitsObservation(SourceVisibilityText.Parse(row.Visibility), row.OnPlaceholder)), ct);
 
     /// <summary>
     /// After a merge: the merged application's rows are now published under the target, so the target's standing

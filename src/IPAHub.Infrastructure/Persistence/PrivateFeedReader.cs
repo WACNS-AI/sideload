@@ -100,7 +100,7 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
         public bool DisplayShown(long sourceId) => DisplaySourceId is null || DisplaySourceId == sourceId
             || DisplayStatus is not null && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus),
                 EnumText.Parse<TrustState>(DisplayTrust), EnumText.Parse<RightsState>(DisplayRights),
-                EnumText.Parse<SourceVisibility>(DisplayVisibility));
+                SourceVisibilityText.Parse(DisplayVisibility));
     }
 
     private sealed class ChangelogRow
