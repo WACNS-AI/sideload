@@ -69,16 +69,17 @@ public sealed class PrivateFeedServiceTests
         public CapturingLogger<PrivateFeedService> Log { get; } = new();
         public PrivateFeedService Service { get; }
 
-        public Harness()
+        public Harness(Action<PublicationOptions>? configure = null)
         {
+            var publication = new PublicationOptions { BaseUrl = BaseUrl + "/", RepositoryIdentifier = RepositoryIdentifier };
+            configure?.Invoke(publication);
             ICatalogExporter[] exporters =
             [
                 new AltStoreExporter(), new SideStoreExporter(), new LiveContainerExporter(), new FeatherExporter(), new ESignExporter(),
                 new KSignExporter(), new ScarletExporter(),
             ];
             Service = new PrivateFeedService(Store, Reader, exporters,
-                Options.Create(new PublicationOptions { BaseUrl = BaseUrl + "/", RepositoryIdentifier = RepositoryIdentifier }),
-                new FakeTimeProvider(Now), Log);
+                Options.Create(publication), new FakeTimeProvider(Now), Log);
         }
 
         /// <summary>A token registered for <paramref name="source"/> and a catalog for the reader.</summary>
@@ -255,6 +256,34 @@ public sealed class PrivateFeedServiceTests
         if (root.TryGetProperty("website", out var website)) Assert.Equal(BaseUrl, website.GetString());
         // The formats with a source document all name the URL they are served from.
         if (installer != InstallerKeys.Scarlet) Assert.True(root.TryGetProperty("sourceURL", out _), installer + " has no sourceURL");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Without_a_repository_description_the_altstore_family_still_gets_a_subtitle(string? description)
+    {
+        // Without a subtitle AltStore and SideStore show the stored source URL, which carries the token.
+        var h = new Harness(o => o.Description = description);
+        var token = h.Register(Source());
+        foreach (var installer in new[] { InstallerKeys.AltStore, InstallerKeys.SideStore })
+        {
+            var result = await h.Service.GetAsync(token, installer, CancellationToken.None);
+            Assert.Equal(PrivateFeedStatus.Ok, result.Status);
+            using var doc = JsonDocument.Parse(result.Body);
+            Assert.True(doc.RootElement.TryGetProperty("subtitle", out var subtitle), installer + " has no subtitle");
+            Assert.Equal("Private Source Marker", subtitle.GetString());
+        }
+
+        Assert.Equal("Private Source Marker", PrivateFeedService.Identity(new PublicationOptions { Description = description }, Source(), InstallerKeys.ESign).Description);
+    }
+
+    [Fact]
+    public void A_set_repository_description_is_the_private_feeds_description()
+    {
+        var identity = PrivateFeedService.Identity(new PublicationOptions { Description = "Hub text" }, Source(), InstallerKeys.AltStore);
+        Assert.Equal("Hub text", identity.Description);
     }
 
     [Fact]

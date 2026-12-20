@@ -15,8 +15,8 @@ namespace IPAHub.Host.Api;
 /// <item>404: one constant answer (<see cref="NotFoundBody"/>) for a malformed, unknown, revoked or rotated token, a source
 /// that is not Unlisted or fails the rights rule, and an unknown installer. Each one uses up one failed lookup of the
 /// client network (<see cref="PrivateFeedFailureThrottle"/>).</item>
-/// <item>429 (<see cref="TooManyRequestsBody"/>, with Retry-After): the network's failed lookups are used up, answered
-/// before the token is looked at; the per-minute budget (<see cref="PrivateFeedRateLimiting.Policy"/>) gets the same body
+/// <item>429 (<see cref="TooManyRequestsBody"/>, with Retry-After): the network's failed lookups, counting its lookups
+/// still in progress, are used up, answered before the token is looked at; the per-minute budget (<see cref="PrivateFeedRateLimiting.Policy"/>) gets the same body
 /// from the shared rejection handler.</item>
 /// </list>
 /// The handler writes its bodies itself, with Content-Type and Content-Length, so neither the status code pages nor the
@@ -60,17 +60,24 @@ public static class PrivateFeedEndpoints
         [FromServices] PrivateFeedFailureThrottle throttle, CancellationToken ct)
     {
         var network = RateLimits.ClientNetwork(ctx.Connection.RemoteIpAddress);
-        if (throttle.IsExhausted(network, out var retryAfter))
+        // The slot is taken before the token is looked at, and counts against the budget until the lookup ends, so a burst
+        // of concurrent wrong guesses cannot all pass the check before the first failure is recorded.
+        if (!throttle.TryBeginLookup(network, out var lookup, out var retryAfter))
         {
             ctx.Response.Headers.RetryAfter = PrivateFeedRateLimiting.RetryAfterSeconds(retryAfter);
             await WriteAsync(ctx, StatusCodes.Status429TooManyRequests, ProblemContentType, TooManyRequestsBytes, ct);
             return;
         }
 
-        var result = await service.GetAsync(token, installer, ct);
+        PrivateFeedResult result;
+        using (lookup)
+        {
+            result = await service.GetAsync(token, installer, ct);
+            if (result.Status != PrivateFeedStatus.Ok) lookup.Fail();
+        }
+
         if (result.Status != PrivateFeedStatus.Ok)
         {
-            throttle.RecordFailure(network);
             await WriteAsync(ctx, StatusCodes.Status404NotFound, ProblemContentType, NotFoundBytes, ct);
             return;
         }

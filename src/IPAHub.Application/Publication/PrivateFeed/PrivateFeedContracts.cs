@@ -132,12 +132,13 @@ public static class PrivateFeedRoutes
 
     /// <summary>The add-to-installer link for a feed URL: <c>altstore://source?url=</c>, <c>sidestore://source?url=</c>,
     /// <c>livecontainer://source?url=</c> followed by <see cref="Uri.EscapeDataString(string)"/> of the URL;
-    /// <c>feather://source/</c> and <c>ksign://source/</c> followed by the raw URL; null for esign and scarlet (copy only)
-    /// and for an unknown installer.</summary>
+    /// <c>feather://source/</c> and <c>ksign://source/</c> followed by the raw URL, only for an <c>https://</c> URL (Feather
+    /// and KSign ignore anything after <c>/source/</c> that does not start with it, so the link would add nothing); null
+    /// for Feather and KSign with any other URL, for esign and scarlet (copy only) and for an unknown installer.</summary>
     public static string? AddLink(string installer, string feedUrl) => installer switch
     {
         InstallerKeys.AltStore or InstallerKeys.SideStore or InstallerKeys.LiveContainer => $"{installer}://source?url={Uri.EscapeDataString(feedUrl)}",
-        InstallerKeys.Feather or InstallerKeys.KSign => $"{installer}://source/{feedUrl}",
+        InstallerKeys.Feather or InstallerKeys.KSign when feedUrl.StartsWith("https://", StringComparison.Ordinal) => $"{installer}://source/{feedUrl}",
         _ => null,
     };
 

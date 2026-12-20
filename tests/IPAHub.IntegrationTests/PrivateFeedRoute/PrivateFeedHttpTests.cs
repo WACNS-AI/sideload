@@ -55,6 +55,24 @@ public sealed class PrivateFeedHttpTests(MySqlFixture db) : IClassFixture<MySqlF
             throw new InvalidOperationException("The private reader failed on purpose.");
     }
 
+    /// <summary>A token store that holds every lookup until <see cref="Release"/>; counts the lookups that reached it.</summary>
+    private sealed class GatedTokenStore : IPAHub.Application.Ports.ISourceFeedTokenStore
+    {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrived;
+
+        public int Arrived => Volatile.Read(ref _arrived);
+
+        public void Release() => _gate.TrySetResult();
+
+        public async Task<IPAHub.Application.Ports.SourceRecord?> FindByFeedTokenHashAsync(string tokenHash, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _arrived);
+            await _gate.Task.WaitAsync(ct);
+            return null;
+        }
+    }
+
     /// <summary>A host with generous budgets unless a test sets them (all requests of TestServer share one network).</summary>
     private static WebApplicationFactory<Program> Host(HostFactory factory, int perMinute = 100_000, int failures = 100_000,
         Action<IServiceCollection>? services = null) =>
@@ -313,6 +331,48 @@ public sealed class PrivateFeedHttpTests(MySqlFixture db) : IClassFixture<MySqlF
             using var head = await Send(client, HttpMethod.Head, path);
             Assert.Equal(HttpStatusCode.TooManyRequests, head.StatusCode);
             Assert.Empty(await head.Content.ReadAsByteArrayAsync());
+        }
+    }
+
+    [MySqlFact]
+    public async Task Concurrent_wrong_tokens_never_get_more_lookups_than_the_failed_lookup_budget()
+    {
+        const int budget = 3;
+        const int requests = 10;
+        var store = new GatedTokenStore();
+        using var factory = new HostFactory(db);
+        using var host = Host(factory, failures: budget, services: s => s.AddSingleton<IPAHub.Application.Ports.ISourceFeedTokenStore>(store));
+        using var client = host.CreateClient();
+
+        // Every request is in flight at once: the lookups that reach the store wait there until all others have answered.
+        var completed = 0;
+        var sends = Enumerable.Range(0, requests).Select(async _ =>
+        {
+            var r = await client.GetAsync(PrivateFeedRoutes.Path(PrivateFeedToken.Generate().Token, InstallerKeys.AltStore));
+            Interlocked.Increment(ref completed);
+            return r;
+        }).ToArray();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (store.Arrived + Volatile.Read(ref completed) < requests && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.True(store.Arrived <= budget, $"{store.Arrived} lookups reached the store with a budget of {budget}");
+        store.Release();
+
+        var responses = await Task.WhenAll(sends);
+        try
+        {
+            Assert.Equal(store.Arrived, responses.Count(r => r.StatusCode == HttpStatusCode.NotFound));
+            Assert.Equal(requests - store.Arrived, responses.Count(r => r.StatusCode == HttpStatusCode.TooManyRequests));
+            Assert.All(responses.Where(r => r.StatusCode == HttpStatusCode.TooManyRequests),
+                r => Assert.True(int.TryParse(Header(r, "Retry-After"), out var seconds) && seconds > 0));
+
+            // The budget is used up now: refused before any lookup.
+            using var after = await client.GetAsync(PrivateFeedRoutes.Path(PrivateFeedToken.Generate().Token, InstallerKeys.AltStore));
+            Assert.Equal(HttpStatusCode.TooManyRequests, after.StatusCode);
+            Assert.Equal(budget, store.Arrived);
+        }
+        finally
+        {
+            foreach (var r in responses) r.Dispose();
         }
     }
 

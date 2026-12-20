@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
@@ -14,7 +15,8 @@ namespace IPAHub.Host.Shared;
 /// <see cref="DefaultPerMinute"/>), answered 429 by the shared rejection handler of <see cref="RateLimits"/>;</item>
 /// <item>the failed-lookup budget (<see cref="PrivateFeedFailureThrottle"/>): every 404 of the handler takes one of
 /// <see cref="FailuresPerWindowKey"/> (default <see cref="DefaultFailuresPerWindow"/>) per
-/// <see cref="FailureWindowMinutesKey"/> minutes (default <see cref="DefaultFailureWindowMinutes"/>); once they are used up,
+/// <see cref="FailureWindowMinutesKey"/> minutes (default <see cref="DefaultFailureWindowMinutes"/>), and a lookup still in
+/// progress holds one until it ends (so concurrent guesses count before they fail); once they are used up,
 /// every request of that network to the route is answered 429 before its token is looked at, whatever the token, until the
 /// window ends. Guessing tokens is therefore limited, and the 429 says nothing about the token presented.</item>
 /// </list>
@@ -70,13 +72,24 @@ public static class PrivateFeedRateLimiting
 
 /// <summary>
 /// The failed-lookup budget of the private feed route, per client network (a singleton, disposed with the host). The
-/// handler asks <see cref="IsExhausted"/> before it looks at the token and calls <see cref="RecordFailure"/> for every 404
-/// it answers. Fixed windows: a network that used its budget up waits for the end of the window.
+/// handler takes a lookup slot (<see cref="TryBeginLookup"/>) before it looks at the token and either marks it failed
+/// (<see cref="Lookup.Fail"/>, every 404) or lets it go (a 200, an error). A slot is refused while the failures already
+/// recorded plus the lookups still running reach the budget, so concurrent wrong guesses cannot get past it: at most the
+/// budget of lookups can fail per window, however many arrive at once. Fixed windows: a network that used its budget up
+/// waits for the end of the window.
 /// </summary>
 public sealed class PrivateFeedFailureThrottle : IDisposable
 {
+    /// <summary>Retry-After of a refusal while the budget is only held by lookups still running: they may succeed.</summary>
+    internal static readonly TimeSpan BusyRetryAfter = TimeSpan.FromSeconds(1);
+
     private readonly PartitionedRateLimiter<string> _limiter;
     private readonly TimeSpan _window;
+    private readonly Lock _gate = new();
+
+    /// <summary>Lookups running per network; an entry is removed when its count reaches zero, so the map holds only the
+    /// networks with a request in progress.</summary>
+    private readonly Dictionary<string, int> _inFlight = new(StringComparer.Ordinal);
 
     public PrivateFeedFailureThrottle(int failuresPerWindow, TimeSpan window)
     {
@@ -87,7 +100,7 @@ public sealed class PrivateFeedFailureThrottle : IDisposable
     }
 
     /// <summary>True when <paramref name="network"/> has no failed lookup left in the current window; then
-    /// <paramref name="retryAfter"/> says how long to wait. Takes nothing from the budget.</summary>
+    /// <paramref name="retryAfter"/> says how long to wait. Takes nothing from the budget and ignores lookups in progress.</summary>
     public bool IsExhausted(string network, out TimeSpan retryAfter)
     {
         using var lease = _limiter.AttemptAcquire(network, 0);
@@ -101,11 +114,85 @@ public sealed class PrivateFeedFailureThrottle : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// A lookup slot for <paramref name="network"/>, or false (answer 429 with <paramref name="retryAfter"/>) when the failures
+    /// recorded in the current window plus the lookups of that network still running reach the budget. The check and the
+    /// reservation are one step. The slot must be disposed (it is released) or failed (<see cref="Lookup.Fail"/>).
+    /// </summary>
+    public bool TryBeginLookup(string network, [NotNullWhen(true)] out Lookup? lookup, out TimeSpan retryAfter)
+    {
+        lock (_gate)
+        {
+            var running = _inFlight.GetValueOrDefault(network);
+            var available = _limiter.GetStatistics(network)?.CurrentAvailablePermits ?? 0;
+            if (available - running <= 0)
+            {
+                lookup = null;
+                retryAfter = available > 0 ? BusyRetryAfter : IsExhausted(network, out var r) ? r : BusyRetryAfter;
+                return false;
+            }
+
+            _inFlight[network] = running + 1;
+        }
+
+        lookup = new Lookup(this, network);
+        retryAfter = TimeSpan.Zero;
+        return true;
+    }
+
     /// <summary>Takes one failed lookup from <paramref name="network"/>'s budget (nothing when none is left).</summary>
     public void RecordFailure(string network)
     {
         using var lease = _limiter.AttemptAcquire(network, 1);
     }
 
+    private void End(string network, bool failed)
+    {
+        lock (_gate)
+        {
+            // The failure is recorded before the slot is let go, so no other request sees neither of them.
+            if (failed) RecordFailure(network);
+            if (_inFlight.TryGetValue(network, out var running))
+            {
+                if (running <= 1) _inFlight.Remove(network);
+                else _inFlight[network] = running - 1;
+            }
+        }
+    }
+
+    /// <summary>The number of networks with a lookup in progress (tests).</summary>
+    internal int NetworksInFlight
+    {
+        get
+        {
+            lock (_gate) return _inFlight.Count;
+        }
+    }
+
     public void Dispose() => _limiter.Dispose();
+
+    /// <summary>One lookup in progress. <see cref="Fail"/> records a failed lookup and ends it; <see cref="Dispose"/> ends it
+    /// without one. Either happens once.</summary>
+    public sealed class Lookup : IDisposable
+    {
+        private readonly PrivateFeedFailureThrottle _owner;
+        private readonly string _network;
+        private int _ended;
+
+        internal Lookup(PrivateFeedFailureThrottle owner, string network)
+        {
+            _owner = owner;
+            _network = network;
+        }
+
+        /// <summary>The lookup failed (a 404): one failed lookup is taken from the budget and the slot is let go.</summary>
+        public void Fail() => End(failed: true);
+
+        public void Dispose() => End(failed: false);
+
+        private void End(bool failed)
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0) _owner.End(_network, failed);
+        }
+    }
 }

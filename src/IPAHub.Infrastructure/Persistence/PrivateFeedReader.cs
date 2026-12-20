@@ -4,6 +4,7 @@ using IPAHub.Application.Ports;
 using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.PrivateFeed;
 using IPAHub.Domain;
+using IPAHub.Infrastructure.ReadModels;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.Persistence;
@@ -23,9 +24,13 @@ namespace IPAHub.Infrastructure.Persistence;
 /// <item>The source's own words first: the release date, minimum OS and changelog it stated for a version
 /// (<c>VersionSources.Stated*</c>) and its own first-seen time; per variant the name, label, developer, subtitle,
 /// description, icon, category, modification, screenshots and tags it stated (<c>SourceListingMetadata</c>, all or nothing:
-/// a null there means the source states nothing). Without a stated row the listing shows exactly what the public reader
-/// shows for its application (subtitle, description and icon only from a publishable display source or this source; no
-/// screenshots, no tags).</item>
+/// a null there means the source states nothing). A variant with a stated row is the marker that the source has been
+/// observed as Unlisted: its versions show only the <c>Stated*</c> values, field by field, so a null there is a null in
+/// the feed and never what another source wrote to the shared <c>Versions</c> row. Without a stated row (right after a
+/// Listed source was made Unlisted, before its forced refresh) the listing shows exactly what the public reader shows:
+/// for its application subtitle, description and icon only from a publishable display source or this source, no
+/// screenshots, no tags; for a version the shared release date, minimum OS and changelog only while the version is
+/// published (<see cref="PublishedFilter.VersionPublished"/>), else none.</item>
 /// <item>Merges are not followed: a listing stays under its own application.</item>
 /// </list>
 /// Nothing is cached. Every value is a parameter.
@@ -45,8 +50,14 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
         public long VersionId { get; set; }
         public string VersionRaw { get; set; } = "";
         public string BuildRaw { get; set; } = "";
-        public DateTime? ReleaseDate { get; set; }
-        public string? MinOS { get; set; }
+        public DateTime? StatedReleaseDate { get; set; }
+        public string? StatedMinOS { get; set; }
+        public DateTime? SharedReleaseDate { get; set; }
+        public string? SharedMinOS { get; set; }
+        /// <summary>1 when the shared Versions fields may be shown: the variant has no stated row and the version is published.</summary>
+        public long SharedShown { get; set; }
+        public DateTime? ReleaseDate { get; private set; }
+        public string? MinOS { get; private set; }
         public DateTime FirstSeenAt { get; set; }
         public string ExternalEntryId { get; set; } = "";
         public string Eligibility { get; set; } = "";
@@ -56,6 +67,15 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
         public string? Sha256 { get; set; }
         public string LinkState { get; set; } = "";
         public string LinkRights { get; set; } = "";
+
+        /// <summary>The release date and minimum OS the feed shows: what the source stated, else the shared value where
+        /// <see cref="SharedShown"/> allows it.</summary>
+        public Row Resolve()
+        {
+            ReleaseDate = StatedReleaseDate ?? (SharedShown != 0 ? SharedReleaseDate : null);
+            MinOS = StatedMinOS ?? (SharedShown != 0 ? SharedMinOS : null);
+            return this;
+        }
     }
 
     /// <summary>One version of the source: the provenance row it is read from (stated values, first seen) and its link,
@@ -135,7 +155,8 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
                            SELECT a.Id AS AppId, a.CanonicalBundleId AS Bundle,
                                   v.Id AS VariantId, v.VariantKey, v.Label AS VariantLabel, v.ModificationType AS Modification, v.ProvenanceState AS Provenance,
                                   ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw,
-                                  COALESCE(vs.StatedReleaseDate, ver.ReleaseDate) AS ReleaseDate, COALESCE(vs.StatedMinOS, ver.MinOS) AS MinOS,
+                                  vs.StatedReleaseDate, vs.StatedMinOS, ver.ReleaseDate AS SharedReleaseDate, ver.MinOS AS SharedMinOS,
+                                  (m.VariantId IS NULL AND {PublishedFilter.VersionPublished("ver")}) AS SharedShown,
                                   vs.FirstSeenAt, vs.ExternalEntryId, vs.Eligibility,
                                   l.Id AS LinkId, l.Url, l.SizeBytes, COALESCE(l.Sha256Observed, l.Sha256Claimed) AS Sha256,
                                   l.State AS LinkState, l.RightsState AS LinkRights
@@ -145,6 +166,7 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
                            JOIN Variants v ON v.Id = ver.VariantId
                            JOIN Applications a ON a.Id = v.ApplicationId
                            JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = @sourceId
+                           LEFT JOIN SourceListingMetadata m ON m.SourceId = @sourceId AND m.VariantId = v.Id
                            WHERE vs.SourceId = @sourceId
                              AND {CatalogReader.OfflineFresh("s")}
                              AND vs.Eligibility = 'Eligible'
@@ -154,6 +176,7 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
                              AND l.RetiredAt IS NULL
                            """, new { sourceId, grace, offlineCutoff }, tx, commandTimeout: 600).WithCancellation(ct))
         {
+            r.Resolve();
             if (!PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
                     EnumText.Parse<LinkState>(r.LinkState)))
                 continue;
@@ -206,8 +229,9 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
                 shared[a.AppId] = a;
         }
 
-        // Changelogs (long text) only for the kept versions: the one the source stated on the chosen row, else the shared one.
-        var chosenEntry = listings.SelectMany(l => l).ToDictionary(p => p.Entry.VersionId, p => p.Entry.ExternalEntryId);
+        // Changelogs (long text) only for the kept versions: the one the source stated on the chosen row, else the shared one
+        // where the chosen row allows it (the rule of the release date and minimum OS).
+        var chosenEntry = listings.SelectMany(l => l).ToDictionary(p => p.Entry.VersionId, p => p.Entry);
         var changelogs = new Dictionary<long, string>();
         foreach (var chunk in chosenEntry.Keys.Order().Chunk(5000))
         {
@@ -217,8 +241,9 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
                          WHERE vs.SourceId = @sourceId AND vs.VersionId IN @ids
                          """, new { sourceId, ids = chunk }, tx, cancellationToken: ct)))
             {
-                if (!string.Equals(chosenEntry[row.VersionId], row.ExternalEntryId, StringComparison.Ordinal)) continue;
-                if ((row.StatedChangelog ?? row.Changelog) is { } text) changelogs[row.VersionId] = text;
+                var entry = chosenEntry[row.VersionId];
+                if (!string.Equals(entry.ExternalEntryId, row.ExternalEntryId, StringComparison.Ordinal)) continue;
+                if ((row.StatedChangelog ?? (entry.SharedShown != 0 ? row.Changelog : null)) is { } text) changelogs[row.VersionId] = text;
             }
         }
 
