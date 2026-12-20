@@ -127,7 +127,7 @@ public static class RateLimits
             o.OnRejected = async (ctx, ct) =>
             {
                 if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retry))
-                    ctx.HttpContext.Response.Headers.RetryAfter = ((int)retry.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    ctx.HttpContext.Response.Headers.RetryAfter = PrivateFeedRateLimiting.RetryAfterSeconds(retry);
                 ctx.HttpContext.Response.ContentType = "application/problem+json";
                 await ctx.HttpContext.Response.WriteAsync("{\"type\":\"about:blank\",\"title\":\"Too many requests\",\"status\":429}", ct);
             };
