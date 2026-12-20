@@ -2,6 +2,7 @@ using System.Text.Json;
 using Dapper;
 using IPAHub.Application;
 using IPAHub.Host;
+using IPAHub.Host.Shared;
 using IPAHub.Infrastructure;
 using IPAHub.Infrastructure.Persistence;
 using Serilog;
@@ -29,7 +30,10 @@ try
     var builder = WebApplication.CreateBuilder(unlock.RemainingArgs.Where(a => a != "--migrate").ToArray());
     builder.Services.AddSerilog((services, cfg) => cfg
             .ReadFrom.Configuration(services.GetRequiredService<IConfiguration>())
+            .ReadFrom.Services(services)
             .Enrich.FromLogContext()
+            // Last enricher: private feed tokens never reach a sink (the request path, the hosting scope, any property).
+            .Enrich.With(new PrivateFeedLogRedactor())
             .WriteTo.Console(new CompactJsonFormatter()),
         preserveStaticLogger: true);
 

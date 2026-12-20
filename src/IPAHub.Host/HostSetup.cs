@@ -71,7 +71,9 @@ public static class HostSetup
         app.UseCorrelationId();
         app.UseSerilogRequestLogging(o =>
         {
-            // Never log query strings (may contain tokens).
+            // Never log query strings (may contain tokens). A private feed path (/private/{token}/...) is logged as
+            // /private/[redacted]/... by PrivateFeedLogRedactor in the logger pipeline (Program.cs), which rewrites
+            // RequestPath here and in the hosting scope of every event logged during the request.
             o.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0} ms";
             // The host's own logger (Program.cs registers it without touching the static Log.Logger). Without one,
             // Serilog falls back to the static logger.
