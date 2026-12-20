@@ -229,6 +229,34 @@ KSign only for an https URL.
 
 Checklist for the device checks: `docs/testing/iphone-handoff-checklist.md`.
 
+## Private feeds (unlisted sources)
+
+An unlisted source exports through `/private/<token>/<installer>.json` (docs/api-contract.md, "Private feed route";
+design: [docs/design/unlisted-sources.md](design/unlisted-sources.md)). For each installer the file is written by
+the same exporter as the public files and `/custom` feeds, so the matrix above applies to it unchanged. What differs:
+
+| Field | Public files and `/custom` | Private feed |
+|---|---|---|
+| `name` (Scarlet: `META.repoName`) | `Publication:RepositoryName` | the source's name |
+| `identifier` (formats that have one) | `Publication:RepositoryIdentifier` | `{Publication:RepositoryIdentifier}.private.{sourceId}.{installer}`: its own identifier per source and installer, because Feather and KSign de-duplicate repositories by it |
+| `sourceURL` (all formats except Scarlet) | the file's own public URL | the private URL itself, token included |
+| `website` (formats that have one) | `Publication:Website` when set | the same; never the private URL |
+| Apps | every published listing | only this source's own exportable listings, with the names, descriptions, icons, screenshots, dates, minimum OS and changelogs the source itself stated |
+
+- A private feed can have **zero apps** (an approved source whose first read is pending, an Offline source past
+  `Catalog:OfflineFreshnessDays`, everything taken down). Feather and KSign refuse such a file ("This source does
+  not contain any apps", see "Feather and KSign" above).
+- The add links are the same forms as in the table above: `altstore://source?url=`, `sidestore://source?url=`,
+  `livecontainer://source?url=` with the percent-encoded URL; `feather://source/` and `ksign://source/` with the raw
+  https URL; none for ESign and Scarlet (copy only). The admin page builds them (`PrivateFeedRoutes.AddLink`); they
+  are handed out by the operator, not shown on the public site.
+- LiveContainer recognises a source by its exact URL (a source-code reading, not a device result), so a rotated
+  address is a new source there: the old entry stays in the installer, failing, until the person removes it.
+- **Not tested on a device.** Adding a private address to AltStore, SideStore, LiveContainer, Feather, KSign, ESign
+  or Scarlet on an iPhone, and the handoff of its add links, have not been tested, for any installer version or iOS
+  version. The formats are the ones the public feeds already use, whose "Real-device import tested" column above is
+  also "Not tested".
+
 ## Updating this document
 
 When an installer is tested on a device, record the installer version, the iOS version, the file and the date, and

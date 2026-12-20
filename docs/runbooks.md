@@ -60,6 +60,26 @@ Publication generations are immutable; the live one is a pointer (`/data/publica
 Symptom: the deploy job fails at "app did not become healthy" (setup.sh already started the previous image again), or
 the new version misbehaves after a successful deploy.
 
+**Before rolling the image back to a build older than the unlisted-sources release, disable every Unlisted source.**
+Builds before that release do not know the `Sources.Visibility` column (migration
+`0160_unlisted_sources.sql`): they treat every approved source with rights `Permitted` as public, so an Unlisted source
+would be published at their first publication, its name and apps included. A Disabled source is not published by any
+build. Steps, with the current image still running:
+
+1. Admin UI -> Sources -> Visibility filter **Unlisted** -> select every source (every page) -> bulk **Disable** ->
+   Preview -> apply, with a reason such as "image rollback". Or by API: list them with
+   `GET /api/v1/admin/sources?visibility=Unlisted&limit=200` (follow `nextCursor`), then
+   `POST /api/v1/admin/sources/bulk` with `{ "ids": [...], "action": "disable", "reason": "image rollback", "preview": false }`.
+   Setting their rights to something other than `Permitted` works too.
+2. Check that the list `GET /api/v1/admin/sources?visibility=Unlisted&status=Active` (and `Degraded`, `Offline`) is
+   empty, then roll back.
+3. Their private feed addresses answer 404 while they are disabled (and the old build has no `/private` route at all).
+   After rolling forward again to a build of this release or later, set them back to Active (bulk **Enable**; the
+   audit entry of the disable shows each one's earlier status if it was not Active).
+
+The automatic fallback of a failed deploy starts the image that ran before; once this release has been deployed, that
+image knows the column, so the warning applies to a manual rollback to an older tag.
+
 ```bash
 sudo /opt/sideload/rollback.sh                    # lists local images and the running tag
 sudo /opt/sideload/rollback.sh sha-<previous 12>  # starts it; data kept; no migrations run
@@ -373,6 +393,23 @@ does not change a password, which is why the `ALTER USER` comes first. A secret 
 breaks things: for `MYSQL_PASSWORD` the app can no longer connect; for `MYSQL_ROOT_PASSWORD` every backup fails
 (`backup.sh` and the SQL helpers sign in with the `.env` value), so the daily backup fails and every deploy stops at
 its pre-deploy backup until the two match again.
+
+## A private feed address leaked
+
+An address `https://sideload.wacns.com/private/ihf_.../<installer>.json` of an Unlisted source reached someone who
+should not have it (posted publicly, forwarded, a device lost).
+
+1. Rotate the token at once: admin UI -> Sources -> the source -> private feed panel -> **Rotate** (Owner only; reason
+   and confirmation), or `POST /api/v1/admin/sources/{id}/feed-token` with a reason from an Owner's signed-in session
+   (no API key can do it). The old address answers 404 from the next request, for every installer.
+2. Copy the new addresses from the one-time block and send them privately to the people who should keep access. They
+   must add the new address in their installer and remove the old one.
+3. If nobody should have access for now, **Revoke** instead (`POST /api/v1/admin/sources/{id}/feed-token/revoke`,
+   Operator or Owner).
+4. The audit log records `source.feed_token.rotate` or `.revoke` with the token prefix only. The token is never in
+   the application's logs; Cloudflare's own request logs, outside the application, do contain full paths.
+5. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
+   entries from the private feed at its next request as well.
 
 ## Emergency takedown
 
