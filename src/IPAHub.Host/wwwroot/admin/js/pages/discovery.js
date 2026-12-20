@@ -11,6 +11,16 @@
     { value: 'Revoked', label: 'Revoked: add the source, do not publish' }
   ];
 
+  /* SourceVisibilities (C.sourceVisibilities). Listed first: it is the default. The fallback keeps the dialog working
+     for up to an hour with a cached contract.js that predates the list (admin scripts are cached without a release token). */
+  var visibilityLabels = {
+    Listed: 'Listed: shown on the public site and feeds when its rights allow it',
+    Unlisted: 'Unlisted: never shown publicly; exported only through its private feed address'
+  };
+  var visibilityOptions = (C.sourceVisibilities || ['Listed', 'Unlisted']).map(function (v) {
+    return { value: v, label: visibilityLabels[v] || v };
+  });
+
   IH.page({
     id: 'discovery',
     policy: 'read',
@@ -73,17 +83,20 @@
               help: 'Where permission comes from: a link to the publisher\'s statement, a license, a message.',
               validate: function (v, all) { return all.rights === 'Permitted' && !v ? 'Record the evidence for Permitted.' : null; } },
             { name: 'trust', label: 'Trust', type: 'select', options: C.approvalTrustStates.filter(function (t) { return t !== 'Unreviewed'; }), placeholderOption: 'Leave unreviewed',
-              help: 'To keep a candidate out, reject it instead.' }
+              help: 'To keep a candidate out, reject it instead.' },
+            { name: 'visibility', label: 'Visibility', type: 'select', required: true, options: visibilityOptions, value: 'Listed',
+              help: 'An unlisted source is held to the same rights rule but never appears on a public surface. An owner creates its private feed address in the source panel.' }
           ],
           submitLabel: 'Approve',
           onSubmit: function (v) {
             return IH.api('POST', '/admin/candidates/' + c.id + '/approve', {
-              body: { reason: v.reason, rights: v.rights, rightsEvidence: v.rightsEvidence || null, trust: v.trust || null, name: v.name || null }
+              body: { reason: v.reason, rights: v.rights, rightsEvidence: v.rightsEvidence || null, trust: v.trust || null, name: v.name || null, visibility: v.visibility || 'Listed' }
             });
           }
         }).then(function (src) {
           if (!src) return;
-          IH.flash(src.id ? 'Approved. Source "' + (src.name || IH.redactUrl(src.url)) + '" was created with rights ' + src.rights + '.' : 'Candidate #' + c.id + ' approved.');
+          IH.flash(src.id ? 'Approved. Source "' + (src.name || IH.redactUrl(src.url)) + '" was created with rights ' + src.rights +
+            (src.visibility === 'Unlisted' ? '. It is unlisted: never shown publicly.' : '.') : 'Candidate #' + c.id + ' approved.');
           list.refresh();
         });
       }

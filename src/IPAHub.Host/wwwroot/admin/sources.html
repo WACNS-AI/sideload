@@ -50,7 +50,7 @@
           <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
         </div>
       </div>
-      <p class="ih-page-lead">Every repository Sideload reads. Listings are published only from approved sources whose rights are Permitted.</p>
+      <p class="ih-page-lead">Every repository Sideload reads. Listed sources are published when they are approved with rights Permitted. Unlisted sources are held to the same rule, are never shown publicly, and export only through their private feed address.</p>
       <form id="source-filters" class="ih-filters" role="search" aria-label="Filter sources">
         <div class="ih-filter ih-filter-wide">
           <label for="f-q">Search</label>
@@ -67,6 +67,14 @@
         <div class="ih-filter">
           <label for="f-rights">Rights</label>
           <select id="f-rights" name="rights" class="form-select"></select>
+        </div>
+        <div class="ih-filter" id="f-visibility-wrap" hidden>
+          <label for="f-visibility">Visibility</label>
+          <select id="f-visibility" name="visibility" class="form-select">
+            <option value="">All</option>
+            <option value="Listed">Listed</option>
+            <option value="Unlisted">Unlisted</option>
+          </select>
         </div>
         <div class="ih-filter-actions">
           <button type="submit" class="btn btn-primary"><i data-lucide="search"></i> Apply</button>
