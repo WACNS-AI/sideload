@@ -219,9 +219,11 @@ public sealed record ChangePasswordRequest(string CurrentPassword, string NewPas
 /// merged away) so it is listed on its own again.</summary>
 public sealed record UnmergeApplicationRequest(long ApplicationId, string Reason);
 
-/// <summary>Result of a merge, unmerge, split or correction: the application as it now is.</summary>
+/// <summary>Result of a merge, unmerge, split or correction: the application as it now is. <c>UnlistedOnly</c> (trailing,
+/// optional): the application is a placeholder that only unlisted sources list (never public, never a merge target, adopted
+/// by the first Listed source that lists it).</summary>
 public sealed record AdminApplicationView(long Id, string BundleId, string Name, string? Description, string? IconUrl, string Category,
-    bool CategoryLocked, long? MergedIntoId, int VariantCount, DateTimeOffset UpdatedAt);
+    bool CategoryLocked, long? MergedIntoId, int VariantCount, DateTimeOffset UpdatedAt, bool UnlistedOnly = false);
 
 /// <summary>Result of PATCH /admin/catalog/variants/{id}.</summary>
 public sealed record AdminVariantView(long Id, long ApplicationId, string Key, string Label, string Modification, string Provenance,

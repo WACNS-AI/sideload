@@ -298,7 +298,7 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/catalog/moderate | admin.moderate | ModerationRequest → ModerationResultView (targetType: ModerationTargetTypes, action: ModerationActions) |
 | POST | /admin/catalog/merge | admin.moderate | MergeApplicationsRequest → AdminApplicationView (the merged application) |
 | POST | /admin/catalog/unmerge | admin.moderate | UnmergeApplicationRequest `{ applicationId, reason }` → AdminApplicationView; `applicationId` is the application that was merged away; 409 if it is not merged |
-| POST | /admin/catalog/split | admin.moderate | SplitApplicationRequest → AdminApplicationView (the new application) |
+| POST | /admin/catalog/split | admin.moderate | SplitApplicationRequest → AdminApplicationView (the new application; a split of a placeholder is a placeholder, `unlistedOnly: true`) |
 | PATCH | /admin/catalog/apps/{id} | admin.moderate | CorrectApplicationRequest → AdminApplicationView |
 | PATCH | /admin/catalog/variants/{id} | admin.moderate | UpdateVariantRequest → AdminVariantView |
 | GET | /admin/reports | admin.read | Page&lt;ReportDto&gt; `state` (ReportStates), `kind` (ReportKinds) |
@@ -326,6 +326,10 @@ The admin UI sends such a session to `/admin/account.html`.
 Status codes: 400 invalid input/filter, 401, 403, 404, 409 conflict, 429, 503.
 
 Filters on admin lists are case-insensitive; an unknown filter value is a 400, never an empty list.
+
+AdminApplicationView (merge, unmerge, split, correction) ends with `unlistedOnly` (bool, added later, false when absent):
+the application is a placeholder that only unlisted sources list. A placeholder is never public and never a merge
+target (409), and the first Listed source that lists it adopts it.
 
 ## Enum-like values
 

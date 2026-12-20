@@ -131,6 +131,8 @@ public sealed class CatalogSqlFinalReviewTests(MySqlFixture db) : IClassFixture<
         var splitId = split.Value!.Id;
         Assert.NotEqual(placeholderId, splitId);
         Assert.Equal(1, await _seed.ScalarAsync<int>("SELECT UnlistedOnly FROM Applications WHERE Id = @splitId", new { splitId }));
+        // The admin answer says so.
+        Assert.True(split.Value.UnlistedOnly);
 
         // So a public application cannot be merged into it, and nothing publishes it.
         var refused = await Admin.MergeAsync(new MergeApplicationsRequest(publicId, splitId, "same app"), Actor, CancellationToken.None);

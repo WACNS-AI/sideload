@@ -213,7 +213,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public bool UnlistedOnly { get; set; }
 
         public AdminApplicationView ToView() => new(Id, CanonicalBundleId, Name, Description, IconUrl, Category, CategoryLocked, MergedIntoId,
-            VariantCount, AdminSupport.Utc(UpdatedAt));
+            VariantCount, AdminSupport.Utc(UpdatedAt), UnlistedOnly);
 
         public object Audit() => AuditOf(ToView());
     }
