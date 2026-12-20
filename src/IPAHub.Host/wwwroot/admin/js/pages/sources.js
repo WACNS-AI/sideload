@@ -105,7 +105,8 @@
   function visibilityOf(s) { return s && s.visibility === UNLISTED ? UNLISTED : LISTED; }
 
   function unlistedBadge() {
-    return h('span', { 'class': 'badge ih-badge ih-badge-unlisted', title: 'Never shown publicly', text: 'Unlisted' });
+    // ih-badge-secondary styles it with an admin.css cached from before ih-badge-unlisted existed.
+    return h('span', { 'class': 'badge ih-badge ih-badge-secondary ih-badge-unlisted', title: 'Never shown publicly', text: 'Unlisted' });
   }
 
   /** PublicationPolicy.SourceMeetsRightsRule: until it holds, the private feed address answers 404. */

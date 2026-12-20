@@ -7,7 +7,7 @@
  * Usage: node admin-harness.js <wwwroot> <scenario> < input.json
  * The model is small but strict: an unsupported selector or jQuery method throws instead of quietly doing nothing, and
  * every error thrown by a page script (handlers, promise callbacks, timers) is collected and reported in "errors".
- * Used by tests/IPAHub.UnitTests/AdminUi/AdminUiBehaviourTests.Unlisted*.cs.
+ * Used by tests/IPAHub.UnitTests/AdminUi/AdminUiBehaviourTests.Visibility.cs.
  */
 'use strict';
 const fs = require('fs');

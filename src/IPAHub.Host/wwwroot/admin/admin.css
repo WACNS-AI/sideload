@@ -248,7 +248,7 @@ a { color: var(--ih-link); }
 [data-bs-theme="dark"] .ih-badge-danger { background: #450A0A; color: #FECACA; border-color: #991B1B; }
 [data-bs-theme="dark"] .ih-badge-secondary { background: #27272A; color: #E4E4E7; border-color: #52525B; }
 /* Unlisted source: token colours only, so it follows the theme (text on surface-2 is at least 14:1 in both themes). */
-.ih-badge-unlisted { background: var(--ih-surface-2); color: var(--ih-text); border: 1px dashed var(--ih-text-muted); vertical-align: .1em; }
+.ih-badge.ih-badge-unlisted { background: var(--ih-surface-2); color: var(--ih-text); border: 1px dashed var(--ih-text-muted); vertical-align: .1em; }
 
 /* ---------- states */
 .ih-state { display: flex; align-items: center; gap: .6rem; padding: 1.5rem 1rem; color: var(--ih-text-muted); background: var(--ih-surface); border: 1px dashed var(--ih-border); border-radius: var(--ih-radius); }

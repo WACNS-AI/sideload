@@ -41,7 +41,7 @@ public partial class AdminScriptTests
         var js = Sources;
         foreach (var name in new[]
                  {
-                     "id: 'f-visibility', name: 'visibility'", "'class': 'badge ih-badge ih-badge-unlisted'", "text: 'Unlisted'",
+                     "id: 'f-visibility', name: 'visibility'", "'class': 'badge ih-badge ih-badge-secondary ih-badge-unlisted'", "text: 'Unlisted'",
                      "id: 'private-feed-panel', 'class': 'ih-card ih-feed-panel mb-3'", "'btn-feed-rotate' : 'btn-feed-generate'", "revoke.id = 'btn-feed-revoke';",
                      "id: 'private-feed-once', 'class': 'ih-feed-once'", "h('div', { 'class': 'ih-feed-row', 'data-installer': key }", "className: 'ih-feed-copy'",
                      "'class': 'btn btn-sm btn-outline-secondary ih-feed-add', rel: 'noreferrer noopener'",
@@ -129,6 +129,8 @@ public partial class AdminScriptTests
         }
 
         // The badge pairs the theme's own text and surface colours, which meet AA contrast in both themes.
-        Assert.Contains(".ih-badge-unlisted { background: var(--ih-surface-2); color: var(--ih-text);", css, StringComparison.Ordinal);
+        Assert.Contains(".ih-badge.ih-badge-unlisted { background: var(--ih-surface-2); color: var(--ih-text);", css, StringComparison.Ordinal);
+        // Two classes, so it wins over the dark theme's [data-bs-theme="dark"] .ih-badge-secondary rule it also carries.
+        Assert.True(css.IndexOf(".ih-badge.ih-badge-unlisted", StringComparison.Ordinal) > css.IndexOf("[data-bs-theme=\"dark\"] .ih-badge-secondary", StringComparison.Ordinal));
     }
 }
