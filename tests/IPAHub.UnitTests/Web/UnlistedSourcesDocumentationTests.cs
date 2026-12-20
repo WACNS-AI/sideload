@@ -77,6 +77,35 @@ public sealed partial class UnlistedSourcesDocumentationTests
         Assert.Contains("cannot be created with an API key", Read("docs/agent-instructions-add-sources.md"), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Installer_facts_are_stated_where_an_operator_hands_out_an_address()
+    {
+        // From reading the installers' source code (not device tests): the address is shown and copyable, stored on the
+        // device, one token serves everyone, rotation is the only control, and what a device already read stays there.
+        var compatibility = Section(Read("docs/compatibility.md"), "## Private feeds (unlisted sources)");
+        Assert.Contains("### What the installers do with a private address", compatibility, StringComparison.Ordinal);
+        Assert.Contains("**none of it was tested on a device**", compatibility, StringComparison.Ordinal);
+        Assert.Contains("\"Repository already added.\"", compatibility, StringComparison.Ordinal);
+        Assert.Contains("there is one token per source", compatibility, StringComparison.Ordinal);
+
+        var guide = Read("docs/admin-guide/02-sources.md");
+        var handing = guide[guide.IndexOf("#### Handing an address out", StringComparison.Ordinal)..guide.IndexOf("#### If an address leaks", StringComparison.Ordinal)];
+        foreach (var fact in new[]
+                 {
+                     "**One token per source.**", "**rotating is the only control**", "**The address is not hidden on the device.**",
+                     "**The address is stored on the device**", "**What a device already loaded stays there.**",
+                 })
+            Assert.Contains(fact, handing, StringComparison.Ordinal);
+
+        var security = Section(Read("docs/security.md"), "## Private feed tokens");
+        Assert.Contains("rotation (or revoke) is the only control", security, StringComparison.Ordinal);
+        Assert.Contains("**The installers do not treat the URL as a secret**", security, StringComparison.Ordinal);
+        Assert.Contains("**Rotation does not reach into devices.**", security, StringComparison.Ordinal);
+
+        var leaked = Section(Read("docs/runbooks.md"), "## A private feed address leaked");
+        Assert.Contains("delete the old entry in their installer **first**", leaked, StringComparison.Ordinal);
+    }
+
     public static TheoryData<string> LinkedDocuments() => new(new[]
     {
         "README.md", "AGENTS.md", "docs/design/unlisted-sources.md", "docs/api-contract.md", "docs/admin-guide/02-sources.md",

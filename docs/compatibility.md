@@ -239,8 +239,8 @@ the same exporter as the public files and `/custom` feeds, so the matrix above a
 |---|---|---|
 | `name` (Scarlet: `META.repoName`) | `Publication:RepositoryName` | the source's name |
 | `identifier` (formats that have one) | `Publication:RepositoryIdentifier` | `{Publication:RepositoryIdentifier}.private.{sourceId}.{installer}`: its own identifier per source and installer, because Feather and KSign de-duplicate repositories by it |
-| `sourceURL` (all formats except Scarlet) | the file's own public URL | the private URL itself, token included |
-| `website` (formats that have one) | `Publication:Website` when set | the same; never the private URL |
+| `sourceURL` (all formats except Scarlet) | the file's own public URL | the private URL itself, token included. AltStore, SideStore and LiveContainer do not read the field; they keep the address that was added, which is the same URL |
+| `website` (formats that have one) | `Publication:Website` when set | the public site: `Publication:Website`, or `Publication:BaseUrl` when that is empty; never the private URL (Feather's share button sends `website`) |
 | Apps | every published listing | only this source's own exportable listings, with the names, descriptions, icons, screenshots, dates, minimum OS and changelogs the source itself stated |
 
 - A private feed can have **zero apps** (an approved source whose first read is pending, an Offline source past
@@ -250,12 +250,33 @@ the same exporter as the public files and `/custom` feeds, so the matrix above a
   `livecontainer://source?url=` with the percent-encoded URL; `feather://source/` and `ksign://source/` with the raw
   https URL; none for ESign and Scarlet (copy only). The admin page builds them (`PrivateFeedRoutes.AddLink`); they
   are handed out by the operator, not shown on the public site.
-- LiveContainer recognises a source by its exact URL (a source-code reading, not a device result), so a rotated
-  address is a new source there: the old entry stays in the installer, failing, until the person removes it.
 - **Not tested on a device.** Adding a private address to AltStore, SideStore, LiveContainer, Feather, KSign, ESign
   or Scarlet on an iPhone, and the handoff of its add links, have not been tested, for any installer version or iOS
   version. The formats are the ones the public feeds already use, whose "Real-device import tested" column above is
   also "Not tested".
+
+### What the installers do with a private address
+
+Read in each installer's public source code (AltStore Classic and PAL, SideStore develop, LiveContainer 3.7.0 to
+nightly, Feather, KSign) as of December 2026; **none of it was tested on a device**. ESign and Scarlet are closed
+source and nothing about them is known beyond the community add forms. The token is in the path, so everything an
+installer does with the address it does with the token.
+
+| Installer | Address shown / copyable | Stored on the device | Sent elsewhere | Add link | After a rotation or revoke |
+|---|---|---|---|---|---|
+| AltStore (Classic, PAL) | Shown as the source's subtitle when the feed has none (Sideload writes `subtitle` from `Publication:Description` when set) | In its Core Data store | Passed to its analytics service (TelemetryDeck) on app install, update and refresh. PAL also sends the lower-cased host and path in a CloudKit query on every fetch and has a share action that builds an `altstore.io/source/...` link from it. PAL refuses apps without a `marketplaceID`, so a private feed is in practice for AltStore Classic | `altstore://source?url=`: fetches a preview, then asks before adding | A failed refresh keeps the app list it already had. A new address is a new source; the old one stays, failing, until removed |
+| SideStore | As AltStore | In its Core Data store | Writes a `sidestore://` add link it receives, token included, to its console log file. No analytics found | `sidestore://source?url=`: preview, then add. Its fetch times out after 3 seconds | As AltStore |
+| LiveContainer (3.7.0 or later; the Sources tab does not exist before) | Full address, selectable, in the source sheet | Plain text in its preferences; the last feed file on disk | Nothing found | `livecontainer://source?url=` (singular `source`): adds at once, no question | Keeps and shows the cached file until the person removes the source. A new address is a new source |
+| Feather, KSign | Full address as the row subtitle; per-source "Copy", "Export" (every source address, one per line) and "Copy" in the source's app view | In a local Core Data store | Nothing found; the share button of an app sends `website`, not the address | `feather://source/`, `ksign://source/` + the raw https address: adds at once, no question | De-duplicates by `identifier`, which does not change with the token: the new address is refused ("Repository already added.") until the old entry is deleted |
+| ESign, Scarlet | Unknown | Unknown | Unknown | None offered (copy the address) | Unknown |
+
+Whether these stores are in iCloud or computer backups of the device was not established; standard iOS behaviour
+would include them. Never hand out an address in the `https://altstore.io/source/...` web form: that sends the token
+to AltStore's web server.
+
+Consequences, also stated in the admin guide (2.3.9) and in docs/security.md: the address must be assumed to reach
+installer vendors and anyone the person shows the device to; there is one token per source, so rotation is the only
+control; and rotating or revoking stops further reads but does not take back an app list a device already read.
 
 ## Updating this document
 

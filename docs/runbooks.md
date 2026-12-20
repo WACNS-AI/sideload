@@ -399,16 +399,23 @@ its pre-deploy backup until the two match again.
 An address `https://sideload.wacns.com/private/ihf_.../<installer>.json` of an Unlisted source reached someone who
 should not have it (posted publicly, forwarded, a device lost).
 
-1. Rotate the token at once: admin UI -> Sources -> the source -> private feed panel -> **Rotate** (Owner only; reason
+1. Rotate the token at once: admin UI -> Sources -> the source -> "Private feed" section -> **Rotate** ("Rotate address…", Owner only; reason
    and confirmation), or `POST /api/v1/admin/sources/{id}/feed-token` with a reason from an Owner's signed-in session
    (no API key can do it). The old address answers 404 from the next request, for every installer.
 2. Copy the new addresses from the one-time block and send them privately to the people who should keep access. They
-   must add the new address in their installer and remove the old one.
+   must delete the old entry in their installer **first** and then add the new address: Feather and KSign refuse the
+   new one ("Repository already added.") while the old entry exists, because the repository identifier does not
+   change with the token; AltStore, SideStore and LiveContainer would otherwise keep the old entry, failing.
 3. If nobody should have access for now, **Revoke** instead (`POST /api/v1/admin/sources/{id}/feed-token/revoke`,
    Operator or Owner).
 4. The audit log records `source.feed_token.rotate` or `.revoke` with the token prefix only. The token is never in
    the application's logs; Cloudflare's own request logs, outside the application, do contain full paths.
-5. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
+5. Know what rotation cannot do. There is one token per source, so rotation stops the address for everyone, and it is
+   the only control. Devices that already read the feed keep the app list they last read (AltStore, SideStore and
+   LiveContainer keep it after the address answers 404); its download links are the upstream ones. Installers show and
+   copy the address, store it, and some send it to their vendor (docs/compatibility.md, "Private feeds"), so a leak
+   is likely to recur if the same people get the new address the same way.
+6. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
    entries from the private feed at its next request as well.
 
 ## Emergency takedown

@@ -166,7 +166,7 @@ Where the token must never go, and how:
 | Rate-limiter keys | The client network only. |
 | Metrics | No instrument is labelled by path, token or source. `/metrics` exports only the application's own meter. |
 | Audit rows, admin views, other responses | Prefix (12 characters) and creation time only. |
-| The feed's own body | `sourceURL` is the private URL: the client already has it, and AltStore-family clients identify a source by it. |
+| The feed's own body | `sourceURL` is the private URL: the client already has it (AltStore, SideStore and LiveContainer ignore the field and keep the address that was added). `identifier` carries no token and `website` is the public site. |
 
 Timing: the token is looked up by its hash, so how many leading characters are right has no effect on the time. A
 malformed token is refused without a query; the format is public.
@@ -257,9 +257,13 @@ tolerates their absence, and the new HTML works with the old script.
 | OpenAPI document | Generated from mapped routes. | The private route is excluded; the new admin routes appear like the existing admin routes. |
 | Cloudflare edge | Not configurable from the repository. | The route relies on `private, no-store`; see "Not covered". |
 
-Nothing public changes visibly (D8): no public page, script or stylesheet changes, so the `?v=20261220` asset token
-stays. The wording of `/transparency` (HTML only), `docs/privacy-and-rights.md` and the README is corrected to say
-that unlisted sources exist, are held to the same rights rule, and are not shown publicly.
+Nothing public changes visibly (D8): no public script or stylesheet changes, so the `?v=20261220` asset token
+stays. The wording of `/transparency`, `docs/privacy-and-rights.md` and the README is corrected to say that unlisted
+sources exist, are held to the same rights rule, and are not shown publicly. Two other public pages had sentences that
+became untrue and were corrected in their HTML only: `app.html` ("every public source that lists this app") and
+`builder.html` ("all public sources", twice). The builder's script still says "All approved sources" in its source
+counter and `source.js` calls an unlisted source's id "not an approved source"; both need a script change and an
+asset-token bump, so they are left for a later release.
 
 ## 11. Migration and deployment (D10)
 
@@ -300,7 +304,11 @@ something other than `Permitted`). The runbook says so.
   Cloudflare honours by default; a zone rule that caches everything would override it. Cloudflare's own request logs
   contain the full path, token included; that is outside the application.
 - **The URL is the secret.** Anyone who receives it can use and forward it. There is one token per source, so access
-  cannot be withdrawn from one person without rotating for everyone. Installer apps and device backups store it.
+  cannot be withdrawn from one person without rotating for everyone: rotation is the only control. The installers do
+  not treat the URL as a secret (read in their source code, `docs/compatibility.md`, "Private feeds"): Feather and
+  KSign show it and copy or export it in one tap, LiveContainer shows it, all of them store it on the device, AltStore
+  hands it to its analytics service and SideStore logs a received add link. Devices that already read the feed keep
+  its app list after a rotation or revoke.
 - **Data contributed before a source was unlisted stays** in shared rows (name, developer, category, version dates,
   minimum OS, changelog) until a listed source's observation replaces it, and remains in copies of earlier public
   files that others already hold.

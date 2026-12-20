@@ -435,14 +435,16 @@ rest of the update:
 - Listed → Unlisted: a publication is also queued at once (as for a takedown). After the commit the source's display
   fields and published tags are reconciled. The public API hides the source at once; the static files, `/sources.json`
   and `/custom` follow at that publication; `/g/` and rollback treat it as a revoked source.
-- Unlisted → Listed: the feed token is cleared (the audit `after` view carries `TokenRevoked: true`), the source's
+- Unlisted → Listed: the feed token is cleared (the audit `after` view carries `tokenRevoked: true`), the source's
   stated metadata is deleted, and its `Eligible` listings return to `PendingReview`. They become public only when the
   forced fetch is applied; granting rights in the same or a later request does not promote a listing whose
   application, variant or version so far only unlisted sources have seen.
 
-**Audit** (target type `Source`, target id the source id): `source.create` and `source.update` views carry
-`Visibility` and `FeedToken` (the token prefix or null). `source.feed_token.create`, `source.feed_token.rotate` and
-`source.feed_token.revoke` carry `before`/`after` = `{ Prefix, CreatedAt }` or null. No audit row, log line, admin
+**Audit** (target type `Source`, target id the source id; the views are stored as camelCase JSON):
+`source.create` and `source.update` views carry `visibility` and `feedToken` (the token prefix or null).
+`source.feed_token.create` and `source.feed_token.rotate` carry `before` = `{ prefix, createdAt }` of the replaced token
+(null on create) and `after` = `{ prefix, createdAt }` of the new one; `source.feed_token.revoke` carries `before` =
+`{ prefix, createdAt }` and `after` null. No audit row, log line, admin
 view or other answer ever holds the token, its hash or a feed URL.
 
 ### Limits (AdminLimits)

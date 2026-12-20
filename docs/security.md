@@ -48,7 +48,7 @@ thing that protects that address.
 | Storage | Only the SHA-256 hash (`Sources.FeedTokenHash`, unique index), the first 12 characters as a display prefix (`FeedTokenPrefix`) and the creation time. The token cannot be recovered from the database or a backup; a lost token is replaced by rotating. |
 | Lookup | One indexed equality on the hash. How many leading characters of a guess are right has no effect on the time taken. |
 | Issue | `POST /api/v1/admin/sources/{id}/feed-token`, Owner only (`admin.owner`, which no API key satisfies). The token and the ready URLs are in that one answer only (`Cache-Control: no-store`). Rotation replaces the hash in one statement, so the old address is dead when the call returns. Revoke (`admin.operate`) clears it, and so does making the source Listed. Only an unlisted source can have a token. |
-| Where it can appear | The issuing answer, and the feed's own body: `sourceURL` is the private URL, because the client already has it and AltStore-family clients identify a source by it. |
+| Where it can appear | The issuing answer, and the feed's own body: `sourceURL` is the private URL, because the client already has it (AltStore and SideStore ignore that field and identify a source by the address that was added, which is the same URL). `website` is the public site and `identifier` carries no token, so neither leaks it. |
 | Where it must not appear | Audit rows, admin views and other answers carry only the prefix and the creation time. Rate-limiter keys use the client network only. No metric is labelled by path, token or source. The handler hashes the token first and passes only the hash on, so no exception text is built from it. |
 | Logs | A Serilog enricher in the logger pipeline rewrites `RequestPath` (and `Path`) under `/private/` to `/private/[redacted]/...` and replaces every token-shaped string (`ihf_` and 9 or more hex characters) in any log property with `ihf_[redacted]`, before any sink sees the event. So the request log, the hosting log scope and the app log lines that the deploy job copies into its job log carry no token. |
 | Answers | Every refusal (malformed, unknown, revoked or rotated token, source not unlisted, source failing the rights rule, unknown installer) is the same 404 body and headers. Every response under `/private` carries `Cache-Control: private, no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`, and never CORS, `ETag`, `Last-Modified`, `Link`, `X-Generation` or `X-Entries`. |
@@ -57,7 +57,18 @@ thing that protects that address.
 Residual risk:
 
 - **The URL is the secret.** Whoever receives it can use and forward it. There is one token per source, so access
-  cannot be withdrawn from one person without rotating for everyone. Installer apps and device backups store it.
+  cannot be withdrawn from one person without rotating for everyone: rotation (or revoke) is the only control.
+- **The installers do not treat the URL as a secret** (read in their source code, not tested on a device; details in
+  [compatibility.md, "Private feeds"](compatibility.md#private-feeds-unlisted-sources)). Feather and KSign show it under
+  the source's name and copy or export it in one tap; LiveContainer shows it, selectable; AltStore and SideStore show it
+  when the feed has no `subtitle` (Sideload writes one when `Publication:Description` is set). The installers store it
+  in plain text in their own data, which device backups probably include. AltStore's code hands it to its third-party
+  analytics service on app install, update and refresh, AltStore PAL also sends it in a CloudKit query and can build a
+  share link to `altstore.io` with it, and SideStore writes an add link it receives to its log file. So the token
+  must be assumed to reach installer vendors and anyone the person shows the device to.
+- **Rotation does not reach into devices.** It stops further reads at once, but AltStore, SideStore and LiveContainer
+  keep the app list they last read after the address starts answering 404 (LiveContainer keeps the file on disk).
+  The download links in it are the upstream ones, which Sideload never controlled.
 - **The Cloudflare edge** is outside the application and cannot be configured from this repository. The route sends
   `private, no-store`, which Cloudflare honours by default; a zone rule that caches everything would override it.
   Cloudflare's own request logs contain the full path, token included.
