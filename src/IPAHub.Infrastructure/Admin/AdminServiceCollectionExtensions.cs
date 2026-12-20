@@ -12,6 +12,7 @@ public static class AdminServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<SystemMetrics>();
         services.TryAddScoped<AdminSourceService>();
+        services.TryAddScoped<AdminFeedTokenService>();
         services.TryAddScoped<AdminCatalogService>();
         services.TryAddScoped<AdminOperationsService>();
         return services;
