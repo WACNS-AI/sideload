@@ -250,6 +250,10 @@ public sealed class UnlistedTokenAndTransitionTests(MySqlFixture db) : IClassFix
             "SELECT Eligibility FROM VersionSources WHERE SourceId = @id ORDER BY Eligibility", new { id = source.Id }));
         Assert.Equal(0, await ParseStateCountAsync(source.Id));
         Assert.Equal((revision + 1, (DateTime?)Now), await _seed.CatalogStateAsync());
+        // When it first listed them while unlisted is gone (GET /api/v1/apps/{id}/sources shows MIN(FirstSeenAt)): its
+        // first-seen times are now the time it became Listed.
+        Assert.Equal([Now, Now], await _seed.ListAsync<DateTime>("SELECT FirstSeenAt FROM VersionSources WHERE SourceId = @id", new { id = source.Id }));
+        Assert.Equal([Now, Now], await _seed.ListAsync<DateTime>("SELECT FirstSeenAt FROM DownloadLinks WHERE SourceId = @id", new { id = source.Id }));
 
         // Listed now, but nothing of it is public before its next observation: the placeholders are still placeholders.
         var snapshot = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);

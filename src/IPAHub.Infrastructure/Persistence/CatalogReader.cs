@@ -65,7 +65,10 @@ public static class ApplicationMerges
 /// <see cref="PublicationPolicy"/> in code. An Unlisted source (<see cref="SourceVisibility"/>) is never in the snapshot:
 /// neither its listings nor its row in the source directory, and display metadata it supplied is left out like that of
 /// any source that is not publishable. Variants of a merged application are listed under its merge target
-/// (<see cref="ApplicationMerges"/>) with the target's display metadata and their own bundle id.
+/// (<see cref="ApplicationMerges"/>) with the target's display metadata and their own bundle id. Placeholders
+/// (<c>UnlistedOnly = 1</c>, <see cref="SourceVisibilityTransitions.NoPlaceholderSql"/>) are never in the snapshot, whatever
+/// made a listing on them Eligible: neither a listing whose application, variant or version is one, nor a placeholder
+/// application as the merge target listings are published under.
 /// <para>Retired download links (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this
 /// URL) are never published. Display metadata is published only from a publishable source: when the application's
 /// <c>DisplaySourceId</c> is no longer publishable, its subtitle, description and icon are left out (null is unknown,
@@ -145,7 +148,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         public bool DisplayPublishable => DisplaySourceId is null
             || DisplayStatus is not null && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus),
                 EnumText.Parse<TrustState>(DisplayTrust), EnumText.Parse<RightsState>(DisplayRights),
-                EnumText.Parse<SourceVisibility>(DisplayVisibility));
+                SourceVisibilityText.Parse(DisplayVisibility));
     }
 
     /// <summary>
@@ -271,6 +274,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                              AND s.TrustState IN ('Unreviewed','PublisherVerified','CommunityReviewed')
                              AND s.RightsState = 'Permitted'
                              AND s.Visibility = 'Listed'
+                             AND {SourceVisibilityTransitions.NoPlaceholderSql}
                              AND {OfflineFresh("s")}
                              AND vs.Eligibility = 'Eligible'
                              AND (vs.AbsentSince IS NULL OR vs.AbsentSince > @grace)
@@ -281,7 +285,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         {
             var trust = EnumText.Parse<TrustState>(r.SourceTrust);
             if (!PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.SourceStatus), trust, EnumText.Parse<RightsState>(r.SourceRights),
-                    EnumText.Parse<SourceVisibility>(r.SourceVisibility))
+                    SourceVisibilityText.Parse(r.SourceVisibility))
                 || !PublicationPolicy.ListingIsPublishable(EnumText.Parse<Eligibility>(r.Eligibility), EnumText.Parse<RightsState>(r.LinkRights),
                     EnumText.Parse<LinkState>(r.LinkState)))
                 continue;
@@ -307,7 +311,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                                 a.DisplaySourceId, ds.Status AS DisplayStatus, ds.TrustState AS DisplayTrust, ds.RightsState AS DisplayRights,
                                 ds.Visibility AS DisplayVisibility
                          FROM Applications a LEFT JOIN Developers d ON d.Id = a.DeveloperId LEFT JOIN Sources ds ON ds.Id = a.DisplaySourceId
-                         WHERE a.Id IN @ids AND a.MergedIntoId IS NULL
+                         WHERE a.Id IN @ids AND a.MergedIntoId IS NULL AND a.UnlistedOnly = 0
                          """, new { ids = chunk }, tx, cancellationToken: ct)))
                 targets[t.AppId] = t;
         }

@@ -82,7 +82,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
             DiscoveredFrom = DiscoveredFrom,
             CreatedAt = Utc(CreatedAt)!.Value,
             UpdatedAt = Utc(UpdatedAt)!.Value,
-            Visibility = EnumText.Parse<SourceVisibility>(Visibility),
+            Visibility = SourceVisibilityText.Parse(Visibility),
             FeedTokenPrefix = FeedTokenPrefix,
             FeedTokenCreatedAt = Utc(FeedTokenCreatedAt),
         };

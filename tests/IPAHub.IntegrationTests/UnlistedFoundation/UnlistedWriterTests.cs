@@ -419,10 +419,11 @@ public sealed class UnlistedWriterTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Null(app.DeveloperId);
         Assert.Equal(0, await _seed.ScalarAsync<int>("SELECT COUNT(*) FROM ApplicationTagSources WHERE ApplicationId = @id", new { id = app.Id }));
         Assert.Single(await MetadataAsync(source.Id));
-        // The dimension rows were resolved before the batch read the row; no shared row refers to them.
-        Assert.Equal(0, await _seed.ScalarAsync<int>("""
-            SELECT COUNT(*) FROM Applications a JOIN Developers d ON d.Id = a.DeveloperId WHERE d.NameKey LIKE @like
-            """, new { like = "%" + marker + "%" }));
+        // The dimension rows are created only under the Sources row read FOR SHARE, never from the stale record: no
+        // Developers or Tags row carries what the now-unlisted source stated (their names are fixed by the first writer).
+        var hits = await _seed.MarkerHitsAsync(marker);
+        Assert.False(hits.ContainsKey("Developers"), "Developers row from an unlisted source");
+        Assert.False(hits.ContainsKey("Tags"), "Tags row from an unlisted source");
     }
 
     [MySqlFact]

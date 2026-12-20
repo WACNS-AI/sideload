@@ -16,10 +16,10 @@ namespace IPAHub.Infrastructure.Persistence;
 /// <see cref="BatchSize"/> listings, each in its own short transaction that first locks the batch's bundle ids
 /// (<c>ApplicationBundleLocks</c>, in index order), so two sources ingested at the same time never create two
 /// applications for one bundle id and never wait on each other in opposite orders. Shared dimension rows (Developers,
-/// Tags) are resolved before the transaction in short statements of their own. A batch that hits a deadlock or a lock
-/// wait timeout is retried. Absent marking runs once, after every batch committed, so an interrupted run never marks
-/// listings absent; every batch that changed something bumps the catalog revision itself, so committed changes are
-/// published even when a later batch fails.</para>
+/// Tags) are resolved before the transaction in a short transaction of their own, created only while the source is
+/// Listed. A batch that hits a deadlock or a lock wait timeout is retried. Absent marking runs once, after every batch
+/// committed, so an interrupted run never marks listings absent; every batch that changed something bumps the catalog
+/// revision itself, so committed changes are published even when a later batch fails.</para>
 /// <para>The source's rights, trust and status are read inside each batch transaction (<c>FOR SHARE</c>), not taken from
 /// the record fetched before the download: an admin rights change either commits before the batch reads it or waits
 /// for the batch to commit and then promotes its rows.</para>
@@ -71,30 +71,28 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var now = observedAt.UtcDateTime;
         var totals = new Counters();
         await using var c = await db.OpenAsync(ct);
-        // Developers and Tags are shared dimension rows resolved before the batch transaction: none are created for a source
-        // whose record says it is not Listed. The batch decides again from the Sources row it reads FOR SHARE: an Unlisted
-        // row ignores the ids, and a Listed row without resolved dimensions (the source was made Listed since its record
-        // was read) has the batch rolled back, the dimensions resolved and the batch applied again.
-        var resolveDimensions = source.Visibility == SourceVisibility.Listed;
+        // Developers and Tags are shared dimension rows resolved before the batch transaction (DimensionsAsync), in a short
+        // transaction of their own that creates them only while the Sources row, read FOR SHARE, says Listed: never from a
+        // record read before the download, which an admin may have made Unlisted since. The batch decides again from the
+        // Sources row it reads FOR SHARE: an Unlisted row ignores the ids, and a Listed row without resolved dimensions (the
+        // source was made Listed in between) has the batch rolled back, the dimensions resolved and the batch applied again.
         foreach (var batch in Batches(listings, BatchSize))
         {
             ct.ThrowIfCancellationRequested();
             var bundles = batch.Select(l => l.CanonicalBundleId).Distinct(StringComparer.Ordinal).ToList();
             // Outside the batch transaction, each in its own short statement: no lock on a shared row is held for long.
             await EnsureBundleLockRowsAsync(c, bundles, ct);
-            while (true)
+            for (var attempt = 1; ; attempt++)
             {
-                var resolved = resolveDimensions;
-                var developers = resolved ? await DevelopersAsync(c, batch, now, ct) : NoDevelopers;
-                var tags = resolved ? await TagsAsync(c, batch, ct) : NoTags;
+                var (resolved, developers, tags) = await DimensionsAsync(c, source.Id, batch, now, ct);
                 try
                 {
                     totals.Add(await InTransactionAsync(c, tx => ApplyBatchAsync(c, tx, source.Id, batch, bundles, developers, tags, resolved, now, ct), ct));
                     break;
                 }
-                catch (DimensionsNotResolvedException) when (!resolved)
+                catch (DimensionsNotResolvedException) when (!resolved && attempt < MaxAttempts)
                 {
-                    resolveDimensions = true;
+                    // Made Listed between the two transactions: resolve again, now under the Listed row.
                 }
             }
         }
@@ -709,7 +707,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var rows = await c.QueryAsync<(long Id, string Status, string TrustState, string RightsState, string? Visibility)>(new CommandDefinition(
             "SELECT Id, Status, TrustState, RightsState, Visibility FROM Sources WHERE Id IN @ids", new { ids }, tx, cancellationToken: ct));
         return rows.ToDictionary(r => r.Id, r => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(r.Status),
-            EnumText.Parse<TrustState>(r.TrustState), EnumText.Parse<RightsState>(r.RightsState), EnumText.Parse<SourceVisibility>(r.Visibility)));
+            EnumText.Parse<TrustState>(r.TrustState), EnumText.Parse<RightsState>(r.RightsState), SourceVisibilityText.Parse(r.Visibility)));
     }
 
     /// <summary>Another Listed source lists the version now (not absent); with <paramref name="publishableOnly"/>, another
@@ -835,10 +833,27 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 "INSERT IGNORE INTO ApplicationBundleLocks (CanonicalBundleId) VALUES (@bundle)", new { bundle }, cancellationToken: ct));
     }
 
-    /// <summary>Developer ids by developer key, creating missing developers. Autocommit statements in key order, so no
-    /// lock on a shared developer row is held for the length of a batch.</summary>
-    private static async Task<IReadOnlyDictionary<string, long>> DevelopersAsync(MySqlConnection c, IReadOnlyList<NormalizedListing> batch, DateTime now,
-        CancellationToken ct)
+    /// <summary>
+    /// The developer and tag ids of a batch, in a short transaction of its own (not the batch's: no lock on a shared
+    /// developer or tag row is held for the length of a batch) that first reads the source's row FOR SHARE. Only a Listed
+    /// row resolves them (Resolved true), creating missing Developers and Tags rows; for any other row nothing is created
+    /// (the design's "an unlisted source creates no Developers and no Tags rows"). An admin change of the visibility
+    /// (FOR UPDATE of the same row) either commits first, and is seen, or waits until these rows are committed, which were
+    /// then stated by a source that was Listed when they were created.
+    /// </summary>
+    private static Task<(bool Resolved, IReadOnlyDictionary<string, long> Developers, IReadOnlyDictionary<string, int> Tags)> DimensionsAsync(
+        MySqlConnection c, long sourceId, IReadOnlyList<NormalizedListing> batch, DateTime now, CancellationToken ct) =>
+        InTransactionAsync<(bool, IReadOnlyDictionary<string, long>, IReadOnlyDictionary<string, int>)>(c, async tx =>
+        {
+            var visibility = await c.ExecuteScalarAsync<string?>(new CommandDefinition(
+                "SELECT Visibility FROM Sources WHERE Id = @sourceId FOR SHARE", new { sourceId }, tx, cancellationToken: ct));
+            if (SourceVisibilityText.Parse(visibility) != SourceVisibility.Listed) return (false, NoDevelopers, NoTags);
+            return (true, await DevelopersAsync(c, tx, batch, now, ct), await TagsAsync(c, tx, batch, ct));
+        }, ct);
+
+    /// <summary>Developer ids by developer key, creating missing developers, in key order (see <see cref="DimensionsAsync"/>).</summary>
+    private static async Task<IReadOnlyDictionary<string, long>> DevelopersAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<NormalizedListing> batch,
+        DateTime now, CancellationToken ct)
     {
         var wanted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var l in batch)
@@ -850,7 +865,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var found = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         foreach (var chunk in wanted.Keys.Chunk(500))
             foreach (var (id, key) in await c.QueryAsync<(long, string)>(new CommandDefinition(
-                         "SELECT Id, NameKey FROM Developers WHERE NameKey IN @chunk", new { chunk }, cancellationToken: ct)))
+                         "SELECT Id, NameKey FROM Developers WHERE NameKey IN @chunk", new { chunk }, tx, cancellationToken: ct)))
                 found.TryAdd(key, id);
 
         foreach (var (key, name) in wanted)
@@ -860,12 +875,13 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                     INSERT INTO Developers (Name, NameKey, CreatedAt) VALUES (@name, @key, @now)
                     ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
                     SELECT LAST_INSERT_ID();
-                    """, new { name, key, now }, cancellationToken: ct));
+                    """, new { name, key, now }, tx, cancellationToken: ct));
         return ids;
     }
 
-    /// <summary>Tag ids by slug, creating missing tags. Autocommit statements in slug order.</summary>
-    private static async Task<IReadOnlyDictionary<string, int>> TagsAsync(MySqlConnection c, IReadOnlyList<NormalizedListing> batch, CancellationToken ct)
+    /// <summary>Tag ids by slug, creating missing tags, in slug order (see <see cref="DimensionsAsync"/>).</summary>
+    private static async Task<IReadOnlyDictionary<string, int>> TagsAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<NormalizedListing> batch,
+        CancellationToken ct)
     {
         var wanted = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var l in batch)
@@ -878,7 +894,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         var found = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var chunk in wanted.Keys.Chunk(500))
             foreach (var (id, slug) in await c.QueryAsync<(int, string)>(new CommandDefinition(
-                         "SELECT Id, Slug FROM Tags WHERE Slug IN @chunk", new { chunk }, cancellationToken: ct)))
+                         "SELECT Id, Slug FROM Tags WHERE Slug IN @chunk", new { chunk }, tx, cancellationToken: ct)))
                 found.TryAdd(slug, id);
 
         foreach (var (slug, tag) in wanted)
@@ -887,7 +903,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
                 : await c.ExecuteScalarAsync<int>(new CommandDefinition("""
                     INSERT INTO Tags (Slug, Name) VALUES (@slug, @tag) ON DUPLICATE KEY UPDATE Id = LAST_INSERT_ID(Id);
                     SELECT LAST_INSERT_ID();
-                    """, new { slug, tag }, cancellationToken: ct));
+                    """, new { slug, tag }, tx, cancellationToken: ct));
         return ids;
     }
 
@@ -969,10 +985,10 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         public string? Visibility { get; set; }
 
         /// <summary>Anything but Listed (a missing or unknown value included) is Unlisted: fail closed.</summary>
-        public bool Unlisted => EnumText.Parse<SourceVisibility>(Visibility) != SourceVisibility.Listed;
+        public bool Unlisted => SourceVisibilityText.Parse(Visibility) != SourceVisibility.Listed;
 
         public bool IsPublishable => PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status),
-            EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState), EnumText.Parse<SourceVisibility>(Visibility));
+            EnumText.Parse<TrustState>(TrustState), EnumText.Parse<RightsState>(RightsState), SourceVisibilityText.Parse(Visibility));
     }
 
     internal sealed class FoundApp
@@ -1005,7 +1021,7 @@ public sealed class CatalogWriter(Db db) : ICatalogWriter
         /// <summary>The recorded provider exists and is publishable now (a deleted source is not, nor an Unlisted one).</summary>
         public bool ProviderPublishable => DisplaySourceId is not null && DisplayStatus is not null
             && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(DisplayStatus), EnumText.Parse<TrustState>(DisplayTrust),
-                EnumText.Parse<RightsState>(DisplayRights), EnumText.Parse<SourceVisibility>(DisplayVisibility));
+                EnumText.Parse<RightsState>(DisplayRights), SourceVisibilityText.Parse(DisplayVisibility));
 
         public bool ProviderAuthoritative => DisplayTrust is not null && EnumText.Parse<TrustState>(DisplayTrust) == TrustState.PublisherVerified;
     }

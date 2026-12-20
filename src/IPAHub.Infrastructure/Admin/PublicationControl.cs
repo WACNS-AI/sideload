@@ -139,7 +139,7 @@ public sealed class MySqlPublicationControl(Db db, IPublicationStore store) : IP
 
         public bool Publishable =>
             Enum.TryParse<SourceStatus>(Status, out var status) && Enum.TryParse<TrustState>(TrustState, out var trust)
-            && Enum.TryParse<RightsState>(RightsState, out var rights) && Enum.TryParse<SourceVisibility>(Visibility, out var visibility)
+            && Enum.TryParse<RightsState>(RightsState, out var rights) && SourceVisibilityText.Parse(Visibility) is var visibility
             && PublicationPolicy.SourceIsPublishable(status, trust, rights, visibility);
     }
 

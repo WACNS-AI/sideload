@@ -76,7 +76,7 @@ public sealed class QualityService(Db db, ICatalogState catalog, TimeProvider cl
             // An Unlisted source is scored like any other (the admin pages show it), but its score is in no public output:
             // a band change of it never marks the catalog dirty.
             var publishable = PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                EnumText.Parse<RightsState>(s.RightsState), EnumText.Parse<SourceVisibility>(s.Visibility));
+                EnumText.Parse<RightsState>(s.RightsState), SourceVisibilityText.Parse(s.Visibility));
             if (publishable && QualityInputsCalculator.BandChanged(before, result.Score)) bandChanges++;
             await c.ExecuteAsync(new CommandDefinition(
                 "UPDATE Sources SET QualityScore = @score, QualitySamples = @samples WHERE Id = @id",

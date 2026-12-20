@@ -76,11 +76,11 @@ public static class ApplicationTagSync
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @appId AND vs.AbsentSince IS NULL
             """, new { appId }, tx, cancellationToken: ct)))
-            .Where(s => EnumText.Parse<SourceVisibility>(s.Visibility) == SourceVisibility.Listed)
+            .Where(s => SourceVisibilityText.Parse(s.Visibility) == SourceVisibility.Listed)
             .Select(s => (s.Id, Publishable: observer is { } o && s.Id == o.Id
                 ? o.Publishable
                 : PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                    EnumText.Parse<RightsState>(s.RightsState), EnumText.Parse<SourceVisibility>(s.Visibility))))
+                    EnumText.Parse<RightsState>(s.RightsState), SourceVisibilityText.Parse(s.Visibility))))
             .ToList();
         var wanted = Published(after, listing, managed);
 

@@ -193,6 +193,8 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public long? DisplaySourceId { get; set; }
         public DateTime UpdatedAt { get; set; }
         public int VariantCount { get; set; }
+        /// <summary>A placeholder an Unlisted source created (named by its bundle id) that no Listed source adopted yet.</summary>
+        public bool UnlistedOnly { get; set; }
 
         public AdminApplicationView ToView() => new(Id, CanonicalBundleId, Name, Description, IconUrl, Category, CategoryLocked, MergedIntoId,
             VariantCount, AdminSupport.Utc(UpdatedAt));
@@ -215,7 +217,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
     private const string AppSelect = """
         SELECT a.Id, a.CanonicalBundleId, a.DeveloperId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.Category, a.CategoryLocked, a.MergedIntoId,
-               a.DisplaySourceId, a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount
+               a.DisplaySourceId, a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount, a.UnlistedOnly
         FROM Applications a
         """;
 
@@ -229,7 +231,10 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
     }
 
     /// <summary>Merges <c>SourceId</c> into <c>TargetId</c> by recording MergedIntoId; nothing is moved or deleted, so
-    /// <see cref="UnmergeAsync"/> fully reverses it (spec §8: reversible manual merge).</summary>
+    /// <see cref="UnmergeAsync"/> fully reverses it (spec §8: reversible manual merge). The target may not be a placeholder
+    /// (<c>UnlistedOnly = 1</c>): the merged listings would be published under its name, the bundle id only an Unlisted
+    /// source lists, and the writer never adopts a merge target (409; merge the other way round, or wait until a Listed
+    /// source lists it).</summary>
     public async Task<AdminResult<AdminApplicationView>> MergeAsync(MergeApplicationsRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminApplicationView>.Invalid(reasonError);
@@ -253,6 +258,8 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     throw AdminRejection.Conflict($"Application {source.Id} is already merged into {source.MergedIntoId}.");
                 if (target.MergedIntoId is not null)
                     throw AdminRejection.Conflict($"Application {target.Id} is itself merged into {target.MergedIntoId}; merge into that one instead.");
+                if (target.UnlistedOnly)
+                    throw AdminRejection.Conflict($"Application {target.Id} is a placeholder only unlisted sources list; it cannot be a merge target.");
                 var dependants = await c.ExecuteScalarAsync<int>(new CommandDefinition(
                     "SELECT COUNT(*) FROM Applications WHERE MergedIntoId = @id", new { id = source.Id }, tx, cancellationToken: ct));
                 if (dependants > 0)
@@ -445,7 +452,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         /// <summary>Publicly publishable: never for an Unlisted source, whose listings leave only through its private feed.</summary>
         public bool Publishable => Eligibility == ListingEligibilities.Eligible
                                    && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status), EnumText.Parse<TrustState>(TrustState),
-                                       EnumText.Parse<RightsState>(RightsState), EnumText.Parse<SourceVisibility>(Visibility));
+                                       EnumText.Parse<RightsState>(RightsState), SourceVisibilityText.Parse(Visibility));
     }
 
     private sealed class DetailSourceRow
@@ -526,7 +533,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         var sourceDtos = sources.Select(s => new AdminCatalogSourceDto(s.SourceId, s.SourceName, UrlCanonicalizer.Redact(s.CanonicalUrl), s.Status, s.TrustState,
             s.RightsState,
             PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                EnumText.Parse<RightsState>(s.RightsState), EnumText.Parse<SourceVisibility>(s.Visibility)),
+                EnumText.Parse<RightsState>(s.RightsState), SourceVisibilityText.Parse(s.Visibility)),
             s.VersionCount, EligibilityCounts(groups.Where(g => g.SourceId == s.SourceId).Select(g => (g.Eligibility, g.N))),
             AdminSupport.Utc(s.FirstSeenAt), AdminSupport.Utc(s.LastSeenAt), s.Present == 0)).ToList();
 

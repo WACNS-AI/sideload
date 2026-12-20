@@ -52,7 +52,11 @@ public interface IGenerationRevocationLookup
 /// generation was built with are known, a generation is revoked by a source exactly when one of them is gone or no longer
 /// publishable now (the rule rollback applies, <see cref="MySqlPublicationControl.RevokedSinceAsync"/>): a source revoked
 /// before the build is not in it, one revoked after is. Only for a generation without a readable sources.json is the
-/// revoked sources' UpdatedAt used, conservatively.
+/// revoked sources' UpdatedAt used, conservatively. In that fallback an Unlisted source counts as revoked too, and an
+/// Unlisted source is polled like any other (every fetch moves its UpdatedAt), so while one exists such a generation is
+/// almost always refused, even if that source was never Listed. Accepted: it fails closed, costs only the grace-period
+/// serving of a previous generation, and every publication writes sources.json, so only a generation whose file is
+/// missing or damaged takes this path.
 /// </summary>
 public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocationLookup
 {
@@ -84,7 +88,7 @@ public sealed class MySqlGenerationRevocationLookup(Db db) : IGenerationRevocati
 
         public bool Publishable =>
             Enum.TryParse<SourceStatus>(Status, out var status) && Enum.TryParse<TrustState>(TrustState, out var trust)
-            && Enum.TryParse<RightsState>(RightsState, out var rights) && Enum.TryParse<SourceVisibility>(Visibility, out var visibility)
+            && Enum.TryParse<RightsState>(RightsState, out var rights) && SourceVisibilityText.Parse(Visibility) is var visibility
             && PublicationPolicy.SourceIsPublishable(status, trust, rights, visibility);
     }
 

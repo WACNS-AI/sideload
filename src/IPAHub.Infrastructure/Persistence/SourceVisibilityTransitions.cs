@@ -4,6 +4,19 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
+/// <summary>
+/// Reads <c>Sources.Visibility</c> text for every in-code copy of the public source rule. Listed only for the exact name
+/// <c>Listed</c> (any letter case, as the column's case-insensitive collation compares it in SQL); anything else, a missing
+/// value, a number such as <c>1</c> or the name with spaces around it included, is Unlisted. <see cref="EnumText.Parse{T}"/>
+/// would read <c>1</c> or <c> Listed</c> as Listed while every SQL copy (<c>Visibility = 'Listed'</c>) does not, so a
+/// source hidden by SQL could act as a publishable display provider in code.
+/// </summary>
+public static class SourceVisibilityText
+{
+    public static SourceVisibility Parse(string? value) =>
+        string.Equals(value, nameof(SourceVisibility.Listed), StringComparison.OrdinalIgnoreCase) ? SourceVisibility.Listed : SourceVisibility.Unlisted;
+}
+
 /// <summary>The outcome of <see cref="SourceVisibilityTransitions.ApplyAsync"/>.</summary>
 /// <param name="Changed">The visibility changed (false: it already had the requested value; nothing was written).</param>
 /// <param name="ListingsHeld">Unlisted to Listed: the source's Eligible listing rows set back to PendingReview.</param>
@@ -23,7 +36,10 @@ public sealed record VisibilityTransitionResult(bool Changed, int ListingsHeld, 
 /// <item>Unlisted to Listed: the private feed token is cleared, the source's stated metadata (<c>SourceListingMetadata</c>,
 /// the <c>Stated*</c> columns of its <c>VersionSources</c> rows) is deleted, and its Eligible listing rows go back to
 /// PendingReview: they may point at placeholders (<c>UnlistedOnly = 1</c>) that only the source's next observation, as a
-/// Listed source, adopts; that observation then promotes them to Eligible in the same batch transaction.</item>
+/// Listed source, adopts; that observation then promotes them to Eligible in the same batch transaction. The
+/// <c>FirstSeenAt</c> of its <c>VersionSources</c> and <c>DownloadLinks</c> rows becomes the time of the change: the public
+/// API shows when a source first listed a version (GET /api/v1/apps/{id}/sources), and when it did so while unlisted
+/// must never be published.</item>
 /// </list>
 /// It queues no job and does not run the sweep: the caller does both.
 /// </summary>
@@ -38,7 +54,8 @@ public static class SourceVisibilityTransitions
     /// Always: sets Sources.Visibility (UpdatedAt, RowVersion + 1), deletes the source's SourceParseState row (the next fetch
     /// re-applies the document even when unchanged), bumps the catalog revision and dirty flag (CatalogWriter.BumpRevisionAsync).
     /// Unlisted -> Listed also: clears the feed token, deletes the source's SourceListingMetadata rows, sets the stated
-    /// columns of its VersionSources rows to NULL and sets its 'Eligible' VersionSources rows to 'PendingReview' (ListingsHeld).
+    /// columns of its VersionSources rows to NULL and sets its 'Eligible' VersionSources rows to 'PendingReview' (ListingsHeld),
+    /// and sets FirstSeenAt of its VersionSources and DownloadLinks rows to <paramref name="nowUtc"/>.
     /// It does NOT queue jobs and does not run SourcePublicationSweep: the caller does both.
     /// </summary>
     public static async Task<VisibilityTransitionResult> ApplyAsync(MySqlConnection c, MySqlTransaction tx, long sourceId,
@@ -66,6 +83,13 @@ public static class SourceVisibilityTransitions
             held = await c.ExecuteAsync(new CommandDefinition(
                 "UPDATE VersionSources SET Eligibility = 'PendingReview' WHERE SourceId = @sourceId AND Eligibility = 'Eligible'",
                 new { sourceId }, tx, cancellationToken: ct));
+            // When it first listed something while unlisted is not public: from now on it is the time it became Listed.
+            await c.ExecuteAsync(new CommandDefinition(
+                "UPDATE VersionSources SET FirstSeenAt = @nowUtc WHERE SourceId = @sourceId AND FirstSeenAt < @nowUtc",
+                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+            await c.ExecuteAsync(new CommandDefinition(
+                "UPDATE DownloadLinks SET FirstSeenAt = @nowUtc WHERE SourceId = @sourceId AND FirstSeenAt < @nowUtc",
+                new { sourceId, nowUtc }, tx, cancellationToken: ct));
         }
 
         await CatalogWriter.BumpRevisionAsync(c, tx, nowUtc, ct);

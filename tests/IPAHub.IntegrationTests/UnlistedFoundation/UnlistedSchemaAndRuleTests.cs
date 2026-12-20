@@ -164,20 +164,30 @@ public sealed class UnlistedRuleTests(MySqlFixture db) : IClassFixture<MySqlFixt
             """, new { bundles = new[] { shared, only }, sid = unlisted.Id, grace });
         Assert.Empty(publicListings);
 
-        // Made Listed, the same rows would be public: the test is about the visibility and nothing else.
+        // Made Listed (bypassing the transition, which would hold its rows), the same rows would be public: the test is
+        // about the visibility and nothing else. Its listing of the shared version shows; the application only it lists is
+        // still a placeholder (UnlistedOnly = 1, no listed observation adopted it), which the public rule never shows.
         await _seed.ExecAsync("UPDATE Sources SET Visibility = 'Listed' WHERE Id = @id", new { id = unlisted.Id });
         Assert.Contains(unlisted.Id, await _seed.ListAsync<long>($"SELECT s.Id FROM Sources s WHERE {PublishedFilter.Source("s")}"));
         var now = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);
         Assert.Contains(now.Sources, s => s.Id == unlisted.Id);
-        Assert.Contains(now.Apps, a => a.BundleId == only);
+        Assert.Contains(unlisted.Id, Assert.Single(now.Apps, a => a.BundleId == shared).SourceIds);
+        Assert.DoesNotContain(now.Apps, a => a.BundleId == only);
+        Assert.True(await _seed.ScalarAsync<bool>("SELECT UnlistedOnly FROM Applications WHERE CanonicalBundleId = @only", new { only }));
         await _seed.ExecAsync("UPDATE Sources SET Visibility = 'Unlisted' WHERE Id = @id", new { id = unlisted.Id });
 
-        // A value the code does not know hides the source (fail closed), in SQL and in the in-code re-check.
-        await _seed.ExecAsync("UPDATE Sources SET Visibility = 'Secret' WHERE Id = @id", new { id = unlisted.Id });
-        var unknown = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);
-        Assert.DoesNotContain(unknown.Sources, s => s.Id == unlisted.Id);
-        Assert.DoesNotContain(unknown.Apps, a => a.BundleId == only);
-        Assert.Equal(SourceVisibility.Unlisted, (await _seed.ReloadAsync(unlisted)).Visibility);
+        // A value the code does not know hides the source (fail closed), in SQL and in the in-code re-check. So does a
+        // value Enum.TryParse would read as Listed but SQL (Visibility = 'Listed', NO PAD collation) does not: a number,
+        // the name with a space around it.
+        foreach (var odd in new[] { "Secret", "1", " Listed", "Listed " })
+        {
+            await _seed.ExecAsync("UPDATE Sources SET Visibility = @odd WHERE Id = @id", new { odd, id = unlisted.Id });
+            var unknown = await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None);
+            Assert.DoesNotContain(unknown.Sources, s => s.Id == unlisted.Id);
+            Assert.DoesNotContain(unknown.Apps, a => a.BundleId == only);
+            Assert.Equal(SourceVisibility.Unlisted, (await _seed.ReloadAsync(unlisted)).Visibility);
+        }
+
         await _seed.ExecAsync("UPDATE Sources SET Visibility = 'Unlisted' WHERE Id = @id", new { id = unlisted.Id });
     }
 
@@ -199,6 +209,15 @@ public sealed class UnlistedRuleTests(MySqlFixture db) : IClassFixture<MySqlFixt
         Assert.Null(app.Description);
         Assert.Null(app.Subtitle);
         Assert.Equal([other.Id], app.SourceIds);
+
+        // A value every SQL copy reads as not Listed is not Listed in the reader's display re-check either.
+        foreach (var odd in new[] { "1", " Listed" })
+        {
+            await _seed.ExecAsync("UPDATE Sources SET Visibility = @odd WHERE Id = @id", new { odd, id = provider.Id });
+            Assert.Null((await _seed.Reader.LoadSnapshotAsync(_seed.Clock.GetUtcNow(), CancellationToken.None)).Apps.Single(a => a.BundleId == bundle).Description);
+        }
+
+        await _seed.ExecAsync("UPDATE Sources SET Visibility = 'Unlisted' WHERE Id = @id", new { id = provider.Id });
 
         // The listed source's next observation takes over the display (the provider is no longer publishable).
         await _seed.ApplyAsync(other, UnlistedFoundationSeed.Listing(bundle, "Display App", "default",
