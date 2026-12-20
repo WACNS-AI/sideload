@@ -66,8 +66,9 @@ Residual risk:
   analytics service on app install, update and refresh, AltStore PAL also sends it in a CloudKit query and can build a
   share link to `altstore.io` with it, and SideStore writes an add link it receives to its log file. So the token
   must be assumed to reach installer vendors and anyone the person shows the device to.
-- **Rotation does not reach into devices.** It stops further reads at once, but AltStore, SideStore and LiveContainer
-  keep the app list they last read after the address starts answering 404 (LiveContainer keeps the file on disk).
+- **Rotation does not reach into devices.** It stops further reads at once, but AltStore keeps the app list it last
+  read after the address starts answering 404 (SideStore probably too; its failure path was not read), and
+  LiveContainer keeps the last file on disk and decodes it again at each launch.
   The download links in it are the upstream ones, which Sideload never controlled.
 - **The Cloudflare edge** is outside the application and cannot be configured from this repository. The route sends
   `private, no-store`, which Cloudflare honours by default; a zone rule that caches everything would override it.

@@ -504,10 +504,10 @@ Whether the installers accept a private address, and whether the add links open 
 What the installers do with an address comes from reading their source code, not from tests on a device (`docs/compatibility.md`, "Private feeds"). Plan for the following:
 
 - **One token per source.** Everyone you give the source to gets the same token. You cannot withdraw access from one person: **rotating is the only control**, and it stops the address for everyone; then send the new address to the people who should keep access.
-- **The address is not hidden on the device.** Feather and KSign show it under the source's name and have one-tap "Copy" and "Export" (all source addresses at once); LiveContainer shows it, selectable, in its source list. Anyone you give it to can pass it on in seconds.
+- **The address is not hidden on the device.** Feather and KSign show it under the source's name and have one-tap "Copy" and "Export" (all source addresses at once); LiveContainer shows it, selectable, in its Add Source sheet. Anyone you give it to can pass it on in seconds.
 - **The address is stored on the device** for as long as the source stays added, in plain text in the installer's own data, which device backups probably include. AltStore's code hands the address to its third-party analytics service (TelemetryDeck) when an app from the source is installed, updated or refreshed, and SideStore writes an add link it receives to its own log file. Treat a handed-out address as known to more than the person you sent it to.
 - **An add link adds the source at once.** LiveContainer, Feather and KSign add it without asking; AltStore and SideStore open a preview first. Never hand out the `https://altstore.io/source/...` web form of an address: it sends the token to AltStore's web server.
-- **What a device already loaded stays there.** Rotating or revoking stops further reads at once, but AltStore, SideStore and LiveContainer keep the app list they last read after the address starts answering 404 (LiveContainer keeps the whole file on disk). Download links point to the upstream, so an app someone already saw stays downloadable from there.
+- **What a device already loaded stays there.** Rotating or revoking stops further reads at once, but AltStore keeps the app list it last read after the address starts answering 404 (SideStore probably does the same), and LiveContainer keeps the last file on disk and reads it again at each launch. Download links point to the upstream, so an app someone already saw stays downloadable from there.
 - **After a rotation each person removes the old entry.** AltStore, SideStore and LiveContainer treat the new address as a new source and keep the old one, failing. Feather and KSign refuse the new address with "Repository already added." until the old entry is deleted, because the repository identifier does not change with the token.
 - Send each person the address (or add link) for **their** installer, through a private channel.
 - The feed is named after the source and carries its own repository identifier (one per installer, without the token), so installers that tell repositories apart by identifier keep it separate from Sideload's public repository.
@@ -725,7 +725,7 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 1. Open the source's panel. An Owner presses **"Rotate address…"**, gives a reason and confirms. The old address stops working at once.
 2. Copy the new addresses and send them to the people who should keep access. They delete the old entry in their installer, then add the new address (Feather and KSign refuse it while the old entry exists).
 3. To stop all access instead, press **"Revoke address…"**.
-4. Apps a device already read stay listed there; their download links are the upstream ones (2.3.9).
+4. A device that already read the feed can keep its app list (2.3.9, "What a device already loaded stays there"); the download links in it are the upstream ones.
 
 ### Disable or retire many sources at once
 

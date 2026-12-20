@@ -262,8 +262,8 @@ stays. The wording of `/transparency`, `docs/privacy-and-rights.md` and the READ
 sources exist, are held to the same rights rule, and are not shown publicly. Two other public pages had sentences that
 became untrue and were corrected in their HTML only: `app.html` ("every public source that lists this app") and
 `builder.html` ("all public sources", twice). The builder's script still says "All approved sources" in its source
-counter and `source.js` calls an unlisted source's id "not an approved source"; both need a script change and an
-asset-token bump, so they are left for a later release.
+counter and "from all approved sources" in its summary, and `source.js` calls an unlisted source's id "not an
+approved source"; changing them needs a script change and an asset-token bump.
 
 ## 11. Migration and deployment (D10)
 
@@ -307,8 +307,8 @@ something other than `Permitted`). The runbook says so.
   cannot be withdrawn from one person without rotating for everyone: rotation is the only control. The installers do
   not treat the URL as a secret (read in their source code, `docs/compatibility.md`, "Private feeds"): Feather and
   KSign show it and copy or export it in one tap, LiveContainer shows it, all of them store it on the device, AltStore
-  hands it to its analytics service and SideStore logs a received add link. Devices that already read the feed keep
-  its app list after a rotation or revoke.
+  hands it to its analytics service and SideStore logs a received add link. A device that already read the feed can
+  keep its app list after a rotation or revoke (AltStore does; LiveContainer keeps the last file on disk).
 - **Data contributed before a source was unlisted stays** in shared rows (name, developer, category, version dates,
   minimum OS, changelog) until a listed source's observation replaces it, and remains in copies of earlier public
   files that others already hold.

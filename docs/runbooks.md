@@ -411,8 +411,9 @@ should not have it (posted publicly, forwarded, a device lost).
 4. The audit log records `source.feed_token.rotate` or `.revoke` with the token prefix only. The token is never in
    the application's logs; Cloudflare's own request logs, outside the application, do contain full paths.
 5. Know what rotation cannot do. There is one token per source, so rotation stops the address for everyone, and it is
-   the only control. Devices that already read the feed keep the app list they last read (AltStore, SideStore and
-   LiveContainer keep it after the address answers 404); its download links are the upstream ones. Installers show and
+   the only control. Devices that already read the feed can keep the app list they last read (AltStore keeps it after
+   the address answers 404, SideStore probably too, and LiveContainer keeps the last file on disk); its download links
+   are the upstream ones. Installers show and
    copy the address, store it, and some send it to their vendor (docs/compatibility.md, "Private feeds"), so a leak
    is likely to recur if the same people get the new address the same way.
 6. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
