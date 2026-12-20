@@ -154,11 +154,36 @@ sudo bash -c '
 
      ```bash
      dc run --rm --no-deps migrate
-     dc up -d sideload-app
+     dc up -d sideload-app       # only after the unlisted-sources check below
      ```
 
-4. After the restore, first re-apply every takedown, exclusion and source revocation made since the backup was taken,
-   as soon as the app runs again (end of step 3): they are not in the dump, and neither are their audit rows or the
+   **Before the app starts** (before `rollback.sh` in the first case, after `migrate` and before `dc up -d sideload-app`
+   in the second), check the unlisted sources. The dump holds each source's visibility and private feed token as they
+   were when it was made, and the audit rows of later changes are lost with it. A source made Unlisted after the dump
+   is Listed again, and the app publishes it, name and apps included, on its first scheduler tick; an address rotated
+   or revoked after the dump (a leaked one, for example) works again. Disabled sources are neither published nor served
+   through `/private`, so disable the doubtful ones now and put them right once the app runs:
+
+   ```bash
+   # Every source the app would publish or serve once it starts, with its status (keep this list for step 4):
+   printf "SELECT Id, Name, Status, Visibility, FeedTokenPrefix FROM Sources WHERE Status IN ('Active','Degraded','Offline') AND TrustState NOT IN ('Quarantined','Blocked') AND RightsState = 'Permitted' ORDER BY Visibility, Id;\n" | dbsql
+   # The sources of the newest generation published before the restore (the ids in its "sources" array):
+   ls -1 /opt/sideload/generations-before-restore-*/ | tail -n 3
+   sudo less /opt/sideload/generations-before-restore-<time>/<newest generation>/sources.json
+   # Disable every Listed source of the list above that is missing from that sources.json (it may have been made
+   # Unlisted after the dump), and every Unlisted one unless you know its address was not rotated or revoked since:
+   printf "UPDATE Sources SET Status = 'Disabled' WHERE Id IN (<ids>);\n" | dbsql
+   ```
+
+   A Listed source can also be missing from that file for other reasons (rights, trust or status changed after the
+   dump, or it was approved after the newest generation); step 4 sorts them out. A schema from before the
+   unlisted-sources release (migration `0160_unlisted_sources.sql`, for example a pre-deploy dump restored to undo that
+   migration) has no `Visibility` or `FeedTokenPrefix` column: leave both out of the SELECT; every source in it is
+   Listed, and an older image publishes every one of them (see "Bad deploy").
+
+4. After the restore, first re-apply every takedown, exclusion, source revocation, **visibility change and private feed
+   address rotation or revocation** made since the backup was taken, as soon as the app runs again (end of step 3):
+   they are not in the dump, and neither are their audit rows or the
    reports that asked for them (the audit log and the report form both write to the same database). The app publishes
    from the restored catalog on its own: on its first scheduler tick when the generation live on disk is newer than
    the one the restored database names, otherwise once ingestion marks the catalog changed. Anything taken down after
@@ -169,6 +194,12 @@ sudo bash -c '
    but missing from a later one is a candidate to check: it was taken down or excluded, or its upstream dropped it.
    Redo other admin changes made since the dump (moderation, settings, users) by hand the same way. Delete the copy
    once done.
+
+   For each source disabled in step 3: set it Unlisted if it was made Unlisted after the dump (admin UI -> Sources ->
+   the source -> Edit -> Visibility; this queues the publication that drops it from the public files). For every
+   Unlisted source whose address may have been rotated or revoked since the dump, **rotate** it (Owner; "Rotate
+   address…") and send the new address to the people who should have it, or revoke it if nobody should; see "A private
+   feed address leaked". Then set each one back to the status it had in the step 3 list (bulk **Enable** for Active).
 
    Everything ingested since the backup is fetched again by the normal schedule (sources keep their upstream URLs;
    conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the catalog has
@@ -429,6 +460,8 @@ should not have it (posted publicly, forwarded, a device lost).
    is likely to recur if the same people get the new address the same way.
 6. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
    entries from the private feed at its next request as well.
+7. A database restore brings back the token the source had when the dump was made, so a rotated or revoked address
+   works again. After any restore, rotate again as "Database failure / restore" (steps 3 and 4) describes.
 
 ## Emergency takedown
 

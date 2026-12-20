@@ -211,8 +211,9 @@ Installed version: ____ · iOS: ____ · Device: ____ · Date: ____ · Tester: __
 
 Installed version: ____ · iOS: ____ · Device: ____ · Date: ____ · Tester: ____
 
-The link `livecontainer://source?url=` is kept as shipped. Another site uses a different path for LiveContainer, and
-which one a current LiveContainer accepts is unconfirmed. If A1 fails here, record the LiveContainer version and
+The link is `livecontainer://source?url=`. Read in the code (not on a device), LiveContainer 3.7.0, 3.8.0 and nightly
+8db9124 accept the host `source` (singular) and ignore the plural `sources` of the 3.7.0 release notes; versions before
+3.7.0 have no Sources tab (docs/compatibility.md, "Add links"). If A1 fails here, record the LiveContainer version and
 build (standalone, or the build combined with SideStore) and what the app did with the link.
 
 | Item | Result | Notes |

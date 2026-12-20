@@ -83,7 +83,7 @@ public partial class AdminScriptTests
         Assert.Contains("IH.api('POST', '/admin/sources/' + s.id + '/feed-token/revoke', { body: { reason: v.reason } })", js, StringComparison.Ordinal);
         Assert.Contains("'The current address stops working at once for everyone who has it.'", js, StringComparison.Ordinal);
         Assert.Contains("what: 'The address stops working at once.'", js, StringComparison.Ordinal);
-        Assert.Contains("'The address answers 404 until the source is approved with rights Permitted.'", js, StringComparison.Ordinal);
+        Assert.Contains("'The address answers 404 until ' + rightsRuleText + '. Not met now: '", js, StringComparison.Ordinal);
         Assert.Contains("'Copy these addresses now. They are shown only once.'", js, StringComparison.Ordinal);
         Assert.Contains("'No private feed address yet.'", js, StringComparison.Ordinal);
         Assert.Contains("'). It cannot be shown again.'", js, StringComparison.Ordinal);

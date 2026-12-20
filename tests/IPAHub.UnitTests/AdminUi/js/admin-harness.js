@@ -362,6 +362,8 @@ function createPage(opts) {
   const consoleCalls = [];
   const historyCalls = [];
   const clipboardWrites = [];
+  const held = [];
+  const windowListeners = {};
   const sources = (opts.sources || []).map(s => Object.assign({}, s));
 
   function route(method, url, body) {
@@ -405,6 +407,11 @@ function createPage(opts) {
     const record = { method: init.method, url: url, headers: Object.assign({}, init.headers), body: body === undefined ? null : body };
     requests.push(record);
     const r = route(init.method, url, body);
+    // opts.hold: 'METHOD /path' keys whose answer (already applied by the mock server) waits for page.release().
+    const key = init.method + ' ' + new URL(url, 'https://admin.test').pathname.replace(/^\/api\/v1/, '');
+    if (Array.isArray(opts.hold) && opts.hold.indexOf(key) >= 0) {
+      return new Promise(resolve => held.push(() => resolve(jsonResponse(r.status, r.body))));
+    }
     return Promise.resolve(jsonResponse(r.status, r.body));
   }
 
@@ -485,7 +492,9 @@ function createPage(opts) {
     setTimeout: (fn, ms) => setTimeout(() => guard(fn), ms),
     clearTimeout: clearTimeout,
     fetch: fetch,
-    bootstrap: { Modal: Modal, Offcanvas: Offcanvas }
+    bootstrap: { Modal: Modal, Offcanvas: Offcanvas },
+    addEventListener: (type, fn) => { (windowListeners[type] = windowListeners[type] || []).push(fn); },
+    removeEventListener: (type, fn) => { windowListeners[type] = (windowListeners[type] || []).filter(f => f !== fn); }
   };
   window.window = window;
   window.jQuery = makeJQuery(doc);
@@ -553,6 +562,13 @@ function createPage(opts) {
       await settle();
     },
     panel() { return doc.getElementById('source-panel'); },
+    /** Answers every held request (opts.hold). */
+    release() { held.splice(0).forEach(fn => fn()); },
+    /** Fires a window event, e.g. pagehide when the browser leaves the page (possibly into the back/forward cache). */
+    dispatchWindow(type, init) {
+      const ev = Object.assign({ type: type, target: window, preventDefault() {}, stopPropagation() {} }, init || {});
+      (windowListeners[type] || []).slice().forEach(fn => guard(() => fn.call(window, ev)));
+    },
     closePanel() { const p = page.panel(); if (p && p.bsInstance) guard(() => p.bsInstance.hide()); },
     /** Every string the document holds: text, attribute values and form field values. */
     everything() {
@@ -698,6 +714,7 @@ const scenarios = {
     const vis = form.querySelector('[name="visibility"]');
     const initial = vis ? vis.value : null;
     if (input.choose) page.setValue(vis, input.choose);
+    Object.keys(input.set || {}).forEach(k => page.setValue(form.querySelector('[name="' + k + '"]'), input.set[k]));
     const note = vis ? vis.parentNode.nextSibling : null;
     const noteText = note ? note.textContent : null;
     page.setValue(form.querySelector('[name="reason"]'), 'changing visibility in a test');
@@ -750,6 +767,7 @@ const scenarios = {
       case 'other': await openSource(page, input.other); break;
       case 'reload': page.click(page.byId('btn-refresh')); break;
       case 'filter': page.setValue(page.byId('f-visibility'), 'Listed'); break;
+      case 'pagehide': page.dispatchWindow('pagehide', { persisted: true }); break;
       default: break;
     }
     await settle();
@@ -765,6 +783,34 @@ const scenarios = {
       tokenInDocument: token ? all.includes(token) : null,
       inputsBlanked: inputsBefore.every(i => i.value === ''),
       focusAfter: page.doc.activeElement ? (page.doc.activeElement.id || page.doc.activeElement.tagName) : null
+    });
+  },
+
+  /** Generate or Rotate whose answer is held while the dialog is cancelled (and, with closePanel, the panel closed). */
+  async 'sources-feed-token-cancel'(input) {
+    const page = await boot(Object.assign({ page: 'sources', hold: ['POST /admin/sources/' + input.open + '/feed-token'] }, input));
+    page.sourceName = id => input.sources.find(s => s.id === id).name;
+    await openSource(page, input.open);
+    page.click(page.byId(input.button || 'btn-feed-generate'));
+    await settle();
+    const dialog = page.modal();
+    page.setValue(page.field(dialog, 'reason'), 'creating the feed in a test');
+    page.click(dialog.querySelector('button[type="submit"]'));
+    await settle();
+    const posted = page.requests.filter(r => r.method === 'POST' && /\/feed-token$/.test(r.url)).length;
+    page.click(dialog.querySelector('.modal-footer button[data-bs-dismiss="modal"]'));
+    await settle();
+    const dialogGone = !page.doc.body.contains(dialog);
+    if (input.closePanel) page.closePanel();
+    await settle();
+    page.release();
+    await settle();
+    const token = input.created.token;
+    const shown = describeFeedPanel(page);
+    return summary(page, {
+      posted, dialogGone, shown,
+      panelOpen: page.panel().classList.contains('show'),
+      tokenInDocument: page.everything().includes(token)
     });
   },
 

@@ -217,11 +217,16 @@ KSign only for an https URL.
   opens from the link and adds the feed has not been confirmed on a device, for any installer version or iOS version.
   The pages say so next to the Add buttons.
 - The schemes are the ones shipped with the first Add links (pull request #1). This release does not change them.
-- **LiveContainer.** The path `livecontainer://source?url=` is kept as shipped. Another site uses a different path
-  for LiveContainer. Which one a current LiveContainer accepts is unconfirmed, so this row needs a device check
-  before anyone relies on it.
-- Feather and KSign: the raw form follows the comment in `ui.js` ("Feather and KSign read the entire HTTPS URL after
-  /source/ without decoding it"). That reading has not been checked on a device either.
+  The forms below were read in the installers' source code (see "What the installers do with a private address");
+  none was tried on a device.
+- **LiveContainer.** `livecontainer://source?url=`, with the host `source` (singular, compared case-sensitively) and
+  the query name `url`, is the form the code of LiveContainer 3.7.0, 3.8.0 and nightly 8db9124 accepts, and the one
+  its documentation gives. The plural `livecontainer://sources?url=` from the 3.7.0 release notes is ignored by that
+  code. It needs LiveContainer 3.7.0 or later: earlier versions have no Sources tab.
+- **Feather and KSign.** Their link validators take everything after the first `/source/` and drop it unless it starts
+  with the literal `https://`, so the URL goes in raw, not percent-encoded, and only an https URL works.
+  `ksign://source?url=` does not work. The public pages and the admin page offer no Feather or KSign link for an
+  http feed URL.
 - This table is about opening the installer from a link. Whether the installer then imports the file is the matrix's
   last column, "Real-device import tested", and is a separate result.
 - ESign and Scarlet users copy the feed URL and add it inside the installer. Every feed URL is shown in a field, so
@@ -248,8 +253,8 @@ the same exporter as the public files and `/custom` feeds, so the matrix above a
   not contain any apps", see "Feather and KSign" above).
 - The add links are the same forms as in the table above: `altstore://source?url=`, `sidestore://source?url=`,
   `livecontainer://source?url=` with the percent-encoded URL; `feather://source/` and `ksign://source/` with the raw
-  https URL; none for ESign and Scarlet (copy only). The admin page builds them (`PrivateFeedRoutes.AddLink`); they
-  are handed out by the operator, not shown on the public site.
+  https URL, and no link for them when the site's address is http; none for ESign and Scarlet (copy only). The admin
+  page builds them (`PrivateFeedRoutes.AddLink`); they are handed out by the operator, not shown on the public site.
 - **Not tested on a device.** Adding a private address to AltStore, SideStore, LiveContainer, Feather, KSign, ESign
   or Scarlet on an iPhone, and the handoff of its add links, have not been tested, for any installer version or iOS
   version. The formats are the ones the public feeds already use, whose "Real-device import tested" column above is
