@@ -76,6 +76,17 @@ build. Steps, with the current image still running:
 3. Their private feed addresses answer 404 while they are disabled (and the old build has no `/private` route at all).
    After rolling forward again to a build of this release or later, set them back to Active (bulk **Enable**; the
    audit entry of the disable shows each one's earlier status if it was not Active).
+4. After rolling forward, check the placeholders. Applications, variants and versions an Unlisted source created carry
+   `UnlistedOnly = 1` until a Listed source observes them. The old build ignores the flag: a Listed source that lists
+   one of them while the old build runs fills in its data but leaves the flag set, so after rolling forward the new
+   build hides that listing until the Listed source's document is applied again, and an unchanged upstream document
+   never is. Find those sources, let their next fetch apply the document again, and refresh them:
+   ```bash
+   printf "SELECT DISTINCT vs.SourceId FROM VersionSources vs JOIN Sources s ON s.Id = vs.SourceId JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId JOIN Applications a ON a.Id = v.ApplicationId WHERE s.Visibility = 'Listed' AND (a.UnlistedOnly = 1 OR v.UnlistedOnly = 1 OR ver.UnlistedOnly = 1);\n" | dbsql
+   printf "DELETE FROM SourceParseState WHERE SourceId IN (<the ids above>);\n" | dbsql
+   ```
+   Then Admin UI -> Sources -> select them -> bulk **Refresh now**. Until then those listings are hidden, never
+   published wrongly.
 
 The automatic fallback of a failed deploy starts the image that ran before; once this release has been deployed, that
 image knows the column, so the warning applies to a manual rollback to an older tag.
