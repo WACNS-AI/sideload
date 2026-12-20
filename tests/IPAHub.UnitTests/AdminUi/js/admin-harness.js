@@ -497,6 +497,12 @@ function createPage(opts) {
 
   ['admin/js/contract.js', 'admin/js/admin.js', 'admin/js/pages/' + opts.page + '.js'].forEach(rel => {
     guard(() => vm.runInContext(readFile(rel), context, { filename: rel }));
+    // opts.contractWithout: the members an older cached contract.js lacks (the admin scripts are cached for an hour).
+    if (rel === 'admin/js/contract.js' && Array.isArray(opts.contractWithout)) {
+      const older = {};
+      Object.keys(window.IHContract).forEach(k => { if (opts.contractWithout.indexOf(k) < 0) older[k] = window.IHContract[k]; });
+      window.IHContract = Object.freeze(older);
+    }
   });
 
   // Flash messages are recorded as they appear (they remove themselves after a while).

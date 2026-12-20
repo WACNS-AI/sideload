@@ -119,17 +119,22 @@
 
   // ------------------------------------------------ private feed addresses (PrivateFeedRoutes)
 
-  var installerNames = C.installerNames || {};
+  /* The same names as contract.js; used while a browser still holds an older cached contract.js without them. */
+  var installerNames = C.installerNames || {
+    altstore: 'AltStore', sidestore: 'SideStore', livecontainer: 'LiveContainer', feather: 'Feather', esign: 'ESign',
+    ksign: 'KSign', scarlet: 'Scarlet'
+  };
   function installerName(key) { return installerNames[key] || String(key); }
 
   /** The start every add link of an installer has (PrivateFeedRoutes.AddLink): AltStore, SideStore and LiveContainer take
-      the percent-encoded feed URL, Feather and KSign the raw one. ESign and Scarlet have none (copy only). */
+      the percent-encoded feed URL, Feather and KSign the raw one. ESign and Scarlet have none (copy only). The feed URL
+      itself may be http or https (it is built from Publication:BaseUrl): only the installer scheme is checked here. */
   var addLinkStarts = {
-    altstore: 'altstore://source?url=https%3A%2F%2F',
-    sidestore: 'sidestore://source?url=https%3A%2F%2F',
-    livecontainer: 'livecontainer://source?url=https%3A%2F%2F',
-    feather: 'feather://source/https://',
-    ksign: 'ksign://source/https://'
+    altstore: 'altstore://source?url=http',
+    sidestore: 'sidestore://source?url=http',
+    livecontainer: 'livecontainer://source?url=http',
+    feather: 'feather://source/http',
+    ksign: 'ksign://source/http'
   };
 
   /** The server's add link as it is, or null when it is not one of the known installer schemes (IH.h would turn these

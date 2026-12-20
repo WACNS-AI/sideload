@@ -28,10 +28,10 @@ public partial class AdminUiBehaviourTests
     private static readonly object ExistingFeed = new { prefix = "ihf_0a1b2c3d", createdAt = "2026-12-10T08:00:00Z" };
 
     /// <summary>A token answer built by the real contract (PrivateFeedRoutes.Links), as the admin API returns it.</summary>
-    private static (string Token, object Created) NewToken(bool rotated = false)
+    private static (string Token, object Created) NewToken(bool rotated = false, string baseUrl = BaseUrl)
     {
         var t = PrivateFeedToken.Generate();
-        var feeds = PrivateFeedRoutes.Links(BaseUrl, t.Token).Select(l => new { installer = l.Installer, url = l.Url, addLink = l.AddLink }).ToArray();
+        var feeds = PrivateFeedRoutes.Links(baseUrl, t.Token).Select(l => new { installer = l.Installer, url = l.Url, addLink = l.AddLink }).ToArray();
         return (t.Token, new { sourceId = 7, token = t.Token, prefix = t.Prefix, createdAt = "2026-12-20T10:00:00Z", rotated, feeds });
     }
 
@@ -265,6 +265,41 @@ public partial class AdminUiBehaviourTests
 
         Assert.Equal(["AltStore", "SideStore", "LiveContainer", "Feather", "ESign", "KSign", "Scarlet"], rows.Select(x => x["label"]!.GetValue<string>()));
         Assert.True(r["tokenShownBefore"]!.GetValue<bool>());
+        AssertNothingKept(r, token);
+    }
+
+    [NodeFact]
+    public void An_http_base_url_still_gets_the_add_links_the_server_built()
+    {
+        const string httpBase = "http://localhost:5080";
+        var (token, created) = NewToken(baseUrl: httpBase);
+        var r = AdminUiScripts.Run("sources-feed-token", new { roles = new[] { "Owner" }, sources = TwoSources(), open = 7, created });
+
+        var rows = r["shown"]!["once"]!["rows"]!.AsArray().Select(x => x!).ToArray();
+        Assert.Equal(InstallerKeys.All, rows.Select(x => x["installer"]!.GetValue<string>()));
+        foreach (var row in rows)
+        {
+            var installer = row["installer"]!.GetValue<string>();
+            var expected = PrivateFeedRoutes.AddLink(installer, PrivateFeedRoutes.Url(httpBase, token, installer));
+            if (expected is null) Assert.Null(row["add"]);
+            else Assert.Equal(expected, row["add"]!["href"]!.GetValue<string>());
+        }
+    }
+
+    [NodeFact]
+    public void An_older_cached_contract_still_names_the_installers_and_the_visibilities()
+    {
+        var (token, created) = NewToken();
+        var r = AdminUiScripts.Run("sources-feed-token", new
+        {
+            roles = new[] { "Owner" }, sources = TwoSources(), open = 7, created,
+            contractWithout = new[] { "sourceVisibilities", "rightsRuleStatuses", "rightsRuleExcludedTrust", "rightsRulePermitted", "installerKeys", "installerNames" },
+        });
+
+        Assert.Empty(r["errors"]!.AsArray());
+        var rows = r["shown"]!["once"]!["rows"]!.AsArray().Select(x => x!).ToArray();
+        Assert.Equal(["AltStore", "SideStore", "LiveContainer", "Feather", "ESign", "KSign", "Scarlet"], rows.Select(x => x["label"]!.GetValue<string>()));
+        Assert.Equal(5, rows.Count(x => x["add"] is not null));
         AssertNothingKept(r, token);
     }
 

@@ -32,6 +32,13 @@ public partial class AdminContractParityTests
     {
         Assert.Equal(InstallerKeys.All.ToArray(), JsList("installerKeys"));
         Assert.Equal(InstallerKeys.All.Order(), JsMapKeys("installerNames").Order());
+
+        // sources.js falls back to the same names while an older contract.js without installerNames is cached.
+        var names = Regex.Matches(JsBlock("installerNames"), @"(\w+): '([^']+)'").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+        var fallback = Regex.Match(SourcesScript, @"var installerNames = C\.installerNames \|\| \{(?<body>[^}]*)\};");
+        Assert.True(fallback.Success, "sources.js has no installer name fallback");
+        var fallbackNames = Regex.Matches(fallback.Groups["body"].Value, @"(\w+): '([^']+)'").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value);
+        Assert.Equal(names.OrderBy(p => p.Key), fallbackNames.OrderBy(p => p.Key));
     }
 
     [Fact]
