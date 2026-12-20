@@ -28,6 +28,7 @@ A source's listings go into the published catalog only when **all** of these are
 | Trust | Unreviewed, Publisher Verified or Community Reviewed. Quarantined or Blocked trust stops publication. |
 | Rights | Permitted. Nothing else is ever published. |
 | The listing itself | Eligible. Moderation on the Catalog page can exclude or take down single listings. See section 3. |
+| Visibility | Listed. An **Unlisted** source must pass the same checks above but is never published on the public site; its apps go out only through its private feed address (2.3.9). |
 
 Two extra limits apply:
 
@@ -35,6 +36,8 @@ Two extra limits apply:
 - **Removed listings:** when a source stops listing an app, the app stays published for a grace period. This is the Settings item "Days a removed listing stays".
 
 Sideload never assumes that a reachable repository may be republished. **Rights start as Unknown and only a person can set Permitted.**
+
+Visibility does not loosen the rights rule. An Unlisted source's private feed exports only what the source would publish if it were Listed: if status, trust or rights stop publication, they also stop the private feed.
 
 ### When a change reaches the public site
 
@@ -151,7 +154,7 @@ With no sources at all, the table reads "No sources yet."
 
 **What it is for:** the list of every repository Sideload reads. Here you add repositories, approve them, set their trust and rights, change how often they are read, read their fetch history, and switch them on or off.
 
-The text under the title says: "Every repository Sideload reads. Listings are published only from approved sources whose rights are Permitted."
+The text under the title says: "Every repository Sideload reads. Listed sources are published when they are approved with rights Permitted. Unlisted sources are held to the same rule, are never shown publicly, and export only through their private feed address."
 
 ### Who can do what
 
@@ -160,6 +163,8 @@ The text under the title says: "Every repository Sideload reads. Listings are pu
 | View the list, the source panel and the fetch history | yes | yes | yes | yes | any `admin.*` scope |
 | "Add source", edit, "Refresh now", bulk actions | yes | yes | no | no | `admin.operate` only |
 | "Accept the smaller document…" (a suspicious shrink, see 2.3.8) | yes | no | no | no | none: no API key can do it |
+| Generate or rotate a private feed address (2.3.9) | yes | no | no | no | none: no API key can do it |
+| Revoke a private feed address (2.3.9) | yes | yes | no | no | `admin.operate` only |
 
 Moderators and Auditors see the same page without the "Add source" button, the selection checkboxes, the bulk bar, the "Edit source" form and the "Refresh now" button. Operators do not see "Accept the smaller document…". Even if a button is shown, the server checks the role again.
 
@@ -176,6 +181,11 @@ Every change on this page asks for a **"Reason"** of 3 to 1000 characters. The r
 | Refresh now | `source.refresh` | the source |
 | Bulk action | `source.bulk.enable`, `.disable`, `.quarantine`, `.retire` or `.refresh` | target ID `bulk`, with the list of affected source IDs |
 | Accept the smaller document | `source.accept_shrink` | the source |
+| Generate a private feed address | `source.feed_token.create` | the source |
+| Rotate a private feed address | `source.feed_token.rotate` | the source |
+| Revoke a private feed address | `source.feed_token.revoke` | the source |
+
+The `source.create` and `source.update` entries also record the source's visibility and, if it has one, the first 12 characters of its feed token (for example `ihf_1a2b3c4d`). The three feed address entries record only that prefix and the creation time. No audit entry contains the full token or a feed address.
 
 Filtering the audit log by one source's ID does **not** find bulk changes, because their target ID is `bulk`. Filter by the action instead.
 
@@ -189,6 +199,7 @@ Filtering the audit log by one source's ID does **not** find bulk changes, becau
 | "Status" | Shows only one status ("Any status" shows all). Reloads at once. | |
 | "Trust" | Shows only one trust state ("Any trust" shows all). Reloads at once. | |
 | "Rights" | Shows only one rights state ("Any rights" shows all). Reloads at once. | |
+| "Visibility" | Shows only Listed or only Unlisted sources ("All" shows both). Reloads at once. | Cleared by "Clear" like the other filters. |
 | "Apply" | Runs the search with the current filters and goes back to page 1. | |
 | "Clear" | Empties the search, sets every filter to "Any" and reloads. | Filters that came from the address (for example from the Overview "Show" links) stay in the browser address bar. Reloading the browser page brings them back. |
 
@@ -201,7 +212,7 @@ The list shows 50 sources per page, newest first. Use "Previous" and "Next" belo
 | Column | Meaning |
 |---|---|
 | "Select" (checkbox) | Owner and Operator only. Selects the source for a bulk action. The checkbox in the header selects or clears every source **on this page**. |
-| "Source" | The source name, followed by its URL. Click the name to open the source panel (2.3.5). URLs are shown as text, never as links. Anything after a "?" is hidden because it can contain a signed key. |
+| "Source" | The source name, followed by its URL. Click the name to open the source panel (2.3.5). URLs are shown as text, never as links. Anything after a "?" is hidden because it can contain a signed key. An Unlisted source has the badge "Unlisted" after its name (hover text "Never shown publicly"); a source without it is Listed. The source panel shows the same in its "Visibility" row. |
 | "Status" | Status badge (see 2.1). |
 | "Trust" | Trust badge. |
 | "Rights" | Rights badge. |
@@ -259,6 +270,7 @@ Owner and Operator only. Press **"Add source"**. The dialog "Add a source" says 
 | "Repository URL" | yes | The address of the repository file. Must start with `https://` and must not contain a user name or password. If the URL, or an address the source is known to redirect to, is already registered, you get the error "This URL is already registered as source N." |
 | "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used. The name stays the same after reads. |
 | "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases. "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
+| "Visibility" | no (Listed is preselected) | "Listed: shown on the public site and feeds when its rights allow it" (the default) or "Unlisted: never shown publicly; exported only through its private feed address". Choose Unlisted for a source that must never appear on the public site and is given out only through its private feed address (2.3.9). |
 | Adapter settings | only for GitHubReleases | Shown only when the format is GitHubReleases. See the table below. |
 | "Reason" | yes | Written to the audit log. |
 
@@ -367,6 +379,7 @@ The form is inside the source panel, for Owner and Operator only. Change only wh
 | "Status" | The source's status. | See the status rules below. |
 | "Trust" | The trust state. | Quarantined or Blocked stops publication. |
 | "Rights" | The rights state. | Only Permitted publishes. |
+| "Visibility" | Listed or Unlisted. | Sent only when you change it. When you pick the other value, the line under the field says what the change does (the same text as the confirmation, below). See "Changing the visibility" below and 2.3.9. |
 | "Rights evidence" | Free text, at most 2000 characters: a link, a licence, a message. | Help text: "Required in practice for Permitted." Neither the page nor the server enforces it, but always fill it in when you set Permitted. Emptying the field removes the evidence. |
 | "Format" | The format used to read the source. | Used from the next read. Changing it to GitHubReleases shows the adapter settings. |
 | "Adapter settings" (box) | The same fields as in 2.3.4. | Shown when the format is GitHubReleases or the source already has settings. Help text: "Leave a field empty to unset it." The settings are checked only when they or the format change, so a source with incomplete settings can still be renamed or disabled. If they are wrong, the cursor goes to "Bundle ID" whichever field is wrong; read the error message. |
@@ -389,7 +402,7 @@ If nothing changed, the form says "Nothing has changed." and sends nothing.
 - the rights to Restricted or Revoked, or
 - the trust to Quarantined or Blocked.
 
-The dialog "Confirm changes to <name>" lists the changes and explains that listings stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and Permitted. Press "Save changes" in the dialog to go ahead. Some changes also unpublish but are **not** confirmed: rights from Permitted to Unknown, and the status to Pending Approval or Validating. Check before you save.
+The dialog "Confirm changes to <name>" lists the changes and explains that listings stop being published at the next publication unless the source is Active, Degraded or Offline, not quarantined or blocked, and Permitted. For a source that is Unlisted after the save, which publishes nothing, it says instead: "Its private feed address answers 404 from the next request until the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted again." Everyone the address was given to loses access at once, not at the next publication. Press "Save changes" in the dialog to go ahead. Some changes also unpublish but are **not** confirmed: rights from Permitted to Unknown, and the status to Pending Approval or Validating. Check before you save.
 
 **What a save does**
 
@@ -399,7 +412,14 @@ The dialog "Confirm changes to <name>" lists the changes and explains that listi
 - When rights move away from Permitted, those listings stay marked eligible but are left out because the source no longer passes the publication rule. Setting Permitted again brings them back.
 - A format or settings change does not queue a read. The next read processes the repository again with the new settings. Press "Refresh now" to see the result sooner.
 
-**Undo:** save the old values again. The audit log shows what they were.
+**Changing the visibility.** When an edit changes the visibility, the confirmation says what happens:
+
+- To Unlisted: "Leaves the public site and feeds now; public files follow at the next publication, which is queued."
+- To Listed: "Revokes the private feed address. Its apps appear publicly after the next successful fetch."
+
+What the save then does is described in 2.3.9, "What a visibility change does".
+
+**Undo:** save the old values again. The audit log shows what they were. A visibility change is undone the same way, but going back to Listed revokes the private feed address, and going back to Unlisted does not restore the old address: generate a new one.
 
 ### 2.3.7 Status, trust or rights: which to change
 
@@ -411,6 +431,7 @@ The dialog "Confirm changes to <name>" lists the changes and explains that listi
 | Keep reading but stop publishing because permission is unclear | Rights → Unknown or Restricted |
 | Record that permission was withdrawn | Rights → Revoked |
 | Stop a dead repository for good | Status → Retired |
+| Keep a source off the public site but give its apps to chosen people | Visibility → Unlisted, then generate a private feed address (2.3.9) |
 
 ### 2.3.8 Suspicious shrink
 
@@ -430,6 +451,99 @@ The shrink is accepted, and the smaller content applied, in one of two ways:
 
 An acceptance applies only to the document with that exact hash. If the upstream changes again, the new content is checked again.
 
+### 2.3.9 Unlisted sources and private feed addresses
+
+Design: `docs/design/unlisted-sources.md` in the repository.
+
+#### What Unlisted means
+
+An **Unlisted** source is read, reviewed, approved and moderated exactly like any other source. The difference is that it never appears on the public site: not in the public API, search, counts, the Sources directory, the published repository files, `/sources.json`, the `/custom` feeds, the builder or `/g/`. Its apps can be added to an installer only through a **private feed address** that you give to people yourself:
+
+```
+https://<site>/private/<token>/<installer>.json
+```
+
+- The token is `ihf_` followed by 64 characters (0 to 9 and a to f). Each Unlisted source has at most one token, and therefore one address per installer.
+- **The address is the secret.** Anyone who has it can use it and pass it on. There is no user account behind it.
+- The rights rule is unchanged. The address answers 404 (the same "Not found" as for a wrong token) until the source is **approved** (Active, Degraded or Offline), not quarantined or blocked, with Rights **Permitted**. Moderation (exclude, take down) applies to its listings as to any other.
+- An approved source with nothing to export yet (first read pending, Offline for more than 30 days, everything taken down) answers with an empty feed. Feather and KSign refuse a feed with no apps ("This source does not contain any apps").
+- Every change (a new or revoked token, a visibility or rights change, a takedown, a new read of the source) affects the address from the next request. Nothing is cached on the server.
+- Listed is the default for every new source, for every approved candidate and for sources discovered automatically.
+
+#### Setting it
+
+- **When adding a source:** choose Unlisted in the Visibility field of "Add a source" (2.3.4).
+- **When approving a candidate:** choose Unlisted in the Visibility field of the Approve dialog (2.4). The new source is never public, not even for a moment.
+- **On an existing source:** change Visibility in "Edit source" (2.3.6).
+
+The list shows the badge "Unlisted" after the name of an Unlisted source (2.3.2), and the "Visibility" filter (2.3.1) shows only Listed or only Unlisted sources.
+
+A private feed address is never accepted as the URL of a source, of this site or of any other (the test is the token's shape, `ihf_` followed by hex characters, so another host name or a short link that carries it is refused too): "Add a source" answers "The URL is a private feed address; it cannot be a source.", the public submission form refuses it, discovery skips such a link, and approving a candidate stored with one is refused with the same message.
+
+#### The private feed panel
+
+The source panel of an Unlisted source has a section "Private feed". It is not shown for a Listed source.
+
+- **State line.** "No private feed address yet." or "Address created <time> (token <prefix>…). It cannot be shown again." The prefix is the first 12 characters of the token, for example `ihf_1a2b3c4d`, enough to tell which token is active.
+- When the source does not pass the rights rule, the panel adds: "The address answers 404 until the source is Active, Degraded or Offline, not quarantined or blocked, and its rights are Permitted. Not met now: …", followed by what fails, for example "trust Quarantined" or "status Disabled, rights Unknown"
+- **"Generate address…"** (no token yet) and **"Rotate address…"** (a token exists): Owner only. Each opens a dialog with a reason and a confirm button ("Create address" or "Rotate address"). Rotate warns: "The current address stops working at once for everyone who has it."
+- **"Revoke address…"**: Owner and Operator, shown only when a token exists. Asks for a reason and confirms with "Revoke address": "The address stops working at once." The source keeps its listings, and an Owner can generate a new address later.
+
+After Generate or Rotate, the panel shows the addresses **once**, under "Copy these addresses now. They are shown only once.":
+
+| Installer | What the row offers |
+|---|---|
+| AltStore, SideStore, LiveContainer | The address in a read-only field with a "Copy" button, and an "Add to <installer>" link (`altstore://source?url=`, `sidestore://source?url=`, `livecontainer://source?url=` followed by the percent-encoded address) |
+| Feather, KSign | The address with a "Copy" button, and an "Add to <installer>" link (`feather://source/`, `ksign://source/` followed by the address as it is) when the address starts with `https://`. Feather and KSign ignore an `http://` address in a link, so a site configured with an http address (a test setup) gets no link for them; copy the address instead |
+| ESign, Scarlet | The address with a "Copy" button only. These installers get no add link: the person pastes the address in the installer |
+
+Copy what you need before you leave. Pressing "Done", closing the panel, opening another source, reloading the list, reloading the page or leaving it (also when the browser keeps it for its Back button) removes the block.
+
+Closing the dialog ("Cancel", the close button or Escape) after pressing "Create address" or "Rotate address" does not stop the request: the server still creates or rotates the address, and a rotated address stops working. When the answer arrives and the panel of that source is still open, the addresses are shown there as usual. When the panel was closed, or another source opened, before the answer arrived, the addresses are not shown: a warning says "The private feed address of <name> was created (or rotated) after its panel closed, so it cannot be shown.", and only a new rotation gives an address you can copy. **The token cannot be shown again**, not to you and not to any other administrator: the server keeps only a one-way hash of it. If it is lost, rotate.
+
+Whether the installers accept a private address, and whether the add links open them, has not been tested on an iPhone (`docs/compatibility.md`, "Private feeds").
+
+#### Handing an address out
+
+What the installers do with an address comes from reading their source code, not from tests on a device (`docs/compatibility.md`, "Private feeds"). Plan for the following:
+
+- **One token per source.** Everyone you give the source to gets the same token. You cannot withdraw access from one person: **rotating is the only control**, and it stops the address for everyone; then send the new address to the people who should keep access.
+- **The address is not hidden on the device.** Feather and KSign show it under the source's name and have one-tap "Copy" and "Export" (all source addresses at once); LiveContainer shows it, selectable, in its Add Source sheet. Anyone you give it to can pass it on in seconds.
+- **The address is stored on the device** for as long as the source stays added, in plain text in the installer's own data, which device backups probably include. AltStore's code hands the address to its third-party analytics service (TelemetryDeck) when an app from the source is installed, updated or refreshed, and SideStore writes an add link it receives to its own log file. Treat a handed-out address as known to more than the person you sent it to.
+- **An add link adds the source at once.** LiveContainer, Feather and KSign add it without asking; AltStore and SideStore open a preview first. Never hand out the `https://altstore.io/source/...` web form of an address: it sends the token to AltStore's web server.
+- **What a device already loaded stays there.** Rotating or revoking stops further reads at once, but AltStore keeps the app list it last read after the address starts answering 404 (SideStore probably does the same), and LiveContainer keeps the last file on disk and reads it again at each launch. Download links point to the upstream, so an app someone already saw stays downloadable from there.
+- **After a rotation each person removes the old entry.** AltStore, SideStore and LiveContainer treat the new address as a new source and keep the old one, failing. Feather and KSign refuse the new address with "Repository already added." until the old entry is deleted, because the repository identifier does not change with the token.
+- Send each person the address (or add link) for **their** installer, through a private channel.
+- The feed is named after the source and carries its own repository identifier (one per installer, without the token), so installers that tell repositories apart by identifier keep it separate from Sideload's public repository.
+
+#### If an address leaks
+
+Rotate it at once (Owner): the old address answers 404 from the next request. Then send the new address to the people who should keep access, and tell them to delete the old entry first. Revoke instead if nobody should have access for now. Rotating does not take back an app list a device already read. See also `docs/runbooks.md`, "A private feed address leaked".
+
+#### What a visibility change does
+
+**Listed → Unlisted**, saved in one step:
+
+- the source is hidden from the public API at once, together with the apps only it lists;
+- a publication is queued at once (as for a takedown), so the public repository files, `/sources.json` and `/custom` drop it at that publication; the previous generation under `/g/` is refused, and a rollback to a generation that contains the source is refused, as for a rights revocation;
+- a read of the source is queued (for a source that is read on a schedule), and that read re-applies the repository even if it has not changed, so the private feed gets the source's own names, descriptions and dates;
+- display fields the source had supplied for an app that another source also lists are dropped, and its tags leave the public tag lists.
+
+What stays public: an app name, developer or category the source had supplied as the display provider, and version dates, minimum OS and changelogs it had filled in, until a listed source's next read replaces them. Copies of public files that others already downloaded, and browser and Cloudflare caches (a few minutes), are outside Sideload's control.
+
+**Unlisted → Listed**, saved in one step:
+
+- the private feed address is revoked at once (the audit entry `source.update` records `tokenRevoked: true` in its "after" view);
+- the source's listings return to waiting for review, and a read of the source is queued;
+- **its apps appear publicly only after that read has been applied**, with one exception below. If the source cannot be read, its listings stay unpublished until it can.
+- Setting rights to Permitted, in the same or a later save, does not publish a listing whose app, variant or version so far only Unlisted sources have seen. A later save that sets Permitted does publish, before that read, the source's listings of apps, variants and versions that a Listed source already lists.
+- Nothing about the unlisted period becomes public. The time each version and download link was first seen becomes the time of the change; the link check times are cleared, so the links are checked again; the source's fetch history from before the change is **deleted** (it is gone from the panel's "Fetch history" too) and its quality score starts again from nothing. The public source answers give the time of the change as the source's creation time and show no last change, last success or last fetch from before it until a read after the change sets them. The admin pages keep the real creation time.
+- **Changed back to Unlisted before that read:** when its rights are Permitted, the listings that were waiting for the read are back in the private feed at once. Listings you excluded or took down stay so, and with other rights they keep waiting.
+
+#### What the admin pages show
+
+An application that only Unlisted sources list appears on the Catalog page (section 3) under its **bundle ID** as its name, with no developer, icon or description. The name the source states is used only in its private feed. Once a Listed source lists the same app, the Listed source's details are used.
+
 ---
 
 ## 2.4 Discovery queue
@@ -438,7 +552,7 @@ An acceptance applies only to the document with that exact hash. If the upstream
 
 **What it is for:** reviewing repositories that Sideload found or that visitors suggested, and deciding whether to add them as sources.
 
-The text under the title says: "Candidate sources found by discovery or submitted by visitors. Nothing is fetched or published until a candidate is approved with an explicit rights decision."
+The text under the title says: "Candidate sources found by discovery or submitted by visitors. Nothing is fetched or published until a candidate is approved with an explicit rights decision. Approving also chooses whether the source is Listed (shown publicly) or Unlisted (never shown publicly; exported only through its private feed address)."
 
 **Who can do what:**
 
@@ -529,6 +643,7 @@ Shown only to Owner and Operator, and only on candidates in the Discovered, Vali
 | "Rights" | **yes, no default** | "Permitted: listings may be published", "Unknown: add the source but keep its listings unpublished", "Restricted: add the source, do not publish" or "Revoked: add the source, do not publish". |
 | "Rights evidence (optional)" | yes for Permitted | Where permission comes from: a link to the publisher's statement, a licence, a message. At most 2000 characters. The dialog requires it when Rights is Permitted. |
 | "Trust (optional)" | no | "Leave unreviewed" (the default), Publisher Verified or Community Reviewed. Quarantined and Blocked are not offered: the help text says "To keep a candidate out, reject it instead." The server also refuses them with "A quarantined or blocked source cannot be approved; reject the candidate instead." |
+| "Visibility" | no (Listed is preselected) | Listed (the default) or Unlisted, with the same option texts as in "Add a source" (2.3.4). An Unlisted source is created hidden from the public site and is never public; see 2.3.9. |
 | "Reason" | yes | Saved as the candidate's "Review note" and in the audit log. |
 
 Pressing **"Approve"** does all of this in one step:
@@ -604,6 +719,20 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 2. Set "Trust" to **Quarantined**, or "Status" to **Disabled**.
 3. Give a reason, press **"Save changes"**, and confirm.
 4. Its listings leave the public files at the next publication. For an urgent takedown of particular apps, use the Catalog page (section 3).
+
+### Give someone a source without publishing it
+
+1. Add the source (or approve the candidate) with Visibility **Unlisted**, or change an existing source to Unlisted in "Edit source".
+2. Approve it as usual: Status Active, Rights **Permitted** with evidence. The private address answers 404 until then.
+3. An Owner presses **"Generate address…"** in the "Private feed" section of the source panel, gives a reason and confirms.
+4. Copy the address for the person's installer, or its add link, and send it privately. It is shown only once. Tell the person that the address is the key: anyone they show it to can use it (2.3.9, "Handing an address out").
+
+### A private feed address leaked
+
+1. Open the source's panel. An Owner presses **"Rotate address…"**, gives a reason and confirms. The old address stops working at once.
+2. Copy the new addresses and send them to the people who should keep access. They delete the old entry in their installer, then add the new address (Feather and KSign refuse it while the old entry exists).
+3. To stop all access instead, press **"Revoke address…"**.
+4. A device that already read the feed can keep its app list (2.3.9, "What a device already loaded stays there"); the download links in it are the upstream ones.
 
 ### Disable or retire many sources at once
 

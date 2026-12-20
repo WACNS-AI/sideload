@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Dapper;
 using IPAHub.Application.Ports;
 using IPAHub.Contracts;
@@ -5,6 +7,8 @@ using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Http;
 using IPAHub.Infrastructure.Persistence;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 
@@ -13,6 +17,9 @@ namespace IPAHub.Infrastructure.Admin;
 /// <summary>
 /// Source registry administration and the discovery review queue (spec §5, §13). New sources always wait for
 /// approval; approval never happens automatically. Refreshes are queued as FetchSource jobs, never fetched here.
+/// A source is Listed or Unlisted (<see cref="SourceVisibility"/>): chosen on create and approve (default Listed) and
+/// changed by PATCH, whose side effects (design section 8) commit with the change; the private feed token of an unlisted
+/// source is managed by <see cref="AdminFeedTokenService"/>.
 /// </summary>
 public sealed class AdminSourceService(
     Db db,
@@ -20,8 +27,16 @@ public sealed class AdminSourceService(
     IJobQueue jobs,
     IAuditLog audit,
     IOptions<FetcherOptions> fetcher,
-    TimeProvider clock)
+    TimeProvider clock,
+    ILogger<AdminSourceService>? logger = null)
 {
+    private readonly ILogger _log = (ILogger?)logger ?? NullLogger.Instance;
+
+    private static readonly JsonSerializerOptions AuditJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>The error of an unknown <c>visibility</c> in a filter or a request.</summary>
+    public const string UnknownVisibility = "Unknown visibility.";
+
     /// <summary>Manual refreshes and approvals jump ahead of scheduled fetches (priority 100).</summary>
     public const int RefreshPriority = 10;
 
@@ -32,13 +47,14 @@ public sealed class AdminSourceService(
 
     // ------------------------------------------------------------------ sources
 
-    public async Task<AdminResult<Page<AdminSourceDto>>> ListAsync(string? q, string? status, string? trust, string? rights, string? cursor, int? limit,
-        CancellationToken ct)
+    public async Task<AdminResult<Page<AdminSourceDto>>> ListAsync(string? q, string? status, string? trust, string? rights, string? visibility,
+        string? cursor, int? limit, CancellationToken ct)
     {
         if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<AdminSourceDto>>.Invalid(pageError);
         if (!AdminValidation.TryParseFilter<SourceStatus>(status, out var st)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown status.");
         if (!AdminValidation.TryParseFilter<TrustState>(trust, out var tr)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown trust state.");
         if (!AdminValidation.TryParseFilter<RightsState>(rights, out var rs)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown rights state.");
+        if (!AdminValidation.TryParseFilter<SourceVisibility>(visibility, out var vis)) return AdminResult<Page<AdminSourceDto>>.Invalid(UnknownVisibility);
         var term = q?.Trim();
         if (term is { Length: > 200 }) return AdminResult<Page<AdminSourceDto>>.Invalid("q must be at most 200 characters.");
 
@@ -49,6 +65,7 @@ public sealed class AdminSourceService(
               AND (@status IS NULL OR Status = @status)
               AND (@trust IS NULL OR TrustState = @trust)
               AND (@rights IS NULL OR RightsState = @rights)
+              AND (@visibility IS NULL OR Visibility = @visibility)
               AND (@like IS NULL OR Name LIKE @like OR CanonicalUrl LIKE @like)
             ORDER BY Id DESC
             LIMIT @take
@@ -58,6 +75,7 @@ public sealed class AdminSourceService(
             status = st?.ToString(),
             trust = tr?.ToString(),
             rights = rs?.ToString(),
+            visibility = vis?.ToString(),
             like = string.IsNullOrEmpty(term) ? null : AdminValidation.LikeContains(term),
             take = page.Limit + 1,
         }, cancellationToken: ct))).ToList();
@@ -79,15 +97,27 @@ public sealed class AdminSourceService(
         return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto(s, await AdminSupport.SettingsJsonAsync(c, id, null, ct)));
     }
 
-    /// <summary>Adds a source directly. It enters PendingApproval with unknown rights and unreviewed trust.</summary>
+    /// <summary>The visibility of a create or approve request: blank means Listed; anything else must be a
+    /// <see cref="SourceVisibility"/> name. False for an unknown value.</summary>
+    public static bool TryParseRequestedVisibility(string? value, out SourceVisibility visibility)
+    {
+        visibility = SourceVisibility.Listed;
+        return string.IsNullOrWhiteSpace(value) || AdminValidation.TryParseName(value, out visibility);
+    }
+
+    /// <summary>Adds a source directly. It enters PendingApproval with unknown rights and unreviewed trust, Listed unless
+    /// the request asks for Unlisted.</summary>
     public async Task<AdminResult<AdminSourceDto>> CreateAsync(CreateSourceRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
         if (!UrlCanonicalizer.TryCanonicalize(req.Url, out var canonical, fetcher.Value.AllowHttp))
             return AdminResult<AdminSourceDto>.Invalid("The URL must be an absolute https URL without user info.");
+        if (PrivateFeedUrlGuard.CarriesFeedToken(req.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
+            return AdminResult<AdminSourceDto>.Invalid(PrivateFeedUrlGuard.Refusal);
         var format = SourceFormat.Unknown;
         if (!string.IsNullOrWhiteSpace(req.Format) && !AdminValidation.TryParseName(req.Format, out format))
             return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
+        if (!TryParseRequestedVisibility(req.Visibility, out var visibility)) return AdminResult<AdminSourceDto>.Invalid(UnknownVisibility);
         var name = string.IsNullOrWhiteSpace(req.Name) ? new Uri(canonical).Host : req.Name.Trim();
         if (AdminValidation.CheckName(name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
         var settings = SourceSettings.Check(req.SettingsJson);
@@ -103,8 +133,9 @@ public sealed class AdminSourceService(
             var (created, storedSettings) = await db.InTransactionAsync(async (c, tx) =>
             {
                 var id = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
-                    INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, ActivityTier, SettingsJson, CreatedAt, UpdatedAt)
-                    VALUES (@name, @canonical, @hash, @format, @status, @trust, @rights, @tier, @settings, @now, @now);
+                    INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, ActivityTier, SettingsJson, Visibility,
+                      CreatedAt, UpdatedAt)
+                    VALUES (@name, @canonical, @hash, @format, @status, @trust, @rights, @tier, @settings, @visibility, @now, @now);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
@@ -117,6 +148,7 @@ public sealed class AdminSourceService(
                     rights = nameof(RightsState.Unknown),
                     tier = nameof(ActivityTier.Normal),
                     settings = settings.Json,
+                    visibility = visibility.ToString(),
                     now = now.UtcDateTime,
                 }, tx, cancellationToken: ct));
                 var record = await LoadSourceAsync(c, tx, id, ct);
@@ -140,7 +172,7 @@ public sealed class AdminSourceService(
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminSourceDto>.Invalid(reasonError);
         if (req.Name is null && req.Status is null && req.Trust is null && req.Rights is null && req.RightsEvidence is null && req.Format is null
-            && req.PollOverrideMinutes is null && req.ClearPollOverride is not true && req.SettingsJson is null)
+            && req.PollOverrideMinutes is null && req.ClearPollOverride is not true && req.SettingsJson is null && req.Visibility is null)
             return AdminResult<AdminSourceDto>.Invalid("Nothing to change.");
         var settings = SourceSettings.Check(req.SettingsJson);
         if (settings.Error is { } settingsError) return AdminResult<AdminSourceDto>.Invalid(settingsError);
@@ -175,6 +207,13 @@ public sealed class AdminSourceService(
             newFormat = f;
         }
 
+        SourceVisibility? newVisibility = null;
+        if (req.Visibility is not null)
+        {
+            if (!AdminValidation.TryParseName<SourceVisibility>(req.Visibility, out var v)) return AdminResult<AdminSourceDto>.Invalid(UnknownVisibility);
+            newVisibility = v;
+        }
+
         if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
         if (req.PollOverrideMinutes is not null && req.ClearPollOverride is true)
             return AdminResult<AdminSourceDto>.Invalid("Set pollOverrideMinutes or clearPollOverride, not both.");
@@ -184,9 +223,10 @@ public sealed class AdminSourceService(
 
         var now = clock.GetUtcNow();
         string? settingsAfter;
+        bool visibilityChanged;
         try
         {
-            (_, _, _, settingsAfter) = await db.InTransactionAsync(async (c, tx) =>
+            (visibilityChanged, settingsAfter) = await db.InTransactionAsync(async (c, tx) =>
             {
                 var row = await c.QuerySingleOrDefaultAsync<SourceRepository.Row>(new CommandDefinition(
                     $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id = @id FOR UPDATE", new { id }, tx, cancellationToken: ct))
@@ -207,6 +247,7 @@ public sealed class AdminSourceService(
                     PollOverrideMinutes = req.ClearPollOverride is true ? null : req.PollOverrideMinutes ?? b.PollOverrideMinutes,
                     // Approving or re-enabling a source schedules its next fetch immediately.
                     NextRunAt = newStatus == SourceStatus.Active && b.Status != SourceStatus.Active ? now : b.NextRunAt,
+                    Visibility = newVisibility ?? b.Visibility,
                     UpdatedAt = now,
                 };
                 await c.ExecuteAsync(new CommandDefinition("""
@@ -227,13 +268,27 @@ public sealed class AdminSourceService(
                     id,
                 }, tx, cancellationToken: ct));
 
+                // A visibility change (design section 8): the transition itself (visibility, parse fingerprint, revision;
+                // Unlisted to Listed also the token, the stated metadata and the held listings), then the jobs it needs.
+                var transition = await SourceVisibilityTransitions.ApplyAsync(c, tx, id, b.Visibility, a.Visibility, now.UtcDateTime, ct);
+                if (transition.Changed)
+                {
+                    // Taking a source off the public surfaces publishes at once, as a takedown does.
+                    if (b.Visibility == SourceVisibility.Listed && a.Visibility == SourceVisibility.Unlisted)
+                        await AdminTransactional.EnqueuePublishAsync(c, tx, now, ct);
+                    // The next fetch applies the document again (its fingerprint is gone): it writes the stated metadata
+                    // (now Unlisted) or adopts the placeholders and promotes the held listings (now Listed).
+                    if (SourceLifecycle.IsPolled(a.Status))
+                        await AdminTransactional.EnqueueRequestAsync(c, tx, JobType.FetchSource, id, FetchKey(id), now, RefreshPriority, FetchMaxAttempts,
+                            ct);
+                    if (transition.TokenCleared) a = a with { FeedTokenPrefix = null, FeedTokenCreatedAt = null };
+                }
+
                 // Granting rights publishes what was already observed. Ingestion only promotes PendingReview listings
                 // when it applies new content, so an unchanged upstream (304 or same hash) would otherwise keep them
                 // unpublished. Moderation decisions (Excluded, TakenDown) are left alone, as the writer does.
-                if (a.RightsState == RightsState.Permitted && b.RightsState != RightsState.Permitted)
-                    await c.ExecuteAsync(new CommandDefinition(
-                        "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'",
-                        new { id }, tx, cancellationToken: ct));
+                if (RightsGrantPromotionSql(b, a) is { } promote)
+                    await c.ExecuteAsync(new CommandDefinition(promote, new { id }, tx, cancellationToken: ct));
 
                 var oldSettings = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
                 var newSettings = oldSettings;
@@ -245,9 +300,10 @@ public sealed class AdminSourceService(
                 }
 
                 if (AffectsPublication(b, a)) await AdminTransactional.MarkCatalogDirtyAsync(c, tx, now, ct);
+                var afterView = AdminSupport.AuditView(a, newSettings);
                 await audit.AuditAsync(c, tx, actor, "source.update", "Source", Id(id), req.Reason, AdminSupport.AuditView(b, oldSettings),
-                    AdminSupport.AuditView(a, newSettings), now);
-                return (b, a, oldSettings, newSettings);
+                    transition.TokenCleared ? WithTokenRevoked(afterView) : afterView, now);
+                return (transition.Changed, newSettings);
             }, ct);
         }
         catch (AdminRejection r)
@@ -255,15 +311,79 @@ public sealed class AdminSourceService(
             return r.ToResult<AdminSourceDto>();
         }
 
+        // What the source supplied under its old visibility is re-evaluated now rather than at its next observation: the
+        // display fields it filled under another provider and its published tags (SourcePublicationSweep). After the commit,
+        // never inside the transaction (the sweep locks bundle ids first, as the writer does). The change is committed
+        // either way. A failed or lost sweep (an error, a restart) is repeated in effect by the observation the change
+        // queued above, inside its transaction: it applies the document again (the parse fingerprint is gone), and the
+        // writer then withholds the display fields an Unlisted source filled and removes its tags, as the sweep would.
+        if (visibilityChanged)
+        {
+            try
+            {
+                await SourcePublicationSweep.ApplyAsync(db, id, now, CancellationToken.None);
+            }
+#pragma warning disable CA1031 // The visibility change is committed; the sweep is a best-effort follow-up.
+            catch (Exception ex)
+#pragma warning restore CA1031
+            {
+                _log.LogWarning(ex, "The publication sweep of source {SourceId} after its visibility change failed; its next observation applies the same rule.",
+                    id);
+            }
+        }
+
         return AdminResult<AdminSourceDto>.Ok(AdminSupport.ToDto((await sources.GetAsync(id, CancellationToken.None))!, settingsAfter));
     }
 
-    /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, or any rights change.</summary>
+    /// <summary>
+    /// The statement that promotes a source's PendingReview listings when an update grants its rights, or null when none
+    /// runs. Not a grant: null. A grant in a request that moves the source from Unlisted to Listed: null, its rows wait for
+    /// the forced observation that adopts their placeholders first (design section 8). A grant to a source that is Listed
+    /// after the update: only rows whose application, variant and version are not placeholders
+    /// (<see cref="SourceVisibilityTransitions.NoPlaceholderSql"/>). A grant to a source that is Unlisted after the update:
+    /// every PendingReview row, as before (nothing it lists is public; the private feed shows them).
+    /// The statement takes one parameter, <c>@id</c> (the source).
+    /// </summary>
+    public static string? RightsGrantPromotionSql(SourceRecord before, SourceRecord after)
+    {
+        if (after.RightsState != RightsState.Permitted || before.RightsState == RightsState.Permitted) return null;
+        if (before.Visibility == SourceVisibility.Unlisted && after.Visibility == SourceVisibility.Listed) return null;
+        return after.Visibility == SourceVisibility.Listed ? PromoteNonPlaceholderSql : PromoteAllSql;
+    }
+
+    /// <summary>Promotes every PendingReview row of the source (an unlisted source after a rights grant).</summary>
+    public const string PromoteAllSql =
+        "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'";
+
+    /// <summary>Promotes the PendingReview rows of the source whose application, variant and version are not placeholders
+    /// (a listed source after a rights grant).</summary>
+    public const string PromoteNonPlaceholderSql = $"""
+        UPDATE VersionSources vs
+        JOIN Versions ver ON ver.Id = vs.VersionId
+        JOIN Variants v ON v.Id = ver.VariantId
+        JOIN Applications a ON a.Id = v.ApplicationId
+        SET vs.Eligibility = 'Eligible'
+        WHERE vs.SourceId = @id AND vs.Eligibility = 'PendingReview' AND {SourceVisibilityTransitions.NoPlaceholderSql}
+        """;
+
+    /// <summary>The audit After view of a source update that cleared the private feed token (Unlisted to Listed): the
+    /// view (web-cased, as the audit log writes it) with <c>tokenRevoked: true</c>.</summary>
+    public static JsonObject WithTokenRevoked(object view)
+    {
+        var node = JsonSerializer.SerializeToNode(view, view.GetType(), AuditJson) as JsonObject ?? new JsonObject();
+        node["tokenRevoked"] = true;
+        return node;
+    }
+
+    /// <summary>True when the change can alter what is published: eligibility flips, a quarantine/block, any rights change,
+    /// or any visibility change (Listed to Unlisted takes the source out of every public surface; the other way starts
+    /// it contributing).</summary>
     public static bool AffectsPublication(SourceRecord before, SourceRecord after) =>
-        PublicationPolicy.SourceIsPublishable(before.Status, before.TrustState, before.RightsState)
-        != PublicationPolicy.SourceIsPublishable(after.Status, after.TrustState, after.RightsState)
+        PublicationPolicy.SourceIsPublishable(before.Status, before.TrustState, before.RightsState, before.Visibility)
+        != PublicationPolicy.SourceIsPublishable(after.Status, after.TrustState, after.RightsState, after.Visibility)
         || (after.TrustState != before.TrustState && after.TrustState is TrustState.Quarantined or TrustState.Blocked)
-        || after.RightsState != before.RightsState;
+        || after.RightsState != before.RightsState
+        || after.Visibility != before.Visibility;
 
     public async Task<AdminResult<BulkResultDto>> BulkAsync(BulkSourceRequest req, AdminActor actor, CancellationToken ct)
     {
@@ -434,6 +554,7 @@ public sealed class AdminSourceService(
         if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<AdminSourceDto>.Invalid("rightsEvidence must be at most 2000 characters.");
         if (CheckApprovalTrust(req.Trust, out var trust) is { } trustError) return AdminResult<AdminSourceDto>.Invalid(trustError);
         if (req.Name is not null && AdminValidation.CheckName(req.Name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
+        if (!TryParseRequestedVisibility(req.Visibility, out var visibility)) return AdminResult<AdminSourceDto>.Invalid(UnknownVisibility);
 
         var now = clock.GetUtcNow();
         SourceRecord created;
@@ -448,6 +569,9 @@ public sealed class AdminSourceService(
                     throw AdminRejection.Conflict($"Candidate {id} is {cand.State}; only a candidate awaiting review can be approved.");
                 if (!UrlCanonicalizer.TryCanonicalize(cand.Url, out var canonical, fetcher.Value.AllowHttp))
                     throw AdminRejection.Conflict("The candidate URL is not an acceptable source URL.");
+                // A candidate stored before submissions and discovery refused private feed URLs.
+                if (PrivateFeedUrlGuard.CarriesFeedToken(cand.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
+                    throw AdminRejection.Conflict(PrivateFeedUrlGuard.Refusal);
                 var hash = UrlCanonicalizer.Hash(canonical);
                 var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
                     SELECT Id FROM Sources WHERE UrlHash = @hash
@@ -462,9 +586,9 @@ public sealed class AdminSourceService(
                 var format = AdminValidation.TryParseName<SourceFormat>(cand.DetectedFormat, out var f) ? f : SourceFormat.Unknown;
                 var newId = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
                     INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, RightsEvidence, ParentSourceId,
-                      DiscoveredFrom, ActivityTier, NextRunAt, CreatedAt, UpdatedAt)
+                      DiscoveredFrom, ActivityTier, NextRunAt, Visibility, CreatedAt, UpdatedAt)
                     VALUES (@name, @canonical, @hash, @format, 'Active', @trust, @rights, @evidence,
-                      (SELECT p.Id FROM Sources p WHERE p.Id = @parent), @from, 'Normal', @now, @now, @now);
+                      (SELECT p.Id FROM Sources p WHERE p.Id = @parent), @from, 'Normal', @now, @visibility, @now, @now);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
@@ -477,6 +601,7 @@ public sealed class AdminSourceService(
                     evidence = req.RightsEvidence?.Trim() is { Length: > 0 } e ? e : null,
                     parent = cand.DiscoveredFromSourceId,
                     from = cand.DiscoveredFrom,
+                    visibility = visibility.ToString(),
                     now = now.UtcDateTime,
                 }, tx, cancellationToken: ct));
                 await c.ExecuteAsync(new CommandDefinition("""

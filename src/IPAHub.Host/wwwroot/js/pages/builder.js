@@ -121,7 +121,7 @@
   /** "SideStore feed with apps from 3 sources in Games, Emulators, updated in the last 30 days." */
   function summaryText(label, f) {
     var text = label + ' feed with ' + (f.verified ? 'publisher-verified apps' : 'apps');
-    text += f.sources.length ? ' from ' + plural(f.sources.length, 'source', 'sources') : ' from all approved sources';
+    text += f.sources.length ? ' from ' + plural(f.sources.length, 'source', 'sources') : ' from all public sources';
     var names = (categoryList || []).filter(function (c) { return f.categories.indexOf(c.slug) >= 0; }).map(function (c) { return c.name; });
     if (!names.length) names = f.categories.map(categoryName);
     text += names.length ? ' in ' + names.join(', ') : ' in all categories';
@@ -489,7 +489,7 @@
     // At the cap, unchecked boxes are disabled so the selection cannot grow past what the server accepts.
     var atCap = sources.length >= MAX_SOURCES;
     $(form).find('input[name="sources"]').each(function () { this.disabled = atCap && !this.checked; });
-    $('#source-count').text(sources.length ? sources.length + ' of ' + MAX_SOURCES + ' selected' : 'All approved sources');
+    $('#source-count').text(sources.length ? sources.length + ' of ' + MAX_SOURCES + ' selected' : 'All public sources');
 
     var url = ok ? buildUrl(limit, sources) : '';
     var field = document.getElementById('custom-url');
@@ -724,7 +724,7 @@
     var $box = $('#source-options').empty();
     ui.busy($box, false);
     if (!sourceList.length) {
-      $box.append(el('p', { cls: 'text-body-secondary small', text: 'No approved sources yet.' }));
+      $box.append(el('p', { cls: 'text-body-secondary small', text: 'No public sources yet.' }));
       return;
     }
     var checked = Object.create(null);

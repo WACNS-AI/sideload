@@ -357,7 +357,9 @@ Not verified:
 - The AltStore and SideStore identity collision of query-form URLs, and whether Feather and KSign keep a query string,
   are taken from code comments and are untested on a device.
 - The LiveContainer scheme (`livecontainer://source?url=`) is kept as shipped. Another site uses a different path;
-  which one a current LiveContainer accepts is unconfirmed.
+  which one a current LiveContainer accepts was unconfirmed when this was written. The unlisted-sources release has
+  since read LiveContainer's code: the singular form shipped here is the one it accepts (`docs/compatibility.md`,
+  "Add links"). Still not tried on a device.
 - Swipe-back restoration and tap comfort on a real iPhone. Browser emulation covers layout and URL behaviour only.
 - No import of any export on a real device (unchanged from `docs/compatibility.md`).
 - The mismatch between the public listing rule and the exports' Offline freshness rule was found by reading SQL, not

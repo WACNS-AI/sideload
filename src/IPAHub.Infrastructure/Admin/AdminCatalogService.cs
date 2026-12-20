@@ -91,11 +91,12 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                 else
                 {
                     var (from, to) = EligibilityChange(action);
+                    var include = action == ModerationActions.Include;
                     n = await c.ExecuteAsync(new CommandDefinition($"""
                         UPDATE VersionSources vs
-                        {ScopeJoin(target)}
+                        {(include ? IncludeJoin(target) : ScopeJoin(target))}
                         SET vs.Eligibility = @to
-                        WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from
+                        WHERE {ScopeWhere(target)} AND vs.Eligibility IN @from{(include ? " AND " + IncludePlaceholderGuard : string.Empty)}
                         """, new { id = req.TargetId, to = to.ToString(), from = from.Select(e => e.ToString()).ToArray() }, tx, cancellationToken: ct));
                 }
 
@@ -134,6 +135,21 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         ModerationTargetTypes.Application => "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId",
         _ => string.Empty,
     };
+
+    /// <summary>Joins from <c>VersionSources vs</c> for an include: the scope's joins plus the version, variant, application
+    /// and source rows that <see cref="IncludePlaceholderGuard"/> reads.</summary>
+    internal static string IncludeJoin(string target) =>
+        (target == ModerationTargetTypes.Observation ? ObservationJoin + " " : string.Empty)
+        + "JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId "
+        + "JOIN Applications a ON a.Id = v.ApplicationId JOIN Sources s ON s.Id = vs.SourceId";
+
+    /// <summary>
+    /// An include never makes a Listed source's row that points at a placeholder (<c>UnlistedOnly = 1</c>) Eligible. After an
+    /// Unlisted to Listed change the source's rows are PendingReview and may still point at placeholders until its next
+    /// observation; that observation promotes them. An Unlisted source's own rows may become Eligible: the private feed needs them.
+    /// </summary>
+    internal const string IncludePlaceholderGuard =
+        "NOT (s.Visibility = 'Listed' AND NOT (" + SourceVisibilityTransitions.NoPlaceholderSql + "))";
 
     /// <summary>The variants an application owns itself (not those merged into it).</summary>
     private const string OwnVariants = "v.ApplicationId = @id";
@@ -193,9 +209,11 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public long? DisplaySourceId { get; set; }
         public DateTime UpdatedAt { get; set; }
         public int VariantCount { get; set; }
+        /// <summary>A placeholder an Unlisted source created (named by its bundle id) that no Listed source adopted yet.</summary>
+        public bool UnlistedOnly { get; set; }
 
         public AdminApplicationView ToView() => new(Id, CanonicalBundleId, Name, Description, IconUrl, Category, CategoryLocked, MergedIntoId,
-            VariantCount, AdminSupport.Utc(UpdatedAt));
+            VariantCount, AdminSupport.Utc(UpdatedAt), UnlistedOnly);
 
         public object Audit() => AuditOf(ToView());
     }
@@ -215,7 +233,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
     private const string AppSelect = """
         SELECT a.Id, a.CanonicalBundleId, a.DeveloperId, a.Name, a.Subtitle, a.Description, a.IconUrl, a.Category, a.CategoryLocked, a.MergedIntoId,
-               a.DisplaySourceId, a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount
+               a.DisplaySourceId, a.UpdatedAt, (SELECT COUNT(*) FROM Variants v WHERE v.ApplicationId = a.Id) AS VariantCount, a.UnlistedOnly
         FROM Applications a
         """;
 
@@ -229,7 +247,10 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
     }
 
     /// <summary>Merges <c>SourceId</c> into <c>TargetId</c> by recording MergedIntoId; nothing is moved or deleted, so
-    /// <see cref="UnmergeAsync"/> fully reverses it (spec §8: reversible manual merge).</summary>
+    /// <see cref="UnmergeAsync"/> fully reverses it (spec §8: reversible manual merge). The target may not be a placeholder
+    /// (<c>UnlistedOnly = 1</c>): the merged listings would be published under its name, the bundle id only an Unlisted
+    /// source lists, and the writer never adopts a merge target (409; merge the other way round, or wait until a Listed
+    /// source lists it).</summary>
     public async Task<AdminResult<AdminApplicationView>> MergeAsync(MergeApplicationsRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminApplicationView>.Invalid(reasonError);
@@ -253,6 +274,8 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     throw AdminRejection.Conflict($"Application {source.Id} is already merged into {source.MergedIntoId}.");
                 if (target.MergedIntoId is not null)
                     throw AdminRejection.Conflict($"Application {target.Id} is itself merged into {target.MergedIntoId}; merge into that one instead.");
+                if (target.UnlistedOnly)
+                    throw AdminRejection.Conflict($"Application {target.Id} is a placeholder only unlisted sources list; it cannot be a merge target.");
                 var dependants = await c.ExecuteScalarAsync<int>(new CommandDefinition(
                     "SELECT COUNT(*) FROM Applications WHERE MergedIntoId = @id", new { id = source.Id }, tx, cancellationToken: ct));
                 if (dependants > 0)
@@ -321,7 +344,10 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
     /// <summary>Moves the given variants into a new application with the same bundle id, in one transaction (spec §8:
     /// distinct mods are never merged merely because bundle ids match). Ingestion keeps routing those variants to the
-    /// new application because it prefers the application that already owns a variant key.</summary>
+    /// new application because it prefers the application that already owns a variant key. The split of a placeholder
+    /// (<c>UnlistedOnly = 1</c>) is a placeholder too: it holds only what Unlisted sources list, so it stays out of every
+    /// public surface, can be no merge target and is adopted (a new creation time) by the first Listed source that lists
+    /// it, as the original would be.</summary>
     public async Task<AdminResult<AdminApplicationView>> SplitAsync(SplitApplicationRequest req, AdminActor actor, CancellationToken ct)
     {
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<AdminApplicationView>.Invalid(reasonError);
@@ -349,9 +375,9 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
 
                 var created = await c.ExecuteScalarAsync<long>(new CommandDefinition("""
                     INSERT INTO Applications (CanonicalBundleId, DeveloperId, Name, Subtitle, Description, IconUrl, Category, CategoryLocked,
-                      DisplaySourceId, CreatedAt, UpdatedAt)
+                      DisplaySourceId, CreatedAt, UpdatedAt, UnlistedOnly)
                     VALUES (@CanonicalBundleId, @DeveloperId, @name, @Subtitle, @Description, @IconUrl, @Category, @CategoryLocked,
-                      @DisplaySourceId, @now, @now);
+                      @DisplaySourceId, @now, @now, @UnlistedOnly);
                     SELECT LAST_INSERT_ID();
                     """, new
                 {
@@ -367,6 +393,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
                     // source (a NULL here would make it legacy metadata, shown even when its source lost the right).
                     app.DisplaySourceId,
                     now = now.UtcDateTime,
+                    app.UnlistedOnly,
                 }, tx, cancellationToken: ct));
                 await c.ExecuteAsync(new CommandDefinition(
                     "UPDATE Variants SET ApplicationId = @created, UpdatedAt = @now WHERE Id IN @variantIds AND ApplicationId = @id",
@@ -439,11 +466,13 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
         public int N { get; set; }
 
+        /// <summary>Publicly publishable: never for an Unlisted source, whose listings leave only through its private feed.</summary>
         public bool Publishable => Eligibility == ListingEligibilities.Eligible
                                    && PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(Status), EnumText.Parse<TrustState>(TrustState),
-                                       EnumText.Parse<RightsState>(RightsState));
+                                       EnumText.Parse<RightsState>(RightsState), SourceVisibilityText.Parse(Visibility));
     }
 
     private sealed class DetailSourceRow
@@ -454,6 +483,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         public string Status { get; set; } = "";
         public string TrustState { get; set; } = "";
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
         public int VersionCount { get; set; }
         public DateTime FirstSeenAt { get; set; }
         public DateTime LastSeenAt { get; set; }
@@ -492,16 +522,16 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
             FROM Variants v WHERE v.ApplicationId = @id ORDER BY v.Id
             """, new { id }, cancellationToken: ct))).ToList();
         var groups = (await c.QueryAsync<ObservationGroupRow>(new CommandDefinition("""
-            SELECT ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, COUNT(*) AS N
+            SELECT ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, s.Visibility, COUNT(*) AS N
             FROM VersionSources vs
             JOIN Versions ver ON ver.Id = vs.VersionId
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @id
-            GROUP BY ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState
+            GROUP BY ver.VariantId, vs.SourceId, vs.Eligibility, s.Status, s.TrustState, s.RightsState, s.Visibility
             """, new { id }, cancellationToken: ct))).ToList();
         var sources = (await c.QueryAsync<DetailSourceRow>(new CommandDefinition("""
-            SELECT s.Id AS SourceId, s.Name AS SourceName, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState,
+            SELECT s.Id AS SourceId, s.Name AS SourceName, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, s.Visibility,
                    COUNT(DISTINCT vs.VersionId) AS VersionCount, MIN(vs.FirstSeenAt) AS FirstSeenAt, MAX(vs.LastSeenAt) AS LastSeenAt,
                    CAST(SUM(vs.AbsentSince IS NULL) AS SIGNED) AS Present
             FROM VersionSources vs
@@ -509,7 +539,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Sources s ON s.Id = vs.SourceId
             WHERE v.ApplicationId = @id
-            GROUP BY s.Id, s.Name, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState
+            GROUP BY s.Id, s.Name, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, s.Visibility
             ORDER BY s.Id
             """, new { id }, cancellationToken: ct))).ToList();
 
@@ -523,7 +553,7 @@ public sealed class AdminCatalogService(Db db, IAuditLog audit, TimeProvider clo
         var sourceDtos = sources.Select(s => new AdminCatalogSourceDto(s.SourceId, s.SourceName, UrlCanonicalizer.Redact(s.CanonicalUrl), s.Status, s.TrustState,
             s.RightsState,
             PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                EnumText.Parse<RightsState>(s.RightsState)),
+                EnumText.Parse<RightsState>(s.RightsState), SourceVisibilityText.Parse(s.Visibility)),
             s.VersionCount, EligibilityCounts(groups.Where(g => g.SourceId == s.SourceId).Select(g => (g.Eligibility, g.N))),
             AdminSupport.Utc(s.FirstSeenAt), AdminSupport.Utc(s.LastSeenAt), s.Present == 0)).ToList();
 

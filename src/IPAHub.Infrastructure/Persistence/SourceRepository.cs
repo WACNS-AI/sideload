@@ -6,13 +6,15 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
-public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore
+public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore, ISourceFeedTokenStore
 {
+    /// <summary>The columns of a <see cref="SourceRecord"/>. Never <c>FeedTokenHash</c>: the hash of a private feed token is
+    /// only ever compared in SQL (<see cref="FindByFeedTokenHashAsync"/>), it is not read back.</summary>
     internal const string Columns = """
         Id, Name, CanonicalUrl, Format, Status, TrustState, RightsState, RightsEvidence, Description, IconUrl, Website,
         ActivityTier, PollOverrideMinutes, NextRunAt, LastFetchAt, LastSuccessAt, LastChangedAt, ConsecutiveFailures,
         ETag, LastModified, LastContentHash, EntryCount, QualityScore, QualitySamples, ParentSourceId, DiscoveredFrom,
-        CreatedAt, UpdatedAt
+        CreatedAt, UpdatedAt, Visibility, FeedTokenPrefix, FeedTokenCreatedAt, ListedSince
         """;
 
     internal sealed class Row
@@ -45,6 +47,11 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         public string? DiscoveredFrom { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
+        /// <summary>Null when the query did not select the column: read as Unlisted (hidden), never as Listed.</summary>
+        public string? Visibility { get; set; }
+        public string? FeedTokenPrefix { get; set; }
+        public DateTime? FeedTokenCreatedAt { get; set; }
+        public DateTime? ListedSince { get; set; }
 
         public SourceRecord ToRecord() => new()
         {
@@ -76,6 +83,10 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
             DiscoveredFrom = DiscoveredFrom,
             CreatedAt = Utc(CreatedAt)!.Value,
             UpdatedAt = Utc(UpdatedAt)!.Value,
+            Visibility = SourceVisibilityText.Parse(Visibility),
+            FeedTokenPrefix = FeedTokenPrefix,
+            FeedTokenCreatedAt = Utc(FeedTokenCreatedAt),
+            ListedSince = Utc(ListedSince),
         };
     }
 
@@ -108,9 +119,9 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         await using var c = await db.OpenAsync(ct);
         return await c.ExecuteScalarAsync<long>(new CommandDefinition("""
             INSERT INTO Sources (Name, CanonicalUrl, UrlHash, Format, Status, TrustState, RightsState, RightsEvidence, Description,
-              IconUrl, Website, ParentSourceId, DiscoveredFrom, ActivityTier, PollOverrideMinutes, NextRunAt, CreatedAt, UpdatedAt)
+              IconUrl, Website, ParentSourceId, DiscoveredFrom, ActivityTier, PollOverrideMinutes, NextRunAt, CreatedAt, UpdatedAt, Visibility)
             VALUES (@Name, @CanonicalUrl, @UrlHash, @Format, @Status, @TrustState, @RightsState, @RightsEvidence, @Description,
-              @IconUrl, @Website, @ParentSourceId, @DiscoveredFrom, @ActivityTier, @PollOverrideMinutes, @NextRunAt, @CreatedAt, @CreatedAt);
+              @IconUrl, @Website, @ParentSourceId, @DiscoveredFrom, @ActivityTier, @PollOverrideMinutes, @NextRunAt, @CreatedAt, @CreatedAt, @Visibility);
             SELECT LAST_INSERT_ID();
             """, new
         {
@@ -131,8 +142,49 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
             s.PollOverrideMinutes,
             NextRunAt = s.NextRunAt?.UtcDateTime,
             CreatedAt = s.CreatedAt.UtcDateTime,
+            Visibility = s.Visibility.ToString(),
         }, cancellationToken: ct));
     }
+
+    /// <summary>
+    /// The source whose active private feed token has this SHA-256 hash, or null: one equality lookup on the unique index
+    /// <c>UX_Sources_FeedTokenHash</c> and nothing else, so the answer does not depend on how much of a wrong token is
+    /// right. The caller applies the visibility and rights rules (<see cref="PublicationPolicy.SourceMayServePrivateFeed"/>).
+    /// A value that is not a SHA-256 in hex is never looked up.
+    /// </summary>
+    public async Task<SourceRecord?> FindByFeedTokenHashAsync(string tokenHash, CancellationToken ct)
+    {
+        if (tokenHash is not { Length: FeedTokenHashLength } || !tokenHash.All(char.IsAsciiHexDigit)) return null;
+        await using var c = await db.OpenAsync(ct);
+        var row = await c.QuerySingleOrDefaultAsync<Row>(new CommandDefinition(
+            $"SELECT {Columns} FROM Sources WHERE FeedTokenHash = @tokenHash", new { tokenHash = tokenHash.ToLowerInvariant() }, cancellationToken: ct));
+        return row?.ToRecord();
+    }
+
+    /// <summary>Length of <c>Sources.FeedTokenHash</c>: a SHA-256 in hex.</summary>
+    private const int FeedTokenHashLength = 64;
+
+    /// <summary>
+    /// Makes <paramref name="tokenHash"/> the source's one active private feed token, replacing any other in the same
+    /// UPDATE (the old feed URL stops working at once). Stores the hash, the display prefix and the creation time, never the
+    /// token. Runs in the caller's transaction.
+    /// </summary>
+    public static async Task SetFeedTokenAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, string tokenHash, string prefix, DateTime nowUtc,
+        CancellationToken ct) =>
+        await c.ExecuteAsync(new CommandDefinition("""
+            UPDATE Sources SET FeedTokenHash = @tokenHash, FeedTokenPrefix = @prefix, FeedTokenCreatedAt = @nowUtc, UpdatedAt = @nowUtc,
+              RowVersion = RowVersion + 1
+            WHERE Id = @sourceId
+            """, new { sourceId, tokenHash, prefix, nowUtc }, tx, cancellationToken: ct));
+
+    /// <summary>Revokes the source's private feed token (hash, prefix and creation time). True when a token was cleared.
+    /// Runs in the caller's transaction.</summary>
+    public static async Task<bool> ClearFeedTokenAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, DateTime nowUtc, CancellationToken ct) =>
+        await c.ExecuteAsync(new CommandDefinition("""
+            UPDATE Sources SET FeedTokenHash = NULL, FeedTokenPrefix = NULL, FeedTokenCreatedAt = NULL, UpdatedAt = @nowUtc,
+              RowVersion = RowVersion + 1
+            WHERE Id = @sourceId AND FeedTokenHash IS NOT NULL
+            """, new { sourceId, nowUtc }, tx, cancellationToken: ct)) > 0;
 
     public async Task ApplyFetchAsync(SourceFetchUpdate u, FetchHistoryRecord h, CancellationToken ct)
     {

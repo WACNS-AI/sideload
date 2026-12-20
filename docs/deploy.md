@@ -251,6 +251,9 @@ alias dc='sudo docker compose -p sideload -f /opt/sideload/compose.yml --env-fil
 
 ## Rollback
 
+Before rolling back to a build older than the unlisted-sources release, disable every Unlisted source
+([runbooks.md, Bad deploy](runbooks.md#bad-deploy)): older builds publish them.
+
 The newest 3 images stay on the server. Either:
 
 - **GitHub**: Actions -> deploy -> Run workflow -> `image_tag` = `sha-<12>` of a previous good deploy (skips test and

@@ -473,7 +473,7 @@
     abortLists();
     document.title = 'Source not found · Sideload';
     $('#source-content').addClass('d-none');
-    ui.emptyState('#source-header', 'Source not found', 'It is not an approved source, or it has been retired.',
+    ui.emptyState('#source-header', 'Source not found', 'It is not a public source, or it has been retired.',
       el('a', { cls: 'btn btn-primary sd-action', attrs: { href: '/sources' }, text: 'All sources' }));
   }
 

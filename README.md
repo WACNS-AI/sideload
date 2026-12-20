@@ -3,7 +3,10 @@
 **Sideload by WACNS** ([https://sideload.wacns.com](https://sideload.wacns.com), repository `WACNS-AI/sideload`)
 collects the **metadata** that iOS app repositories publish (AltStore, SideStore, ESign, Scarlet and similar source
 JSON), merges it into one catalog with provenance and version history, and publishes installer-specific static
-repository files plus a REST API and a website.
+repository files plus a REST API and a website. A source can also be **unlisted**: reviewed and held to the same rights
+rule, but never shown on the site, in the API or in the public files, and exported only through a secret per-source
+feed address (`/private/<token>/<installer>.json`) that the operator gives out
+([docs/design/unlisted-sources.md](docs/design/unlisted-sources.md)).
 
 The code keeps its internal project names (`IPAHub.slnx`, `src/IPAHub.*`, the MySQL database and user `ipahub`); only
 what people see is called Sideload.
@@ -13,7 +16,8 @@ what people see is called Sideload.
 - **It does not host, mirror, cache or proxy IPA files.** Every download link in the catalog and in the exports points
   to the original upstream URL that the source published. The server stores metadata only (0 GB of binaries).
 - **It does not grant redistribution rights.** An app being reachable upstream does not make it eligible here. Only
-  sources an administrator has approved, with rights state `Permitted`, are published.
+  sources an administrator has approved, with rights state `Permitted`, are published, and only listed ones on the
+  public surfaces; an unlisted source passes the same rule before its private feed exports anything.
 - **It does not bypass anything:** no licence checks, logins, paywalls or download restrictions are worked around.
 - **It does not vouch for apps.** "Verified" means publisher-verified provenance under documented criteria, not a
   safety or malware-free claim. Installer and device compatibility is **not tested** yet
@@ -24,7 +28,8 @@ what people see is called Sideload.
 
 New sources start in quarantine and are reviewed before anything from them is published. Each source carries a
 rights state (`Unknown`, `Permitted`, `Restricted`, `Revoked`); only `Permitted` sources from approved,
-non-quarantined, non-blocked sources reach public output (`src/IPAHub.Domain/PublicationPolicy.cs`). Takedown
+non-quarantined, non-blocked, listed sources reach public output (`src/IPAHub.Domain/PublicationPolicy.cs`). Unlisted
+sources that meet the same rule export only through their private feed address, never publicly. Takedown
 requests are handled through the report flow and override every grace period and rollback. The full policy, the
 privacy notice and the takedown procedure are in [docs/privacy-and-rights.md](docs/privacy-and-rights.md).
 
@@ -242,6 +247,9 @@ is silent, the Options class.
 | `Admin:SystemMetrics:CgroupRoot` | `/sys/fs/cgroup` | cgroup v2 root for container memory figures. | `SystemMetricsOptions` |
 | `Admin:SystemMetrics:CpuSampleMilliseconds` | 250 | Delay between two CPU samples when no recent sample exists. | `SystemMetricsOptions` |
 | `Reports:Salt` | none (not in `appsettings.json`; random per process) | Secret mixed into the daily salt of pseudonymous reporter hashes. | `ReportOptions` (`src/IPAHub.Infrastructure/ReadModels/PublicSubmissions.cs`) |
+| `RateLimits:PrivateFeedPerMinute` | 60 (not in `appsettings.json`) | Requests per minute per client network (IPv4 address, IPv6 /64) to the private feed route `/private/{token}/{installer}.json` (policy `private-feed`). | `src/IPAHub.Host/Shared/PrivateFeedRateLimiting.cs` |
+| `RateLimits:PrivateFeedFailuresPerWindow` | 20 (not in `appsettings.json`) | Failed lookups (404 answers) of the private feed route per client network and window; once used up, that network gets 429 for every request to the route until the window ends. | `src/IPAHub.Host/Shared/PrivateFeedRateLimiting.cs` |
+| `RateLimits:PrivateFeedFailureWindowMinutes` | 10 (not in `appsettings.json`) | Length of that failed-lookup window in minutes. | `src/IPAHub.Host/Shared/PrivateFeedRateLimiting.cs` |
 | `ForwardedHeaders:KnownNetworks` | `[]` | CIDRs trusted for `X-Forwarded-For/Proto`. Production: the compose network (`ForwardedHeaders__KnownNetworks__0: ${SIDELOAD_SUBNET:-172.31.250.0/24}` in `deploy/compose.yml`), so cloudflared's `X-Forwarded-Proto: https` marks requests as HTTPS (Secure cookies, HSTS). | `src/IPAHub.Host/HostSetup.cs` |
 | `Serilog:MinimumLevel:*` | Information; ASP.NET Core and HttpClient at Warning | Log levels (compact JSON to stdout). | `src/IPAHub.Host/appsettings.json` |
 | `AllowedHosts` | `*` | ASP.NET Core host filtering. | `src/IPAHub.Host/appsettings.json` |
@@ -257,11 +265,13 @@ classes and this table in step.
 - [docs/deploy.md](docs/deploy.md): Sideload on the shared server (`/opt/sideload`, compose project `sideload`), one-time setup (Cloudflare tunnel, GitHub secrets and variables), first deploy,
   verification, rollback.
 - [docs/runbooks.md](docs/runbooks.md): upstream outage, bad export, bad deploy, database restore, disk pressure,
-  VM loss, compromised source, locked out of the admin UI, credential leak, emergency takedown.
+  VM loss, compromised source, locked out of the admin UI, credential leak, a private feed address leaked, emergency
+  takedown.
 - [docs/operations.md](docs/operations.md): memory and disk budget, backups, monitoring, capacity (not benchmarked).
 - [docs/security.md](docs/security.md): threat model and where each control lives.
 - [docs/privacy-and-rights.md](docs/privacy-and-rights.md): privacy notice, rights policy, takedowns.
 - [docs/api-contract.md](docs/api-contract.md): routes and DTOs.
+- [docs/design/unlisted-sources.md](docs/design/unlisted-sources.md): unlisted sources and their private feed addresses.
 
 CI: `.github/workflows/ci.yml` (build, tests with MySQL, vulnerable packages, arm64 image build) and
 `.github/workflows/deploy.yml` (test, build and push `ghcr.io/wacns-ai/sideload:sha-<12>`, deploy to `/opt/sideload` on

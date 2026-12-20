@@ -247,6 +247,8 @@ a { color: var(--ih-link); }
 [data-bs-theme="dark"] .ih-badge-warning { background: #451A03; color: #FDE68A; border-color: #92400E; }
 [data-bs-theme="dark"] .ih-badge-danger { background: #450A0A; color: #FECACA; border-color: #991B1B; }
 [data-bs-theme="dark"] .ih-badge-secondary { background: #27272A; color: #E4E4E7; border-color: #52525B; }
+/* Unlisted source: token colours only, so it follows the theme (text on surface-2 is at least 14:1 in both themes). */
+.ih-badge.ih-badge-unlisted { background: var(--ih-surface-2); color: var(--ih-text); border: 1px dashed var(--ih-text-muted); vertical-align: .1em; }
 
 /* ---------- states */
 .ih-state { display: flex; align-items: center; gap: .6rem; padding: 1.5rem 1rem; color: var(--ih-text-muted); background: var(--ih-surface); border: 1px dashed var(--ih-border); border-radius: var(--ih-radius); }
@@ -313,6 +315,16 @@ a { color: var(--ih-link); }
 .ih-bulkbar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .75rem; }
 .ih-bulkbar .form-select { width: auto; }
 .ih-secret-text { font-family: var(--bs-font-monospace); word-break: break-all; }
+
+/* ---------- private feed of an unlisted source (source panel) */
+.ih-feed-panel { border-style: dashed; border-color: var(--ih-text-muted); }
+.ih-feed-panel .ih-feed-state { margin-bottom: .75rem; overflow-wrap: anywhere; }
+.ih-feed-once { margin-top: 1rem; padding: .875rem 1rem; background: var(--ih-surface-2); color: var(--ih-text); border: 2px solid var(--ih-warning); border-radius: var(--ih-radius-sm); }
+.ih-feed-row { display: flex; flex-direction: column; gap: .35rem; padding: .6rem 0; border-bottom: 1px solid var(--ih-border); }
+.ih-feed-row:last-of-type { border-bottom: 0; }
+.ih-feed-row .form-label { margin: 0; font-weight: 600; }
+.ih-feed-row .form-control { min-width: 0; }
+.ih-feed-row .ih-feed-add { align-self: flex-start; }
 
 @media (prefers-reduced-motion: reduce) {
   .modal.fade .modal-dialog, .offcanvas { transition: none !important; }

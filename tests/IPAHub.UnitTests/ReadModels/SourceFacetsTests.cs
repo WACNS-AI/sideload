@@ -238,6 +238,9 @@ public sealed class SourceFacetsTests
     [Fact]
     public void The_changed_sort_key_puts_sources_that_never_changed_last_with_a_fixed_date()
     {
-        Assert.Equal("COALESCE(s.LastChangedAt, CAST('1000-01-01 00:00:00' AS DATETIME(6)))", SourceQueries.ChangedKeySql);
+        // The last change as the public answer shows it: unknown while it is earlier than the time the source was relisted.
+        Assert.Equal(
+            "COALESCE(CASE WHEN s.ListedSince IS NOT NULL AND s.LastChangedAt < s.ListedSince THEN NULL ELSE s.LastChangedAt END, "
+            + "CAST('1000-01-01 00:00:00' AS DATETIME(6)))", SourceQueries.ChangedKeySql);
     }
 }

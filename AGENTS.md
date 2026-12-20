@@ -30,8 +30,12 @@ Domain ← Application ← Infrastructure ← Host. Never reference upward.
 - **Migrations**: never edit an applied migration file; add a new `NNNN_*.sql`. The runner refuses edited files.
 - **Outbound HTTP**: only through `ISafeFetcher`. Never `new HttpClient()` for upstream URLs.
 - **Unknown is valid**: never invent sizes, dates, categories, licenses or modification types. Null means unknown.
-- **Publication eligibility** lives in `PublicationPolicy` and `CatalogReader`. A listing is public only if its source
-  is approved (Active/Degraded/Offline), not quarantined/blocked, rights `Permitted`, and the listing `Eligible`.
+- **Publication eligibility** lives in `PublicationPolicy` and `CatalogReader` (SQL copy: `PublishedFilter`). A listing
+  is public only if its source is approved (Active/Degraded/Offline), not quarantined/blocked, rights `Permitted`,
+  visibility `Listed`, and the listing `Eligible`. An `Unlisted` source that meets the same rights rule
+  (`SourceMayServePrivateFeed`) exports only through `/private/{token}/{installer}.json`, never on a public surface.
+  Every public reader must use the four-argument `SourceIsPublishable` or `PublishedFilter`; a missing visibility
+  parses as `Unlisted` and hides the source (fail closed). Design: `docs/design/unlisted-sources.md`.
 - **No secrets in code, logs or UI.** Use `UrlCanonicalizer.Redact` when logging URLs (signed query strings).
 - **Frontend**: static HTML/CSS + jQuery + Bootstrap 5 + Lucide from `wwwroot`. No Razor views. Never inject
   untrusted HTML: use `.text()`/`textContent`, never `.html()` with data. No inline scripts (CSP).

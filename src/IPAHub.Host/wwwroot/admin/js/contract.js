@@ -75,6 +75,33 @@
     candidateFinalStates: Object.freeze(['Approved', 'Rejected', 'Duplicate']),
     publicationStates: Object.freeze(['Building', 'Validated', 'Current', 'Superseded', 'Failed', 'RolledBack']),
 
+    /* SourceVisibilities: AdminSourceDto.visibility and the visibility of CreateSourceRequest, UpdateSourceRequest and
+       ApproveCandidateRequest (names of the SourceVisibility enum). An Unlisted source is held to the same rights rule but
+       never appears on a public surface; it exports only through its private feed address. */
+    sourceVisibilities: Object.freeze(['Listed', 'Unlisted']),
+
+    /* PublicationPolicy.SourceMeetsRightsRule, the rule a source must meet before its private feed answers (and before a
+       Listed source is published): status one of rightsRuleStatuses, trust not one of rightsRuleExcludedTrust, rights equal
+       to rightsRulePermitted. AdminContractParityTests compares it with the C# rule for every combination. */
+    rightsRuleStatuses: Object.freeze(['Active', 'Degraded', 'Offline']),
+    rightsRuleExcludedTrust: Object.freeze(['Quarantined', 'Blocked']),
+    rightsRulePermitted: 'Permitted',
+
+    /* InstallerKeys.All (src/IPAHub.Contracts/PublicContracts.cs), in that order, with the names the admin pages show.
+       POST /admin/sources/{id}/feed-token (admin.owner) ReasonRequest -> PrivateFeedCreatedDto { sourceId, token, prefix,
+       createdAt, rotated, feeds[ { installer, url, addLink } ] }, the only answer that ever carries the token; POST
+       /admin/sources/{id}/feed-token/revoke (admin.operate) ReasonRequest -> AdminSourceDto. */
+    installerKeys: Object.freeze(['altstore', 'sidestore', 'livecontainer', 'feather', 'esign', 'ksign', 'scarlet']),
+    installerNames: freezeMap({
+      altstore: 'AltStore',
+      sidestore: 'SideStore',
+      livecontainer: 'LiveContainer',
+      feather: 'Feather',
+      esign: 'ESign',
+      ksign: 'KSign',
+      scarlet: 'Scarlet'
+    }),
+
     /* Source statuses an administrator sets that stop polling or publication; changing to them needs confirmation. */
     destructiveSourceStatuses: Object.freeze(['Disabled', 'Quarantined', 'Retired']),
 

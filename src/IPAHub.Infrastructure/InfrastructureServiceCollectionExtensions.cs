@@ -21,7 +21,10 @@ public static class InfrastructureServiceCollectionExtensions
 
         services.AddSingleton<Db>();
         services.AddSingleton<MigrationRunner>();
-        services.AddSingleton<ISourceRepository, SourceRepository>();
+        services.AddSingleton<SourceRepository>();
+        services.AddSingleton<ISourceRepository>(sp => sp.GetRequiredService<SourceRepository>());
+        // Private feed tokens of unlisted sources are looked up through the same repository instance.
+        services.AddSingleton<ISourceFeedTokenStore>(sp => sp.GetRequiredService<SourceRepository>());
         // Adapters that need per-source settings (GitHub releases) read them through this port.
         services.AddSingleton<ISourceSettingsReader, SourceSettingsReader>();
         services.AddSingleton<ICatalogWriter, CatalogWriter>();

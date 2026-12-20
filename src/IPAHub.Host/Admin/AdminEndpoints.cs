@@ -25,8 +25,8 @@ public static class AdminEndpoints
 
     private static void MapSources(RouteGroupBuilder g)
     {
-        g.MapGet("/sources", async (string? q, string? status, string? trust, string? rights, string? cursor, int? limit, AdminSourceService svc,
-            CancellationToken ct) => AdminHttp.ToHttp(await svc.ListAsync(q, status, trust, rights, cursor, limit, ct)));
+        g.MapGet("/sources", async (string? q, string? status, string? trust, string? rights, string? visibility, string? cursor, int? limit,
+            AdminSourceService svc, CancellationToken ct) => AdminHttp.ToHttp(await svc.ListAsync(q, status, trust, rights, visibility, cursor, limit, ct)));
 
         g.MapPost("/sources", async (CreateSourceRequest body, HttpContext ctx, AdminSourceService svc, CancellationToken ct) =>
                 AdminHttp.ToHttp(await svc.CreateAsync(body, AdminHttp.Actor(ctx), ct),
@@ -49,6 +49,20 @@ public static class AdminEndpoints
 
         g.MapGet("/sources/{id:long}/history", async (long id, int? limit, AdminSourceService svc, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.HistoryAsync(id, limit, ct)));
+
+        // The private feed token of an unlisted source (design section 7). Only an owner creates or rotates one, and no API
+        // key ever satisfies Policies.Owner. The answer is the only place the token is ever shown: never stored by a cache,
+        // and 200 rather than 201, so no Location header carries anything about it.
+        g.MapPost("/sources/{id:long}/feed-token", async (long id, ReasonRequest body, HttpContext ctx, AdminFeedTokenService svc, CancellationToken ct) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                return AdminHttp.ToHttp(await svc.CreateAsync(id, body.Reason, AdminHttp.Actor(ctx), ct));
+            })
+            .RequireAuthorization(Policies.Owner);
+
+        g.MapPost("/sources/{id:long}/feed-token/revoke", async (long id, ReasonRequest body, HttpContext ctx, AdminFeedTokenService svc,
+                CancellationToken ct) => AdminHttp.ToHttp(await svc.RevokeAsync(id, body.Reason, AdminHttp.Actor(ctx), ct)))
+            .RequireAuthorization(Policies.Operate);
 
         g.MapGet("/candidates", async (string? state, string? cursor, int? limit, AdminSourceService svc, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.ListCandidatesAsync(state, cursor, limit, ct)));

@@ -9,21 +9,35 @@ namespace IPAHub.Infrastructure.ReadModels;
 /// the API never shows a listing that the exports would leave out. The IN-lists are built from enum names at start-up,
 /// never from user input. Every query using it must pass the <c>@grace</c> parameter (see <see cref="Grace"/>).
 /// <para>A listing (a version as offered by one source through one link) is published when the source is approved
-/// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted; the provenance row is Eligible and not absent
+/// (Active/Degraded/Offline), not quarantined/blocked, rights Permitted and Listed (an Unlisted source is never public:
+/// <see cref="SourceVisibility"/>); the provenance row is Eligible and not absent
 /// longer than the grace period; and the link is not Blocked/Expired with Permitted/Unknown rights and not retired
 /// (<c>DownloadLinks.RetiredAt</c>: the source still lists the version but no longer this URL). An application is
 /// published when it is not merged away and has at least one published listing, its own or one of an application
 /// merged into it (<see cref="ApplicationMerges"/>: merged applications are listed under their target).</para>
+/// <para>Placeholders (<c>UnlistedOnly = 1</c>: an Applications, Variants or Versions row an Unlisted source created and no
+/// Listed source has adopted yet, see <see cref="CatalogWriter"/>) are never published, whatever made a listing row on
+/// them Eligible (a moderation include or restore, an unmerge, a rights grant): the version is checked wherever a listing
+/// is joined to it (<see cref="ListingJoins"/>, <see cref="MergedListingJoins"/>, <see cref="VersionPublished"/>), the
+/// variant and the application wherever the predicate has them (<see cref="OwnListing"/>, <see cref="MergedListingFrom"/>).
+/// A Listed source's observation adopts a placeholder's application, variant and version together, so a version that
+/// is not a placeholder never belongs to a variant or application that is. With no Unlisted source every flag is 0 and
+/// nothing changes.</para>
 /// </summary>
 public static class PublishedFilter
 {
     public static IReadOnlyList<SourceStatus> SourceStatuses { get; } = Enum.GetValues<SourceStatus>().Where(SourceLifecycle.MayPublish).ToList();
 
     public static IReadOnlyList<TrustState> SourceTrusts { get; } = Enum.GetValues<TrustState>()
-        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted)).ToList();
+        .Where(t => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, t, RightsState.Permitted, SourceVisibility.Listed)).ToList();
 
     public static IReadOnlyList<RightsState> SourceRights { get; } = Enum.GetValues<RightsState>()
-        .Where(r => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, r)).ToList();
+        .Where(r => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, r, SourceVisibility.Listed)).ToList();
+
+    /// <summary>The visibilities a public source may have (Listed only). A value the column does not hold, or that this
+    /// list does not name, never matches: an Unlisted source fails every query built on <see cref="Source"/>.</summary>
+    public static IReadOnlyList<SourceVisibility> SourceVisibilities { get; } = Enum.GetValues<SourceVisibility>()
+        .Where(v => PublicationPolicy.SourceIsPublishable(SourceStatus.Active, TrustState.Unreviewed, RightsState.Permitted, v)).ToList();
 
     public static IReadOnlyList<Eligibility> Eligibilities { get; } = Enum.GetValues<Eligibility>()
         .Where(e => PublicationPolicy.ListingIsPublishable(e, RightsState.Permitted, LinkState.Available)).ToList();
@@ -37,6 +51,7 @@ public static class PublishedFilter
     private static readonly string StatusList = InList(SourceStatuses);
     private static readonly string TrustList = InList(SourceTrusts);
     private static readonly string SourceRightsList = InList(SourceRights);
+    private static readonly string VisibilityList = InList(SourceVisibilities);
     private static readonly string EligibilityList = InList(Eligibilities);
     private static readonly string LinkRightsList = InList(LinkRights);
     private static readonly string LinkStateList = InList(LinkStates);
@@ -44,13 +59,16 @@ public static class PublishedFilter
     /// <summary>Cut-off for absent listings: published while AbsentSince is after this instant.</summary>
     public static DateTime Grace(DateTimeOffset now, CatalogOptions options) => now.UtcDateTime.AddDays(-options.AbsentGraceDays);
 
-    /// <summary>Source alias <paramref name="s"/> is publishable (also the rule for the public sources directory).</summary>
+    /// <summary>Source alias <paramref name="s"/> is publishable (also the rule for the public sources directory): the
+    /// rights rule and Listed. Every public read goes through this, so an Unlisted source is hidden from all of them.</summary>
     public static string Source(string s) =>
-        $"{s}.Status IN ({StatusList}) AND {s}.TrustState IN ({TrustList}) AND {s}.RightsState IN ({SourceRightsList})";
+        $"{s}.Status IN ({StatusList}) AND {s}.TrustState IN ({TrustList}) AND {s}.RightsState IN ({SourceRightsList}) " +
+        $"AND {s}.Visibility IN ({VisibilityList})";
 
-    /// <summary>The joins from a version alias to its provenance (<c>{p}vs</c>), source (<c>{p}s</c>) and link (<c>{p}l</c>).</summary>
+    /// <summary>The joins from a version alias to its provenance (<c>{p}vs</c>), source (<c>{p}s</c>) and link (<c>{p}l</c>).
+    /// A placeholder version (<c>UnlistedOnly = 1</c>) joins nothing.</summary>
     public static string ListingJoins(string version, string p) =>
-        $"JOIN VersionSources {p}vs ON {p}vs.VersionId = {version}.Id " +
+        $"JOIN VersionSources {p}vs ON {p}vs.VersionId = {version}.Id AND {version}.UnlistedOnly = 0 " +
         $"JOIN Sources {p}s ON {p}s.Id = {p}vs.SourceId " +
         $"JOIN DownloadLinks {p}l ON {p}l.VersionId = {version}.Id AND {p}l.SourceId = {p}vs.SourceId";
 
@@ -59,9 +77,9 @@ public static class PublishedFilter
         $"{Source(p + "s")} AND {p}vs.Eligibility IN ({EligibilityList}) AND ({p}vs.AbsentSince IS NULL OR {p}vs.AbsentSince > @grace) " +
         $"AND {p}l.State IN ({LinkStateList}) AND {p}l.RightsState IN ({LinkRightsList}) AND {p}l.RetiredAt IS NULL";
 
-    /// <summary>Version alias <paramref name="version"/> has at least one published listing.</summary>
+    /// <summary>Version alias <paramref name="version"/> is not a placeholder and has at least one published listing.</summary>
     public static string VersionPublished(string version, string p = "pv_") =>
-        $"EXISTS (SELECT 1 FROM VersionSources {p}vs JOIN Sources {p}s ON {p}s.Id = {p}vs.SourceId " +
+        $"{version}.UnlistedOnly = 0 AND EXISTS (SELECT 1 FROM VersionSources {p}vs JOIN Sources {p}s ON {p}s.Id = {p}vs.SourceId " +
         $"JOIN DownloadLinks {p}l ON {p}l.VersionId = {p}vs.VersionId AND {p}l.SourceId = {p}vs.SourceId " +
         $"WHERE {p}vs.VersionId = {version}.Id AND {Listing(p)})";
 
@@ -90,7 +108,7 @@ public static class PublishedFilter
     /// <summary>A published listing (with <paramref name="extra"/>) of a variant of <paramref name="app"/> itself.</summary>
     public static string OwnListing(string app, string p = "pa_", string? extra = null) =>
         $"EXISTS (SELECT 1 FROM Variants {p}var JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id {ListingJoins(p + "ver", p)} " +
-        $"WHERE {p}var.ApplicationId = {app}.Id AND {Condition(p, extra)})";
+        $"WHERE {p}var.ApplicationId = {app}.Id AND {app}.UnlistedOnly = 0 AND {p}var.UnlistedOnly = 0 AND {Condition(p, extra)})";
 
     /// <summary>A published listing (with <paramref name="extra"/>) of a variant of an application merged into
     /// <paramref name="app"/>, one EXISTS per merge depth.</summary>
@@ -106,24 +124,24 @@ public static class PublishedFilter
     /// FROM and WHERE (open for more conditions) over the listings of the variants of applications merged into
     /// <paramref name="app"/> at merge depth <paramref name="depth"/>: <c>{p}m1</c> is merged into the application,
     /// <c>{p}m2</c> into <c>{p}m1</c>, ... and the variant (<c>{p}var</c>) belongs to the deepest one; listing aliases
-    /// as in <see cref="ListingJoins"/>.
+    /// as in <see cref="ListingJoins"/>. A placeholder <paramref name="app"/> has no such listing.
     /// </summary>
     public static string MergedListingFrom(string app, string p, int depth) =>
-        $"{MergedListingJoins(p, depth)} WHERE {p}m1.MergedIntoId = {app}.Id";
+        $"{MergedListingJoins(p, depth)} WHERE {p}m1.MergedIntoId = {app}.Id AND {app}.UnlistedOnly = 0";
 
     /// <summary>
     /// <c>FROM Applications {p}m1</c> and the joins down a merge chain of <paramref name="depth"/> hops to the
     /// variants (<c>{p}var</c>) of the deepest application and their listings; the caller adds a WHERE on
     /// <c>{p}m1.MergedIntoId</c>. The join order is fixed from the merge index (<c>Applications.MergedIntoId</c>, almost
     /// always no row): left to itself MySQL starts from the few Sources rows and reads every listing of every source
-    /// for each probe, because a mostly-NULL column looks unselective.
+    /// for each probe, because a mostly-NULL column looks unselective. Placeholder variants and versions join nothing.
     /// </summary>
     public static string MergedListingJoins(string p, int depth)
     {
         var sb = new System.Text.StringBuilder($"FROM Applications {p}m1");
         for (var i = 2; i <= depth; i++) sb.Append($" STRAIGHT_JOIN Applications {p}m{i} ON {p}m{i}.MergedIntoId = {p}m{i - 1}.Id");
-        return sb.Append($" STRAIGHT_JOIN Variants {p}var ON {p}var.ApplicationId = {p}m{depth}.Id")
-            .Append($" STRAIGHT_JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id")
+        return sb.Append($" STRAIGHT_JOIN Variants {p}var ON {p}var.ApplicationId = {p}m{depth}.Id AND {p}var.UnlistedOnly = 0")
+            .Append($" STRAIGHT_JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id AND {p}ver.UnlistedOnly = 0")
             .Append($" STRAIGHT_JOIN VersionSources {p}vs ON {p}vs.VersionId = {p}ver.Id")
             .Append($" STRAIGHT_JOIN Sources {p}s ON {p}s.Id = {p}vs.SourceId")
             .Append($" STRAIGHT_JOIN DownloadLinks {p}l ON {p}l.VersionId = {p}ver.Id AND {p}l.SourceId = {p}vs.SourceId")
@@ -138,7 +156,8 @@ public static class PublishedFilter
         var parts = new List<string>
         {
             $"COALESCE((SELECT {aggregate} FROM Variants {p}var JOIN Versions {p}ver ON {p}ver.VariantId = {p}var.Id " +
-            $"{ListingJoins(p + "ver", p)} WHERE {p}var.ApplicationId = {app}.Id AND {Listing(p)}), {none})",
+            $"{ListingJoins(p + "ver", p)} WHERE {p}var.ApplicationId = {app}.Id AND {app}.UnlistedOnly = 0 AND {p}var.UnlistedOnly = 0 " +
+            $"AND {Listing(p)}), {none})",
         };
         for (var depth = 1; depth <= ApplicationMerges.MaxDepth; depth++)
             parts.Add($"COALESCE((SELECT {aggregate} {MergedListingFrom(app, p, depth)} AND {Listing(p)}), {none})");

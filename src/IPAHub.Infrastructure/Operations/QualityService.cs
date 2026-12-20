@@ -22,19 +22,21 @@ public sealed class QualityService(Db db, ICatalogState catalog, TimeProvider cl
         var since = (now - QualityInputsCalculator.Window).UtcDateTime;
         await using var c = await db.OpenAsync(ct);
 
-        var sources = (await c.QueryAsync<(long Id, DateTime? LastSuccessAt, decimal? QualityScore, string Status, string TrustState, string RightsState)>(
-            new CommandDefinition(
-            "SELECT Id, LastSuccessAt, QualityScore, Status, TrustState, RightsState FROM Sources WHERE Status IN ('Active','Degraded','Offline') ORDER BY Id",
+        // Visibility is the last column: Dapper fills a value tuple by position.
+        var sources = (await c.QueryAsync<(long Id, DateTime? LastSuccessAt, decimal? QualityScore, string Status, string TrustState, string RightsState,
+            string? Visibility)>(new CommandDefinition(
+            "SELECT Id, LastSuccessAt, QualityScore, Status, TrustState, RightsState, Visibility FROM Sources WHERE Status IN ('Active','Degraded','Offline') ORDER BY Id",
             cancellationToken: ct))).ToList();
         if (sources.Count == 0) return new QualityRunResult(0, 0, 0, false);
 
-        var fetches = (await c.QueryAsync<(long SourceId, int Total, int Successful, int ContentOk, int Rejected)>(new CommandDefinition("""
-            SELECT SourceId, COUNT(*),
-                   CAST(SUM(Result IN ('Changed','NotModified','Unchanged')) AS SIGNED),
-                   CAST(SUM(Result IN ('Changed','Unchanged')) AS SIGNED),
-                   CAST(SUM(Result = 'Rejected') AS SIGNED)
-            FROM SourceFetchHistory WHERE StartedAt >= @since AND StartedAt <= @now
-            GROUP BY SourceId
+        var fetches = (await c.QueryAsync<(long SourceId, int Total, int Successful, int ContentOk, int Rejected)>(new CommandDefinition($"""
+            SELECT h.SourceId, COUNT(*),
+                   CAST(SUM(h.Result IN ('Changed','NotModified','Unchanged')) AS SIGNED),
+                   CAST(SUM(h.Result IN ('Changed','Unchanged')) AS SIGNED),
+                   CAST(SUM(h.Result = 'Rejected') AS SIGNED)
+            FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+            WHERE h.StartedAt >= @since AND h.StartedAt <= @now AND {IPAHub.Infrastructure.ReadModels.SourceQueries.ListedSinceCutoff}
+            GROUP BY h.SourceId
             """, new { since, now = now.UtcDateTime }, cancellationToken: ct)))
             .ToDictionary(r => r.SourceId, r => new FetchStats(r.Total, r.Successful, r.ContentOk, r.Rejected));
 
@@ -72,8 +74,10 @@ public sealed class QualityService(Db db, ICatalogState catalog, TimeProvider cl
             else scored++;
 
             var before = s.QualityScore is { } q ? (double?)q : null;
+            // An Unlisted source is scored like any other (the admin pages show it), but its score is in no public output:
+            // a band change of it never marks the catalog dirty.
             var publishable = PublicationPolicy.SourceIsPublishable(EnumText.Parse<SourceStatus>(s.Status), EnumText.Parse<TrustState>(s.TrustState),
-                EnumText.Parse<RightsState>(s.RightsState));
+                EnumText.Parse<RightsState>(s.RightsState), SourceVisibilityText.Parse(s.Visibility));
             if (publishable && QualityInputsCalculator.BandChanged(before, result.Score)) bandChanges++;
             await c.ExecuteAsync(new CommandDefinition(
                 "UPDATE Sources SET QualityScore = @score, QualitySamples = @samples WHERE Id = @id",

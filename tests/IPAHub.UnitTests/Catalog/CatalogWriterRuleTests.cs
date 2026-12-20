@@ -218,6 +218,17 @@ public sealed class CatalogWriterRuleTests
         Assert.Equal(["https://img.example.com/2.png"], DisplayPrecedence.Screenshots(fill, [], ["https://img.example.com/2.png"], Other));
     }
 
+    [Fact]
+    public void Filling_source_replaces_a_set_from_a_source_that_is_not_publishable_now()
+    {
+        var fill = DisplayPrecedence.Decide(Stored, true, false, Incoming(), Other, true, false);
+        // The stored set came from a source that became Unlisted (or lost its rights): it is never shown, so it is no set.
+        Assert.Equal(["https://img.example.com/2.png"], DisplayPrecedence.Screenshots(fill, [("https://img.example.com/old.png", Provider)],
+            ["https://img.example.com/2.png"], Other, storedPublishable: false));
+        // Without screenshots of its own the filling source leaves it alone.
+        Assert.Null(DisplayPrecedence.Screenshots(fill, [("https://img.example.com/old.png", Provider)], [], Other, storedPublishable: false));
+    }
+
     // ------------------------------------------------------------------ eligibility
 
     [Theory]

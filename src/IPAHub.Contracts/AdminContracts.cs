@@ -53,13 +53,33 @@ public sealed record AdminSourceDto(
     int EntryCount,
     double? QualityScore,
     DateTimeOffset CreatedAt,
-    string? SettingsJson = null);
+    string? SettingsJson = null,
+    string Visibility = SourceVisibilities.Listed,
+    PrivateFeedInfoDto? PrivateFeed = null);
+
+/// <summary>What the admin pages may show of a source's private feed token: that one exists, never the token itself.</summary>
+public sealed record PrivateFeedInfoDto(string Prefix, DateTimeOffset CreatedAt);
+
+/// <summary>One installer's private feed URL and, where the installer has one, its add-source link (null: copy only).</summary>
+public sealed record PrivateFeedLinkDto(string Installer, string Url, string? AddLink);
+
+/// <summary>Answer of POST /admin/sources/{id}/feed-token. The only place the token is ever returned. ToString() is
+/// overridden and prints neither Token nor Feeds.</summary>
+public sealed record PrivateFeedCreatedDto(long SourceId, string Token, string Prefix, DateTimeOffset CreatedAt, bool Rotated,
+    IReadOnlyList<PrivateFeedLinkDto> Feeds)
+{
+    /// <summary>Never prints the token or the feed URLs that carry it (records print every property by default).</summary>
+    public override string ToString() =>
+        $"PrivateFeedCreatedDto {{ SourceId = {SourceId}, Token = <redacted>, Prefix = {Prefix}, CreatedAt = {CreatedAt:O}, Rotated = {Rotated}, Feeds = <redacted> }}";
+}
 
 /// <summary>POST /admin/sources: adds a source directly. It always enters PendingApproval with Unknown rights.
-/// <c>SettingsJson</c> is the optional adapter settings object (keys in <see cref="SourceSettingsKeys"/>).</summary>
-public sealed record CreateSourceRequest(string Url, string? Name, string? Format, string Reason, string? SettingsJson = null);
+/// <c>SettingsJson</c> is the optional adapter settings object (keys in <see cref="SourceSettingsKeys"/>).
+/// <c>Visibility</c> is one of <see cref="SourceVisibilities"/>; null means Listed.</summary>
+public sealed record CreateSourceRequest(string Url, string? Name, string? Format, string Reason, string? SettingsJson = null, string? Visibility = null);
 
-/// <summary>PATCH /admin/sources/{id}: any null field is left unchanged. <c>SettingsJson</c> "" or "{}" clears the settings.</summary>
+/// <summary>PATCH /admin/sources/{id}: any null field is left unchanged. <c>SettingsJson</c> "" or "{}" clears the settings.
+/// <c>Visibility</c> is one of <see cref="SourceVisibilities"/>.</summary>
 public sealed record UpdateSourceRequest(
     string? Name,
     string? Status,
@@ -70,7 +90,8 @@ public sealed record UpdateSourceRequest(
     int? PollOverrideMinutes,
     bool? ClearPollOverride,
     string Reason,
-    string? SettingsJson = null);
+    string? SettingsJson = null,
+    string? Visibility = null);
 
 /// <summary>POST /admin/sources/bulk: preview=true returns the affected count without changing anything (spec §13).
 /// Action is one of <see cref="SourceBulkActions"/>.</summary>
@@ -93,8 +114,9 @@ public sealed record CandidateDto(
     DateTimeOffset LastSeenAt);
 
 /// <summary>Approving creates the source. Rights must be stated explicitly; Unknown keeps listings unpublished.
-/// Trust is empty (Unreviewed) or one of <see cref="ApprovalTrustStates"/>.</summary>
-public sealed record ApproveCandidateRequest(string Reason, string Rights, string? RightsEvidence, string? Trust, string? Name);
+/// Trust is empty (Unreviewed) or one of <see cref="ApprovalTrustStates"/>. <c>Visibility</c> is one of
+/// <see cref="SourceVisibilities"/>; null means Listed.</summary>
+public sealed record ApproveCandidateRequest(string Reason, string Rights, string? RightsEvidence, string? Trust, string? Name, string? Visibility = null);
 
 public sealed record RejectCandidateRequest(string Reason);
 
@@ -197,9 +219,11 @@ public sealed record ChangePasswordRequest(string CurrentPassword, string NewPas
 /// merged away) so it is listed on its own again.</summary>
 public sealed record UnmergeApplicationRequest(long ApplicationId, string Reason);
 
-/// <summary>Result of a merge, unmerge, split or correction: the application as it now is.</summary>
+/// <summary>Result of a merge, unmerge, split or correction: the application as it now is. <c>UnlistedOnly</c> (trailing,
+/// optional): the application is a placeholder that only unlisted sources list (never public, never a merge target, adopted
+/// by the first Listed source that lists it).</summary>
 public sealed record AdminApplicationView(long Id, string BundleId, string Name, string? Description, string? IconUrl, string Category,
-    bool CategoryLocked, long? MergedIntoId, int VariantCount, DateTimeOffset UpdatedAt);
+    bool CategoryLocked, long? MergedIntoId, int VariantCount, DateTimeOffset UpdatedAt, bool UnlistedOnly = false);
 
 /// <summary>Result of PATCH /admin/catalog/variants/{id}.</summary>
 public sealed record AdminVariantView(long Id, long ApplicationId, string Key, string Label, string Modification, string Provenance,
@@ -309,6 +333,17 @@ public static class ModerationActions
     public const string Restore = "restore";
 
     public static readonly IReadOnlyList<string> All = [Exclude, Include, Takedown, Restore];
+}
+
+/// <summary>Whether a source appears on public surfaces (AdminSourceDto.Visibility and the Visibility of the source
+/// requests). Names of the SourceVisibility enum. An Unlisted source is ingested and approved like any other, but its
+/// listings are exported only through its private feed URL.</summary>
+public static class SourceVisibilities
+{
+    public const string Listed = "Listed";
+    public const string Unlisted = "Unlisted";
+
+    public static readonly IReadOnlyList<string> All = [Listed, Unlisted];
 }
 
 /// <summary>The trust states a discovery candidate can be approved with (ApproveCandidateRequest.Trust; empty means

@@ -87,7 +87,7 @@ public sealed class IngestionService(
         var reparse = false;
         if (state is not null)
         {
-            var expected = ExpectedFingerprint(source.Format, settingsJson);
+            var expected = ExpectedFingerprint(source.Format, settingsJson, source.Visibility);
             reparse = expected is null || !string.Equals(expected, await state.GetParseFingerprintAsync(source.Id, ct), StringComparison.Ordinal);
         }
 
@@ -192,7 +192,7 @@ public sealed class IngestionService(
             ct);
 
         if (applied is not null && state is not null)
-            await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson),
+            await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson, source.Visibility),
                 $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
         if (success)
@@ -273,11 +273,19 @@ public sealed class IngestionService(
 
     /// <summary>The fingerprint the current data should have been produced with, or null when it cannot be known before
     /// parsing (format still Unknown, or no adapter registered for it).</summary>
-    private string? ExpectedFingerprint(SourceFormat format, string? settingsJson) =>
-        format != SourceFormat.Unknown && adapters.For(format) is { } adapter ? Fingerprint(adapter.Format, adapter.Version, settingsJson) : null;
+    private string? ExpectedFingerprint(SourceFormat format, string? settingsJson, SourceVisibility visibility) =>
+        format != SourceFormat.Unknown && adapters.For(format) is { } adapter ? Fingerprint(adapter.Format, adapter.Version, settingsJson, visibility) : null;
 
-    internal static string Fingerprint(SourceFormat format, string adapterVersion, string? settingsJson) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{format}\n{adapterVersion}\n{settingsJson ?? ""}")));
+    /// <summary>
+    /// What the stored data of a source was produced with: format, adapter version, settings and, for an Unlisted source,
+    /// its visibility. The visibility is the one the run started with (the record read first), and the next run compares
+    /// it with the record it reads then, so a visibility change during a fetch (whose re-apply would otherwise be lost when
+    /// the running fetch saves its fingerprint after the change deleted it) makes the next fetch parse the document again.
+    /// A Listed source's fingerprint is the one stored before unlisted sources existed, so a deploy re-parses nothing.
+    /// </summary>
+    internal static string Fingerprint(SourceFormat format, string adapterVersion, string? settingsJson, SourceVisibility visibility = SourceVisibility.Listed) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{format}\n{adapterVersion}\n{settingsJson ?? ""}{(visibility == SourceVisibility.Listed ? "" : "\nvisibility=" + visibility)}")));
 
     private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) ParseAndNormalize(SourceRecord source, byte[] body,
         AdapterContext context)

@@ -30,12 +30,25 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
     /// <summary>Sort key of <see cref="SourceSort.ChangedDesc"/>: the last content change, and a fixed minimum date for a
     /// source that never changed, so those come last and still have a key a cursor can carry. The cursor predicate, the
     /// ORDER BY and the cursor value all use this one expression.</summary>
-    internal const string ChangedKeySql = "COALESCE(s.LastChangedAt, " + CatalogQueries.NotPublishedSql + ")";
+    internal const string ChangedKeySql = "COALESCE(" + LastChangedSql + ", " + CatalogQueries.NotPublishedSql + ")";
 
-    private const string Columns = """
-        s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.IconUrl, s.Description, s.EntryCount, s.LastSuccessAt,
-        s.LastChangedAt, s.QualityScore, s.QualitySamples, s.Website, s.ActivityTier, s.NextRunAt, s.ConsecutiveFailures, s.CreatedAt,
-        s.LastFetchAt, s.RightsState
+    /// <summary>A source time column as the public answers show it: unknown (NULL) while it is earlier than
+    /// <c>Sources.ListedSince</c>, the time the source last became Listed after being Unlisted (unlisted sources), so no
+    /// date of its unlisted period is published. A source that was never relisted (ListedSince NULL) shows the column.</summary>
+    private static string SinceListedSql(string column) =>
+        $"CASE WHEN s.ListedSince IS NOT NULL AND s.{column} < s.ListedSince THEN NULL ELSE s.{column} END";
+
+    /// <summary><see cref="SinceListedSql"/> of LastChangedAt (a constant, for <see cref="ChangedKeySql"/>).</summary>
+    private const string LastChangedSql = "CASE WHEN s.ListedSince IS NOT NULL AND s.LastChangedAt < s.ListedSince THEN NULL ELSE s.LastChangedAt END";
+
+    /// <summary>The selected columns. CreatedAt is reported as ListedSince when that is later; LastSuccessAt, LastChangedAt
+    /// and LastFetchAt go through <see cref="SinceListedSql"/>.</summary>
+    private static readonly string Columns = $"""
+        s.Id, s.Name, s.CanonicalUrl, s.Format, s.Status, s.TrustState, s.IconUrl, s.Description, s.EntryCount,
+        {SinceListedSql("LastSuccessAt")} AS LastSuccessAt, {LastChangedSql} AS LastChangedAt, s.QualityScore, s.QualitySamples,
+        s.Website, s.ActivityTier, s.NextRunAt, s.ConsecutiveFailures,
+        GREATEST(s.CreatedAt, COALESCE(s.ListedSince, s.CreatedAt)) AS CreatedAt, {SinceListedSql("LastFetchAt")} AS LastFetchAt,
+        s.RightsState
         """;
 
     private sealed class Row
@@ -310,20 +323,28 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         }, ct);
     }
 
+    /// <summary>Fetch history from before a source was last made Listed is never public. The transition deletes those rows,
+    /// but a fetch that started while the source was Unlisted can finish (and record its row with its original start time)
+    /// after the transition committed, so the cutoff is applied where history is read as well.</summary>
+    internal const string ListedSinceCutoff = "(s.ListedSince IS NULL OR h.StartedAt >= s.ListedSince)";
+
     /// <summary>The last <see cref="HealthSamples"/> fetches and the share of successful fetches over the last 7 days
     /// (null when there were none). Error messages are not exposed, only stable error codes.</summary>
     public Task<SourceHealthDto?> GetHealthAsync(long id, DateTimeOffset now, CancellationToken ct) =>
         catalog.ReadAsync(async (c, tx) =>
         {
             if (await FindAsync(c, tx, id, ct) is null) return null;
-            var recent = (await c.QueryAsync<FetchRow>(new CommandDefinition("""
-                SELECT StartedAt, DurationMs, HttpStatus, Result, Bytes, ErrorCode, EntryCount FROM SourceFetchHistory
-                WHERE SourceId = @id ORDER BY StartedAt DESC, Id DESC LIMIT @take
+            var recent = (await c.QueryAsync<FetchRow>(new CommandDefinition($"""
+                SELECT h.StartedAt, h.DurationMs, h.HttpStatus, h.Result, h.Bytes, h.ErrorCode, h.EntryCount
+                FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+                WHERE h.SourceId = @id AND {ListedSinceCutoff}
+                ORDER BY h.StartedAt DESC, h.Id DESC LIMIT @take
                 """, new { id, take = HealthSamples }, tx, cancellationToken: ct))).ToList();
             var ok = new[] { nameof(FetchOutcome.Changed), nameof(FetchOutcome.NotModified), nameof(FetchOutcome.Unchanged) };
-            var a = await c.QuerySingleAsync<AvailabilityRow>(new CommandDefinition("""
-                SELECT COUNT(*) AS Total, CAST(COALESCE(SUM(Result IN @ok), 0) AS SIGNED) AS Ok FROM SourceFetchHistory
-                WHERE SourceId = @id AND StartedAt >= @since
+            var a = await c.QuerySingleAsync<AvailabilityRow>(new CommandDefinition($"""
+                SELECT COUNT(*) AS Total, CAST(COALESCE(SUM(h.Result IN @ok), 0) AS SIGNED) AS Ok
+                FROM SourceFetchHistory h JOIN Sources s ON s.Id = h.SourceId
+                WHERE h.SourceId = @id AND h.StartedAt >= @since AND {ListedSinceCutoff}
                 """, new { id, ok, since = (now - AvailabilityWindow).UtcDateTime }, tx, cancellationToken: ct));
             double? availability = a.Total == 0 ? null : Math.Round(100.0 * a.Ok / a.Total, 1);
             return (SourceHealthDto?)new SourceHealthDto(id, availability, (int)a.Total,

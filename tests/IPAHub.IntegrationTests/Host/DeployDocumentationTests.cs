@@ -122,8 +122,9 @@ public sealed partial class DeployDocumentationTests
         Assert.Contains("lost together with their audit rows", Prose(Read("docs", "deploy.md")), StringComparison.Ordinal);
 
         var section = Prose(Section(Read("docs", "runbooks.md"), "## Database failure / restore", "## Disk pressure"));
-        var reapply = section.IndexOf("4. After the restore, first re-apply every takedown, exclusion and source revocation made since the backup",
-            StringComparison.Ordinal);
+        // Unlisted sources: a visibility change or a private feed address rotation or revocation since the dump is lost too.
+        var reapply = section.IndexOf("4. After the restore, first re-apply every takedown, exclusion, source revocation, **visibility change and "
+            + "private feed address rotation or revocation** made since the backup", StringComparison.Ordinal);
         Assert.True(reapply > 0, "restore step 4 must start with re-applying takedowns");
         Assert.True(reapply < section.IndexOf("Trigger a publication", StringComparison.Ordinal));
         Assert.Contains("neither are their audit rows", section, StringComparison.Ordinal);

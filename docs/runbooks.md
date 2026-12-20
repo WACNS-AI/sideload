@@ -60,6 +60,37 @@ Publication generations are immutable; the live one is a pointer (`/data/publica
 Symptom: the deploy job fails at "app did not become healthy" (setup.sh already started the previous image again), or
 the new version misbehaves after a successful deploy.
 
+**Before rolling the image back to a build older than the unlisted-sources release, disable every Unlisted source.**
+Builds before that release do not know the `Sources.Visibility` column (migration
+`0160_unlisted_sources.sql`): they treat every approved source with rights `Permitted` as public, so an Unlisted source
+would be published at their first publication, its name and apps included. A Disabled source is not published by any
+build. Steps, with the current image still running:
+
+1. Admin UI -> Sources -> Visibility filter **Unlisted** -> select every source (every page) -> bulk **Disable** ->
+   Preview -> apply, with a reason such as "image rollback". Or by API: list them with
+   `GET /api/v1/admin/sources?visibility=Unlisted&limit=200` (follow `nextCursor`), then
+   `POST /api/v1/admin/sources/bulk` with `{ "ids": [...], "action": "disable", "reason": "image rollback", "preview": false }`.
+   Setting their rights to something other than `Permitted` works too.
+2. Check that the list `GET /api/v1/admin/sources?visibility=Unlisted&status=Active` (and `Degraded`, `Offline`) is
+   empty, then roll back.
+3. Their private feed addresses answer 404 while they are disabled (and the old build has no `/private` route at all).
+   After rolling forward again to a build of this release or later, set them back to Active (bulk **Enable**; the
+   audit entry of the disable shows each one's earlier status if it was not Active).
+4. After rolling forward, check the placeholders. Applications, variants and versions an Unlisted source created carry
+   `UnlistedOnly = 1` until a Listed source observes them. The old build ignores the flag: a Listed source that lists
+   one of them while the old build runs fills in its data but leaves the flag set, so after rolling forward the new
+   build hides that listing until the Listed source's document is applied again, and an unchanged upstream document
+   never is. Find those sources, let their next fetch apply the document again, and refresh them:
+   ```bash
+   printf "SELECT DISTINCT vs.SourceId FROM VersionSources vs JOIN Sources s ON s.Id = vs.SourceId JOIN Versions ver ON ver.Id = vs.VersionId JOIN Variants v ON v.Id = ver.VariantId JOIN Applications a ON a.Id = v.ApplicationId WHERE s.Visibility = 'Listed' AND (a.UnlistedOnly = 1 OR v.UnlistedOnly = 1 OR ver.UnlistedOnly = 1);\n" | dbsql
+   printf "DELETE FROM SourceParseState WHERE SourceId IN (<the ids above>);\n" | dbsql
+   ```
+   Then Admin UI -> Sources -> select them -> bulk **Refresh now**. Until then those listings are hidden, never
+   published wrongly.
+
+The automatic fallback of a failed deploy starts the image that ran before; once this release has been deployed, that
+image knows the column, so the warning applies to a manual rollback to an older tag.
+
 ```bash
 sudo /opt/sideload/rollback.sh                    # lists local images and the running tag
 sudo /opt/sideload/rollback.sh sha-<previous 12>  # starts it; data kept; no migrations run
@@ -123,11 +154,36 @@ sudo bash -c '
 
      ```bash
      dc run --rm --no-deps migrate
-     dc up -d sideload-app
+     dc up -d sideload-app       # only after the unlisted-sources check below
      ```
 
-4. After the restore, first re-apply every takedown, exclusion and source revocation made since the backup was taken,
-   as soon as the app runs again (end of step 3): they are not in the dump, and neither are their audit rows or the
+   **Before the app starts** (before `rollback.sh` in the first case, after `migrate` and before `dc up -d sideload-app`
+   in the second), check the unlisted sources. The dump holds each source's visibility and private feed token as they
+   were when it was made, and the audit rows of later changes are lost with it. A source made Unlisted after the dump
+   is Listed again, and the app publishes it, name and apps included, on its first scheduler tick; an address rotated
+   or revoked after the dump (a leaked one, for example) works again. Disabled sources are neither published nor served
+   through `/private`, so disable the doubtful ones now and put them right once the app runs:
+
+   ```bash
+   # Every source the app would publish or serve once it starts, with its status (keep this list for step 4):
+   printf "SELECT Id, Name, Status, Visibility, FeedTokenPrefix FROM Sources WHERE Status IN ('Active','Degraded','Offline') AND TrustState NOT IN ('Quarantined','Blocked') AND RightsState = 'Permitted' ORDER BY Visibility, Id;\n" | dbsql
+   # The sources of the newest generation published before the restore (the ids in its "sources" array):
+   ls -1 /opt/sideload/generations-before-restore-*/ | tail -n 3
+   sudo less /opt/sideload/generations-before-restore-<time>/<newest generation>/sources.json
+   # Disable every Listed source of the list above that is missing from that sources.json (it may have been made
+   # Unlisted after the dump), and every Unlisted one unless you know its address was not rotated or revoked since:
+   printf "UPDATE Sources SET Status = 'Disabled' WHERE Id IN (<ids>);\n" | dbsql
+   ```
+
+   A Listed source can also be missing from that file for other reasons (rights, trust or status changed after the
+   dump, or it was approved after the newest generation); step 4 sorts them out. A schema from before the
+   unlisted-sources release (migration `0160_unlisted_sources.sql`, for example a pre-deploy dump restored to undo that
+   migration) has no `Visibility` or `FeedTokenPrefix` column: leave both out of the SELECT; every source in it is
+   Listed, and an older image publishes every one of them (see "Bad deploy").
+
+4. After the restore, first re-apply every takedown, exclusion, source revocation, **visibility change and private feed
+   address rotation or revocation** made since the backup was taken, as soon as the app runs again (end of step 3):
+   they are not in the dump, and neither are their audit rows or the
    reports that asked for them (the audit log and the report form both write to the same database). The app publishes
    from the restored catalog on its own: on its first scheduler tick when the generation live on disk is newer than
    the one the restored database names, otherwise once ingestion marks the catalog changed. Anything taken down after
@@ -138,6 +194,12 @@ sudo bash -c '
    but missing from a later one is a candidate to check: it was taken down or excluded, or its upstream dropped it.
    Redo other admin changes made since the dump (moderation, settings, users) by hand the same way. Delete the copy
    once done.
+
+   For each source disabled in step 3: set it Unlisted if it was made Unlisted after the dump (admin UI -> Sources ->
+   the source -> Edit -> Visibility; this queues the publication that drops it from the public files). For every
+   Unlisted source whose address may have been rotated or revoked since the dump, **rotate** it (Owner; "Rotate
+   address…") and send the new address to the people who should have it, or revoke it if nobody should; see "A private
+   feed address leaked". Then set each one back to the status it had in the step 3 list (bulk **Enable** for Active).
 
    Everything ingested since the backup is fetched again by the normal schedule (sources keep their upstream URLs;
    conditional GETs simply miss). Trigger a publication (`POST /admin/publications/generate`) once the catalog has
@@ -373,6 +435,33 @@ does not change a password, which is why the `ALTER USER` comes first. A secret 
 breaks things: for `MYSQL_PASSWORD` the app can no longer connect; for `MYSQL_ROOT_PASSWORD` every backup fails
 (`backup.sh` and the SQL helpers sign in with the `.env` value), so the daily backup fails and every deploy stops at
 its pre-deploy backup until the two match again.
+
+## A private feed address leaked
+
+An address `https://sideload.wacns.com/private/ihf_.../<installer>.json` of an Unlisted source reached someone who
+should not have it (posted publicly, forwarded, a device lost).
+
+1. Rotate the token at once: admin UI -> Sources -> the source -> "Private feed" section -> **Rotate** ("Rotate address…", Owner only; reason
+   and confirmation), or `POST /api/v1/admin/sources/{id}/feed-token` with a reason from an Owner's signed-in session
+   (no API key can do it). The old address answers 404 from the next request, for every installer.
+2. Copy the new addresses from the one-time block and send them privately to the people who should keep access. They
+   must delete the old entry in their installer **first** and then add the new address: Feather and KSign refuse the
+   new one ("Repository already added.") while the old entry exists, because the repository identifier does not
+   change with the token; AltStore, SideStore and LiveContainer would otherwise keep the old entry, failing.
+3. If nobody should have access for now, **Revoke** instead (`POST /api/v1/admin/sources/{id}/feed-token/revoke`,
+   Operator or Owner).
+4. The audit log records `source.feed_token.rotate` or `.revoke` with the token prefix only. The token is never in
+   the application's logs; Cloudflare's own request logs, outside the application, do contain full paths.
+5. Know what rotation cannot do. There is one token per source, so rotation stops the address for everyone, and it is
+   the only control. Devices that already read the feed can keep the app list they last read (AltStore keeps it after
+   the address answers 404, SideStore probably too, and LiveContainer keeps the last file on disk); its download links
+   are the upstream ones. Installers show and
+   copy the address, store it, and some send it to their vendor (docs/compatibility.md, "Private feeds"), so a leak
+   is likely to recur if the same people get the new address the same way.
+6. If the source's content must not be seen at all any more, follow "Emergency takedown" too: a takedown removes the
+   entries from the private feed at its next request as well.
+7. A database restore brings back the token the source had when the dump was made, so a rotated or revoked address
+   works again. After any restore, rotate again as "Database failure / restore" (steps 3 and 4) describes.
 
 ## Emergency takedown
 
