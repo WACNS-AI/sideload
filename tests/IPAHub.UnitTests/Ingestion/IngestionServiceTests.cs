@@ -23,7 +23,7 @@ public class IngestionServiceTests
 
     private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore
     {
-        public SourceRecord Record { get; private set; } = record;
+        public SourceRecord Record { get; set; } = record;
         /// <summary>The source's alias rows, as ReconcileAliasesAsync leaves them.</summary>
         public List<string> Aliases { get; } = [];
         public int ReconcileCalls { get; private set; }
@@ -815,5 +815,51 @@ public class IngestionServiceTests
 
         Assert.Equal(FetchOutcome.Changed, r.Outcome);
         Assert.False(bodyAlive, "the fetched body is still reachable during the catalog apply");
+    }
+
+    // ------------------------------------------------------------------ visibility in the parse fingerprint
+
+    [Fact]
+    public void A_listed_sources_fingerprint_is_the_one_stored_before_unlisted_sources_existed()
+    {
+        var legacy = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("AltStore\n2\n{\"a\":1}")));
+        Assert.Equal(legacy, IngestionService.Fingerprint(SourceFormat.AltStore, "2", """{"a":1}"""));
+        Assert.Equal(legacy, IngestionService.Fingerprint(SourceFormat.AltStore, "2", """{"a":1}""", SourceVisibility.Listed));
+        Assert.NotEqual(legacy, IngestionService.Fingerprint(SourceFormat.AltStore, "2", """{"a":1}""", SourceVisibility.Unlisted));
+    }
+
+    [Fact]
+    public async Task A_visibility_change_during_a_fetch_makes_the_next_fetch_parse_the_document_again()
+    {
+        var doc = Doc(3);
+        var state = new State();
+        Sources? repo = null;
+        // The admin change commits while the document is being fetched: the source becomes Unlisted and the transition
+        // deletes the parse state. The running fetch applies under the old visibility and then saves its fingerprint.
+        var changed = false;
+        var fetcher = new Fetcher(_ =>
+        {
+            if (!changed)
+            {
+                changed = true;
+                repo!.Record = repo.Record with { Visibility = SourceVisibility.Unlisted };
+                state.Fingerprint = null;
+            }
+
+            return Ok(doc);
+        });
+        var h = Build(Source() with { LastContentHash = Hash(doc), EntryCount = 3, ETag = null }, fetcher, state);
+        repo = h.Repo;
+
+        await h.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(1, h.Catalog.Applied);
+        Assert.NotNull(state.Fingerprint); // saved again after the transition deleted it
+
+        var second = await h.Service.RunAsync(5, null, CancellationToken.None); // same document: still parsed and applied again
+        Assert.Equal(2, h.Catalog.Applied);
+        Assert.Equal(FetchOutcome.Unchanged, second.Outcome);
+
+        await h.Service.RunAsync(5, null, CancellationToken.None); // now produced under the current visibility: skipped
+        Assert.Equal(2, h.Catalog.Applied);
     }
 }
