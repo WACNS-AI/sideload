@@ -18,6 +18,10 @@ namespace IPAHub.Infrastructure.Admin;
 /// listing still covered by another takedown stays TakenDown, and only a listing no recorded action covers any more
 /// returns to the normal rules: Eligible when its source's rights are Permitted, PendingReview otherwise (a restore
 /// never approves a listing that was never approved).</para>
+/// <para>Unlisted sources: a listing of a Listed source whose application, variant or version is still a placeholder
+/// (<c>UnlistedOnly = 1</c>; only possible between an Unlisted to Listed change and the source's next observation, see
+/// <see cref="SourceVisibilityTransitions"/>) returns to PendingReview, never Eligible: that observation adopts the
+/// placeholders and promotes it. A listing of an Unlisted source follows the normal rules (it is never public).</para>
 /// <para>Coverage is the writer's (<c>source</c>, <c>application</c>, <c>variant</c>, <c>version</c>, and
 /// <c>observation</c> = the version-source pair of a download link), except that an application action also covers the
 /// variants of applications merged into it, the merge group the application is published as (<see cref="ApplicationMerges"/>).
@@ -32,14 +36,26 @@ internal static class ModerationRestore
 
     /// <summary>The eligibility a taken-down listing gets after a restore, from the actions that still cover it. Pure.</summary>
     public static Eligibility Resolve(IEnumerable<(DateTime At, long Id, string Action)> covering, RightsState sourceRights) =>
-        Lift(Imposed(covering), sourceRights);
+        Lift(Imposed(covering), sourceRights, awaitsObservation: false);
 
-    /// <summary>A moderated listing returns to what still stands, or to the normal rules (by source rights) when nothing does.</summary>
-    private static Eligibility Lift(Eligibility? imposed, RightsState sourceRights) => imposed switch
+    /// <summary>As <see cref="Resolve(IEnumerable{ValueTuple{DateTime, long, string}}, RightsState)"/>, for a listing
+    /// that may still point at a placeholder: <paramref name="awaitsObservation"/> (<see cref="AwaitsObservation"/>) keeps
+    /// it PendingReview where the normal rules would make it Eligible. Pure.</summary>
+    public static Eligibility Resolve(IEnumerable<(DateTime At, long Id, string Action)> covering, RightsState sourceRights, bool awaitsObservation) =>
+        Lift(Imposed(covering), sourceRights, awaitsObservation);
+
+    /// <summary>True for a listing of a Listed source whose application, variant or version is still a placeholder: it
+    /// waits for the source's next observation, which adopts the placeholders, before it may be published. Pure.</summary>
+    public static bool AwaitsObservation(SourceVisibility sourceVisibility, bool onPlaceholder) =>
+        onPlaceholder && sourceVisibility == SourceVisibility.Listed;
+
+    /// <summary>A moderated listing returns to what still stands, or to the normal rules (by source rights) when nothing
+    /// does; a listing that awaits its source's observation never becomes Eligible here.</summary>
+    private static Eligibility Lift(Eligibility? imposed, RightsState sourceRights, bool awaitsObservation) => imposed switch
     {
         Eligibility.TakenDown => Eligibility.TakenDown,
         Eligibility.Excluded => Eligibility.Excluded,
-        _ => sourceRights == RightsState.Permitted ? Eligibility.Eligible : Eligibility.PendingReview,
+        _ => sourceRights == RightsState.Permitted && !awaitsObservation ? Eligibility.Eligible : Eligibility.PendingReview,
     };
 
     /// <summary>The applications whose actions cover a variant of <paramref name="applicationId"/>: itself and every
@@ -65,6 +81,9 @@ internal static class ModerationRestore
         public long VariantId { get; set; }
         public long ApplicationId { get; set; }
         public string RightsState { get; set; } = "";
+        public string? Visibility { get; set; }
+        /// <summary>The application, variant or version of the row is a placeholder (<c>UnlistedOnly = 1</c>).</summary>
+        public bool OnPlaceholder { get; set; }
         public string Eligibility { get; set; } = "";
     }
 
@@ -89,10 +108,12 @@ internal static class ModerationRestore
         IReadOnlyCollection<Eligibility> states, CancellationToken ct)
     {
         var rows = await c.QueryAsync<Row>(new CommandDefinition($"""
-            SELECT vs.VersionId, vs.SourceId, ver.VariantId, v.ApplicationId, s.RightsState, vs.Eligibility
+            SELECT vs.VersionId, vs.SourceId, ver.VariantId, v.ApplicationId, s.RightsState, s.Visibility,
+                   NOT ({SourceVisibilityTransitions.NoPlaceholderSql}) AS OnPlaceholder, vs.Eligibility
             FROM VersionSources vs
             JOIN Versions ver ON ver.Id = vs.VersionId
             JOIN Variants v ON v.Id = ver.VariantId
+            JOIN Applications a ON a.Id = v.ApplicationId
             JOIN Sources s ON s.Id = vs.SourceId
             {scopeJoin}
             WHERE {scopeWhere} AND vs.Eligibility IN @states
@@ -107,7 +128,8 @@ internal static class ModerationRestore
     /// longer covered by the former merge target's actions. Returns how many rows changed.
     /// </summary>
     public static Task<int> ApplyAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<Row> rows, CancellationToken ct) =>
-        RecomputeAsync(c, tx, rows, (row, imposed) => Lift(imposed, EnumText.Parse<RightsState>(row.RightsState)), ct);
+        RecomputeAsync(c, tx, rows, (row, imposed) => Lift(imposed, EnumText.Parse<RightsState>(row.RightsState),
+            AwaitsObservation(EnumText.Parse<SourceVisibility>(row.Visibility), row.OnPlaceholder)), ct);
 
     /// <summary>
     /// After a merge: the merged application's rows are now published under the target, so the target's standing
