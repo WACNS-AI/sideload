@@ -294,20 +294,44 @@
         var action = { value: bulkAction.value, label: info.label, effect: info.effect, destructive: !!info.destructive };
         var previewed = null;
         var applyLabel = function (n) { return action.label + ' ' + n + ' source' + (n === 1 ? '' : 's'); };
+        // set-rights, set-trust and set-visibility take a target value; set-rights also takes the rights evidence,
+        // which the server requires for Permitted.
+        var valueOptions = { 'set-rights': C.rightsStates, 'set-trust': C.trustStates, 'set-visibility': visibilityChoices }[action.value];
+        var bulkFields = [];
+        if (valueOptions) {
+          bulkFields.push({ name: 'value', label: { 'set-rights': 'Rights', 'set-trust': 'Trust', 'set-visibility': 'Visibility' }[action.value],
+            type: 'select', required: true, options: valueOptions, placeholderOption: 'Choose…' });
+        }
+        if (action.value === 'set-rights') {
+          bulkFields.push({ name: 'rightsEvidence', label: 'Rights evidence', type: 'textarea', rows: 3, maxLength: 2000, optionalHint: true,
+            help: 'Written to every affected source. Required for Permitted: where permission to list these sources comes from (a link, a message, a license). Leave empty to keep each source\'s own evidence.',
+            validate: function (v, all) { return all.value === 'Permitted' && IH.isBlank(v) ? 'Rights evidence is required for Permitted.' : null; } });
+        }
+        function bulkBody(vals, preview) {
+          var body = { ids: ids, action: action.value, reason: vals.reason, preview: preview };
+          if (valueOptions) body.value = vals.value;
+          if (action.value === 'set-rights' && !IH.isBlank(vals.rightsEvidence)) body.rightsEvidence = String(vals.rightsEvidence).trim();
+          return body;
+        }
         IH.formDialog({
           title: action.label + ': ' + ids.length + ' selected source' + (ids.length === 1 ? '' : 's'),
           intro: [h('p', { 'class': 'fw-semibold', text: action.effect }),
             h('p', { text: 'First preview how many of the ' + ids.length + ' selected sources this would change. Nothing changes until you apply.' })],
+          fields: bulkFields,
           submitLabel: 'Preview',
           danger: !!action.destructive,
           onShown: function (ctx) {
-            $(ctx.field('reason').control).on('input', function () {
-              if (previewed !== null) { previewed = null; ctx.lockSubmit(false); ctx.setSubmitLabel('Preview'); ctx.clearProblem(); }
+            ['reason', 'value', 'rightsEvidence'].forEach(function (name) {
+              var f = ctx.field(name);
+              if (!f) return;
+              $(f.control).on('input change', function () {
+                if (previewed !== null) { previewed = null; ctx.lockSubmit(false); ctx.setSubmitLabel('Preview'); ctx.clearProblem(); }
+              });
             });
           },
           onSubmit: function (vals, ctx) {
             if (previewed === null) {
-              return IH.api('POST', '/admin/sources/bulk', { body: { ids: ids, action: action.value, reason: vals.reason, preview: true } }).then(function (r) {
+              return IH.api('POST', '/admin/sources/bulk', { body: bulkBody(vals, true) }).then(function (r) {
                 if (!r || typeof r.affected !== 'number') throw new IH.ApiError(-1, { title: 'Unexpected response', detail: 'The preview did not return an affected count, so nothing was applied.' });
                 previewed = r.affected;
                 ctx.showNote(h('div', { 'class': 'alert ' + (r.affected > 0 ? 'alert-warning' : 'alert-info') + ' ih-preview', role: 'status' },
@@ -318,12 +342,14 @@
                 return { keepOpen: true };
               });
             }
-            return IH.api('POST', '/admin/sources/bulk', { body: { ids: ids, action: action.value, reason: vals.reason, preview: false } });
+            return IH.api('POST', '/admin/sources/bulk', { body: bulkBody(vals, false) });
           }
         }).then(function (r) {
           if (!r) return;
           var n = typeof r === 'object' && typeof r.affected === 'number' ? r.affected : null;
-          IH.flash(n === null ? action.label + ' applied.' : action.label + ': ' + n + ' source' + (n === 1 ? '' : 's') + ' changed.');
+          var failed = typeof r === 'object' && typeof r.failed === 'number' ? r.failed : 0;
+          IH.flash((n === null ? action.label + ' applied.' : action.label + ': ' + n + ' source' + (n === 1 ? '' : 's') + ' changed.')
+            + (failed > 0 ? ' ' + failed + ' could not be changed; see the audit log.' : ''), failed > 0 ? 'warning' : undefined);
           resetSelection();
           list.refresh();
         });

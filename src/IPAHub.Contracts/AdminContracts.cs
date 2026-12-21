@@ -94,10 +94,15 @@ public sealed record UpdateSourceRequest(
     string? Visibility = null);
 
 /// <summary>POST /admin/sources/bulk: preview=true returns the affected count without changing anything (spec §13).
-/// Action is one of <see cref="SourceBulkActions"/>.</summary>
-public sealed record BulkSourceRequest(IReadOnlyList<long> Ids, string Action, string Reason, bool Preview);
+/// Action is one of <see cref="SourceBulkActions"/>. Value is the target state of the set-rights, set-trust and
+/// set-visibility actions (a RightsState, TrustState or SourceVisibility name) and must be empty for the others.
+/// RightsEvidence goes with set-rights only and is required when Value is Permitted.</summary>
+public sealed record BulkSourceRequest(IReadOnlyList<long> Ids, string Action, string Reason, bool Preview, string? Value = null,
+    string? RightsEvidence = null);
 
-public sealed record BulkResultDto(int Affected, bool Applied);
+/// <summary>Affected: sources changed (or, in a preview, that would change). Failed: sources a set-* action could not
+/// change when applied (each source is its own transaction); always 0 in a preview and for the status actions.</summary>
+public sealed record BulkResultDto(int Affected, bool Applied, int Failed = 0);
 
 public sealed record CandidateDto(
     long Id,
@@ -366,8 +371,17 @@ public static class SourceBulkActions
     public const string Quarantine = "quarantine";
     public const string Retire = "retire";
     public const string Refresh = "refresh";
+    /// <summary>Sets the rights of every selected source to Value, as PATCH does for one source.</summary>
+    public const string SetRights = "set-rights";
+    /// <summary>Sets the trust of every selected source to Value, as PATCH does for one source.</summary>
+    public const string SetTrust = "set-trust";
+    /// <summary>Sets the visibility of every selected source to Value, as PATCH does for one source.</summary>
+    public const string SetVisibility = "set-visibility";
 
-    public static readonly IReadOnlyList<string> All = [Enable, Disable, Quarantine, Retire, Refresh];
+    public static readonly IReadOnlyList<string> All = [Enable, Disable, Quarantine, Retire, Refresh, SetRights, SetTrust, SetVisibility];
+
+    /// <summary>The actions that take a Value.</summary>
+    public static readonly IReadOnlyList<string> WithValue = [SetRights, SetTrust, SetVisibility];
 }
 
 /// <summary>ReportDto.State. Reports start Open; ResolveReportRequest.State is one of <see cref="Closed"/>.</summary>

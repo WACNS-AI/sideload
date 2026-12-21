@@ -342,7 +342,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 |---|---|---|
 | ModerationTargetTypes | ModerationRequest.TargetType | `observation` (a download link id: that version-source pair), `version`, `variant`, `application`, `source` (every listing of the source) |
 | ModerationActions | ModerationRequest.Action | `exclude`, `include` (lifts exclude), `takedown` (queues a publication at once), `restore` (lifts takedown) |
-| SourceBulkActions | BulkSourceRequest.Action | `enable`, `disable`, `quarantine`, `retire`, `refresh` |
+| SourceBulkActions | BulkSourceRequest.Action | `enable`, `disable`, `quarantine`, `retire`, `refresh`, `set-rights`, `set-trust`, `set-visibility`. The three set actions take `value` (a RightsState, TrustState or SourceVisibility name); `set-rights` also takes `rightsEvidence`, required for `Permitted`. BulkResultDto.failed counts sources a set action could not change. |
 | SourceVisibilities | AdminSourceDto.Visibility, `visibility` filter and request field | `Listed`, `Unlisted` (the C# enum `SourceVisibility`; a request without it means `Listed`) |
 | ReportStates | ReportDto.State, `state` filter | `Open`, `Resolved`, `Dismissed`, `Duplicate`; ResolveReportRequest.State is one of the last three (ReportStates.Closed) |
 | ReportKinds | ReportDto.Kind, `kind` filter | `abuse`, `correction`, `takedown`, `broken_link`, `other` |

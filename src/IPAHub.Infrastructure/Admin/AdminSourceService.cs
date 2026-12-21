@@ -394,6 +394,9 @@ public sealed class AdminSourceService(
         var ids = (req.Ids ?? []).Where(i => i > 0).Distinct().ToArray();
         if (ids.Length == 0) return AdminResult<BulkResultDto>.Invalid("ids must contain at least one source id.");
         if (ids.Length > AdminValidation.BulkMax) return AdminResult<BulkResultDto>.Invalid($"At most {AdminValidation.BulkMax} sources per bulk action.");
+        if (SourceBulkActions.WithValue.Contains(action)) return await BulkSetAsync(ids, action, req, actor, ct);
+        if (req.Value is not null || req.RightsEvidence is not null)
+            return AdminResult<BulkResultDto>.Invalid($"value and rightsEvidence go only with {string.Join(", ", SourceBulkActions.WithValue)}.");
 
         SourceStatus? target = action switch
         {
@@ -449,6 +452,102 @@ public sealed class AdminSourceService(
         }, ct);
 
         return AdminResult<BulkResultDto>.Ok(new BulkResultDto(affected.Count, true));
+    }
+
+    /// <summary>
+    /// The set-rights, set-trust and set-visibility bulk actions. Each selected source whose value would change goes
+    /// through <see cref="UpdateAsync"/>, so every rule of a single edit holds in bulk: the rights-grant promotion, the
+    /// visibility transition and its publication sweep, the dirty catalog and one source.update audit row per source with
+    /// the bulk reason. One more audit row (source.bulk.&lt;action&gt;) records the request. Each source is its own
+    /// transaction (a visibility sweep must run after its commit), so a source that fails is counted in Failed and the
+    /// others still change.
+    /// </summary>
+    private async Task<AdminResult<BulkResultDto>> BulkSetAsync(long[] ids, string action, BulkSourceRequest req, AdminActor actor, CancellationToken ct)
+    {
+        var raw = req.Value?.Trim();
+        if (string.IsNullOrEmpty(raw)) return AdminResult<BulkResultDto>.Invalid($"value is required for {action}.");
+        if (action != SourceBulkActions.SetRights && req.RightsEvidence is not null)
+            return AdminResult<BulkResultDto>.Invalid($"rightsEvidence goes only with {SourceBulkActions.SetRights}.");
+
+        string? evidence = null;
+        Func<SourceRecord, bool> applies;
+        string? trust = null, rights = null, visibility = null;
+        switch (action)
+        {
+            case SourceBulkActions.SetRights:
+            {
+                if (!AdminValidation.TryParseName<RightsState>(raw, out var r)) return AdminResult<BulkResultDto>.Invalid("Unknown rights state.");
+                if (req.RightsEvidence is { Length: > 2000 }) return AdminResult<BulkResultDto>.Invalid("rightsEvidence must be at most 2000 characters.");
+                evidence = req.RightsEvidence?.Trim() is { Length: > 0 } e ? e : null;
+                // A single edit can leave the evidence empty; granting many sources at once cannot.
+                if (r == RightsState.Permitted && evidence is null)
+                    return AdminResult<BulkResultDto>.Invalid("rightsEvidence is required to set many sources to Permitted.");
+                rights = r.ToString();
+                applies = s => s.RightsState != r || (evidence is not null && evidence != s.RightsEvidence);
+                break;
+            }
+            case SourceBulkActions.SetTrust:
+            {
+                if (!AdminValidation.TryParseName<TrustState>(raw, out var t)) return AdminResult<BulkResultDto>.Invalid("Unknown trust state.");
+                trust = t.ToString();
+                applies = s => s.TrustState != t;
+                break;
+            }
+            default:
+            {
+                if (!AdminValidation.TryParseName<SourceVisibility>(raw, out var v)) return AdminResult<BulkResultDto>.Invalid(UnknownVisibility);
+                visibility = v.ToString();
+                applies = s => s.Visibility != v;
+                break;
+            }
+        }
+
+        List<long> targets;
+        await using (var c = await db.OpenAsync(ct))
+        {
+            var rows = await c.QueryAsync<SourceRepository.Row>(new CommandDefinition(
+                $"SELECT {SourceRepository.Columns} FROM Sources WHERE Id IN @ids ORDER BY Id", new { ids }, cancellationToken: ct));
+            targets = rows.Select(r => r.ToRecord()).Where(applies).Select(s => s.Id).ToList();
+        }
+
+        if (req.Preview) return AdminResult<BulkResultDto>.Ok(new BulkResultDto(targets.Count, false));
+
+        var changed = new List<long>();
+        var failed = new List<long>();
+        var update = new UpdateSourceRequest(Name: null, Status: null, Trust: trust, Rights: rights, RightsEvidence: evidence, Format: null,
+            PollOverrideMinutes: null, ClearPollOverride: null, Reason: req.Reason, SettingsJson: null, Visibility: visibility);
+        try
+        {
+            foreach (var id in targets)
+            {
+                // Cancellation is honoured between sources only: a source that has started is finished.
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var result = await UpdateAsync(id, update, actor, CancellationToken.None);
+                    if (result.IsOk) changed.Add(id);
+                    else failed.Add(id);
+                }
+#pragma warning disable CA1031 // One source's failure (a deadlock, a lock timeout) must not stop the others or lose the summary.
+                catch (Exception ex)
+#pragma warning restore CA1031
+                {
+                    _log.LogWarning(ex, "Bulk {Action} could not change source {SourceId}.", action, id);
+                    failed.Add(id);
+                }
+            }
+        }
+        finally
+        {
+            // The summary row is written whatever happened, so the audit log always says which sources changed.
+            await audit.AuditAsync(actor, "source.bulk." + action, "Source", "bulk", req.Reason, null,
+                new { Action = action, Value = rights ?? trust ?? visibility, Ids = changed, Failed = failed }, clock.GetUtcNow());
+        }
+
+        if (failed.Count > 0)
+            _log.LogWarning("Bulk {Action} could not change {Failed} of {Total} sources: {Ids}.", action, failed.Count, targets.Count, failed);
+
+        return AdminResult<BulkResultDto>.Ok(new BulkResultDto(changed.Count, true, failed.Count));
     }
 
     /// <summary>Queues an immediate fetch. The job queue de-duplicates by key, so repeated clicks are harmless.</summary>

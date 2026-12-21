@@ -117,13 +117,18 @@
     approvalTrustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed']),
 
     /* SourceBulkActions: POST /admin/sources/bulk. */
-    bulkActions: Object.freeze(['enable', 'disable', 'quarantine', 'retire', 'refresh']),
+    bulkActions: Object.freeze(['enable', 'disable', 'quarantine', 'retire', 'refresh', 'set-rights', 'set-trust', 'set-visibility']),
+    /* SourceBulkActions.WithValue: the actions that take BulkSourceRequest.value. */
+    bulkActionsWithValue: Object.freeze(['set-rights', 'set-trust', 'set-visibility']),
     bulkActionInfo: freezeMap({
       enable: { label: 'Enable', effect: 'Enabled sources return to normal polling and can be published again if their rights allow it.' },
       disable: { label: 'Disable', effect: 'Disabled sources stop polling. Their listings stop being published at the next publication.' },
       quarantine: { label: 'Quarantine', effect: 'Quarantined sources stop being published until an administrator reviews them again.', destructive: true },
       retire: { label: 'Retire', effect: 'Retired sources stop polling permanently and their listings leave the catalog at the next publication.', destructive: true },
-      refresh: { label: 'Refresh now', effect: 'A fetch job is queued for each affected source.' }
+      refresh: { label: 'Refresh now', effect: 'A fetch job is queued for each affected source.' },
+      'set-rights': { label: 'Set rights', effect: 'Each affected source gets the chosen rights, exactly as editing it one by one would. Only Permitted sources are published; any other rights take their listings off the catalog at the next publication.' },
+      'set-trust': { label: 'Set trust', effect: 'Each affected source gets the chosen trust, exactly as editing it one by one would. Quarantined and Blocked sources stop being published.' },
+      'set-visibility': { label: 'Set visibility', effect: 'Each affected source gets the chosen visibility, exactly as editing it one by one would. Unlisted sources leave the public site now; Listed sources lose their private feed address.' }
     }),
 
     /* ModerationActions: ModerationRequest.Action. */
