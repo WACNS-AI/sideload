@@ -208,7 +208,7 @@ to the roles marked "Yes"; the others do not see it.
 | Overview | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Sources | View list, details and history | read | Yes | Yes | Yes | Yes | any admin scope |
 | Sources | **Add source** | operate | Yes | Yes | No | No | `admin.operate` |
-| Sources | Row checkboxes, **Preview and apply…** (bulk Enable, Disable, Quarantine, Retire, Refresh now), **Clear selection** | operate | Yes | Yes | No | No | `admin.operate` |
+| Sources | Row checkboxes, **Preview and apply…** (bulk Enable, Disable, Quarantine, Retire, Refresh now, Set rights, Set trust, Set visibility), **Clear selection** | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | **Refresh now** (one source) | operate | Yes | Yes | No | No | `admin.operate` |
 | Sources | **Accept the smaller document…** (source panel, after a suspicious shrink) | owner | Yes | No | No | No | none |
 | Sources | Edit form of a source, **Save changes** | operate | Yes | Yes | No | No | `admin.operate` |

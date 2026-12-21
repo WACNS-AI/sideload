@@ -179,7 +179,7 @@ Every change on this page asks for a **"Reason"** of 3 to 1000 characters. The r
 | Add a source | `source.create` | the new source |
 | Save an edit | `source.update` | the source |
 | Refresh now | `source.refresh` | the source |
-| Bulk action | `source.bulk.enable`, `.disable`, `.quarantine`, `.retire` or `.refresh` | target ID `bulk`, with the list of affected source IDs |
+| Bulk action | `source.bulk.enable`, `.disable`, `.quarantine`, `.retire`, `.refresh`, `.set-rights`, `.set-trust` or `.set-visibility` | target ID `bulk`, with the list of affected source IDs. The three set actions also write one `source.update` entry per changed source, with the same reason. |
 | Accept the smaller document | `source.accept_shrink` | the source |
 | Generate a private feed address | `source.feed_token.create` | the source |
 | Rotate a private feed address | `source.feed_token.rotate` | the source |
@@ -231,7 +231,7 @@ Owner and Operator only. The bulk bar sits above the table.
 | Control | What it does |
 |---|---|
 | "N selected" | How many sources are selected. **The selection survives "Previous" and "Next"**, so the count can include sources on other pages that you cannot see. |
-| Bulk action list | "Enable", "Disable", "Quarantine", "Retire" or "Refresh now". |
+| Bulk action list | "Enable", "Disable", "Quarantine", "Retire", "Refresh now", "Set rights", "Set trust" or "Set visibility". |
 | "Preview and apply…" | Opens the bulk dialog. Disabled while nothing is selected. |
 | "Clear selection" | Clears the selection on every page. |
 
@@ -239,10 +239,10 @@ At most 500 sources can be changed in one bulk action.
 
 **The bulk dialog works in two steps:**
 
-1. The dialog's title names the action and the number selected, for example "Disable: 4 selected sources". It explains the effect. Enter a "Reason" and press **"Preview"**. Nothing changes yet.
+1. The dialog's title names the action and the number selected, for example "Disable: 4 selected sources". It explains the effect. For "Set rights", "Set trust" and "Set visibility", choose the new value first; "Set rights" also has a "Rights evidence" box, required when the value is Permitted. Enter a "Reason" and press **"Preview"**. Nothing changes yet.
 2. The dialog then shows "X of N selected sources will change." The button changes to the action and count, for example "Disable 3 sources". Press it to apply. If nothing would change, the dialog says "Nothing would change, so there is nothing to apply." and the button stays disabled.
 
-If you edit the reason after the preview, the dialog goes back to "Preview". The preview and the change are two separate checks. If a source changes in between, the number actually changed can differ from the preview. The final message says how many changed.
+If you edit the reason, the value or the evidence after the preview, the dialog goes back to "Preview". The preview and the change are two separate checks. If a source changes in between, the number actually changed can differ from the preview. The final message says how many changed.
 
 **What each action does**
 
@@ -253,11 +253,15 @@ If you edit the reason after the preview, the dialog goes back to "Preview". The
 | "Quarantine" (shown in red) | Sources not already Quarantined | Status becomes **Quarantined** | Reading stops. Listings leave at the next publication. | Bulk "Enable", or set the old status in the edit form. |
 | "Retire" (shown in red) | Sources not already Retired | Status becomes **Retired** | Reading stops. Listings leave at the next publication. | Possible, in two steps: edit the status to Pending Approval or Disabled, then to Active. Bulk "Enable" skips Retired sources. |
 | "Refresh now" | Sources that are read on a schedule (Active, Degraded, Offline, Validating) | none | A read job is queued for each one, ahead of scheduled reads. | Nothing to undo. |
+| "Set rights" | Sources whose rights differ from the chosen value, plus, when you give evidence, sources whose evidence differs | Rights become the chosen value. Evidence, if given, replaces each source's evidence; left empty, each source keeps its own. **Evidence is required for Permitted.** | Exactly what editing each source would do: granting Permitted publishes its already-seen listings if every other rule allows it; any other value takes its listings off at the next publication. | Bulk "Set rights" again. Each source's old rights and evidence are in its `source.update` audit entry. |
+| "Set trust" | Sources whose trust differs from the chosen value | Trust becomes the chosen value | As editing each source: Quarantined and Blocked stop publication of its listings. | Bulk "Set trust" again. |
+| "Set visibility" | Sources whose visibility differs from the chosen value | Visibility becomes Listed or Unlisted | As editing each source: Unlisted leaves the public site at once (a publication is queued); Listed revokes the private feed address and its apps appear publicly after the next successful fetch. | Bulk "Set visibility" again. A revoked private feed address cannot come back: an owner creates a new one. |
 
 Pitfalls:
 
 - **"Enable" also approves.** It makes Pending Approval sources Active, lifts a Quarantined status, and turns Degraded or Offline sources back to Active. It does not change trust or rights. A source with Rights Unknown, or with Quarantined or Blocked trust, is read but still not published.
 - "Disable" is not shown in red but it removes listings from the public files, just like "Quarantine" and "Retire".
+- "Set rights", "Set trust" and "Set visibility" change each source in its own step, as the edit form would. If one source cannot be changed (for example it was deleted meanwhile), the others still change and the final message says how many could not.
 - The dialog's text for "Retire" says sources "stop polling permanently". In fact a Retired source can be brought back as described above.
 - An audit entry is written even when 0 sources changed.
 

@@ -22,6 +22,7 @@ public partial class AdminContractParityTests
         { "moderationTargetTypes", ModerationTargetTypes.All.ToArray() },
         { "moderationActions", ModerationActions.All.ToArray() },
         { "bulkActions", SourceBulkActions.All.ToArray() },
+        { "bulkActionsWithValue", SourceBulkActions.WithValue.ToArray() },
         { "reportStates", ReportStates.All.ToArray() },
         { "reportClosedStates", ReportStates.Closed.ToArray() },
         { "reportKinds", ReportKinds.All.ToArray() },
@@ -224,6 +225,6 @@ public partial class AdminContractParityTests
     [GeneratedRegex("'([^']*)'")]
     private static partial Regex QuotedString();
 
-    [GeneratedRegex("(?:^|[,\\n])\\s*'?([A-Za-z_.]+)'?:")]
+    [GeneratedRegex("(?:^|[,\\n])\\s*'?([A-Za-z_.-]+)'?:")]
     private static partial Regex MapKey();
 }
