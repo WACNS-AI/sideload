@@ -27,6 +27,8 @@ internal sealed class LoopbackHttpServer : IAsyncDisposable
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
     public string Url(string path) => $"http://127.0.0.1:{Port}{path}";
     public ConcurrentQueue<string> Requests { get; } = new();
+    /// <summary>The full request heads, for tests about headers.</summary>
+    public ConcurrentQueue<string> Heads { get; } = new();
 
     public static byte[] Head(int status, string reason, params string[] headers)
     {
@@ -72,6 +74,7 @@ internal sealed class LoopbackHttpServer : IAsyncDisposable
                 var parts = head.Split(' ', 3);
                 var method = parts[0];
                 var path = parts.Length > 1 ? parts[1] : "/";
+                Heads.Enqueue(head);
                 Requests.Enqueue($"{method} {path}");
                 await _handler(method, path, stream);
                 await stream.FlushAsync();

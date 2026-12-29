@@ -1,3 +1,4 @@
+using IPAHub.Infrastructure.Http.Proxies;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -15,6 +16,10 @@ public static class AdminServiceCollectionExtensions
         services.TryAddScoped<AdminFeedTokenService>();
         services.TryAddScoped<AdminCatalogService>();
         services.TryAddScoped<AdminOperationsService>();
+        services.TryAddSingleton<IProxyChecker, ProxyChecker>();
+        services.TryAddSingleton<AdminProxyService>();
+        services.TryAddSingleton<IGitHubTokenChecker, GitHubTokenChecker>();
+        services.TryAddScoped<AdminGitHubTokenService>();
         return services;
     }
 }

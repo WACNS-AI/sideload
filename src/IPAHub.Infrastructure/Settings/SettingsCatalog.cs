@@ -4,6 +4,7 @@ using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.Custom;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Http.Proxies;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.ReadModels;
@@ -18,7 +19,8 @@ namespace IPAHub.Infrastructure.Settings;
 /// the database is reachable stay in configuration and are not listed. Internal SystemSettings rows (the rollback pin
 /// <c>Publication:PinnedGeneration</c>, shrink acceptances <c>Ingestion:AcceptShrink:*</c>) are not settings.
 /// Every consumer reads these through <c>IOptions&lt;T&gt;</c> (computed once per process), so they apply after a
-/// restart, except the two download-check settings that are read from SystemSettings on every scheduling pass.
+/// restart, except the two download-check settings that are read from SystemSettings on every scheduling pass and the
+/// proxy settings, which are read through <c>IOptionsMonitor&lt;ProxyOptions&gt;</c> on every use.
 /// </summary>
 public static partial class SettingsCatalog
 {
@@ -31,6 +33,7 @@ public static partial class SettingsCatalog
     public const string Retention = "Retention";
     public const string Notifications = "Notifications";
     public const string Network = "Network";
+    public const string Proxies = "Proxies";
     public const string Caching = "Caching";
 
     private const long MiB = 1024 * 1024;
@@ -42,6 +45,7 @@ public static partial class SettingsCatalog
     [
         new("Ingestion:MaxResponseBytes", "Ingestion:MaxDecompressedBytes", Strict: false),
         new("Ingestion:DegradedAfterFailures", "Ingestion:OfflineAfterFailures", Strict: true),
+        new("Proxies:RestMinutes", "Proxies:MaxRestMinutes", Strict: false),
         new("Publication:CoalesceSeconds", "Publication:MaxDelaySeconds", Strict: false),
     ];
 
@@ -57,6 +61,7 @@ public static partial class SettingsCatalog
         const string note = NotificationOptions.Section;
         const string cat = CatalogOptions.Section;
         const string fetch = FetcherOptions.Section;
+        const string proxy = ProxyOptions.Section;
         const string rm = ReadModelOptions.Section;
 
         return
@@ -208,6 +213,29 @@ public static partial class SettingsCatalog
             Seconds<FetcherOptions>(fetch, o => o.QueueTimeoutSeconds, Network, "Wait for a free slot",
                 "Seconds a request may wait for a free slot before it fails locally (the upstream is not contacted).", 1, 600),
 
+            // Outbound proxies (the list itself is managed on the Proxies page)
+            Text<ProxyOptions>(proxy, o => o.Hosts, Proxies, "Hosts that use proxies",
+                "Comma-separated host names whose source fetches go through the stored proxies. Every other host is fetched directly. Empty turns the proxies off.",
+                1000, required: false, HostListCheck, live: true),
+            Bool<ProxyOptions>(proxy, o => o.UseDirect, Proxies, "Also use the direct connection",
+                "Whether the server's own connection takes turns with the proxies. It is always used when no proxy is stored.", live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxAttempts, Proxies, "Connections tried per request",
+                "Most connections tried for one request when a proxy fails or is rate limited.", 1, 10, live: true),
+            Seconds<ProxyOptions>(proxy, o => o.AttemptSeconds, Proxies, "Time limit per proxied try",
+                "Seconds one try through a proxy may take. All tries together also stay within the fetch deadline.", 3, 120, live: true),
+            Int<ProxyOptions>(proxy, o => o.RestMinutes, Proxies, "First rest after a problem (minutes)",
+                "Minutes a connection rests after a problem, doubling with each further problem in a row. A rate limit that names its end rests until then.", 1, 1440, live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxRestMinutes, Proxies, "Longest rest (minutes)",
+                "Longest rest after repeated problems, in minutes.", 1, 1440, live: true),
+            Text<ProxyOptions>(proxy, o => o.CheckUrl, Proxies, "Check address",
+                "The https address a proxy check asks through each proxy. Any HTTP answer means the proxy works.", 300, required: true, HttpsUrlCheck, live: true),
+            Seconds<ProxyOptions>(proxy, o => o.CheckSeconds, Proxies, "Check time limit",
+                "Seconds a proxy check waits for an answer.", 3, 60, live: true),
+            Int<ProxyOptions>(proxy, o => o.CheckParallel, Proxies, "Checks at once",
+                "Proxy checks running at the same time.", 1, 50, live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxProxies, Proxies, "Most proxies in the list",
+                "Most proxies stored. An import stops checking once the list is full.", 1, 1000, live: true),
+
             // Read models (public API caching)
             Seconds<ReadModelOptions>(rm, o => o.CacheSeconds, Caching, "Catalog answer cache time",
                 "Seconds whole-catalog answers (statistics, category and tag counts, the first updates page) are reused while the catalog is unchanged. 0 turns the cache off.",
@@ -247,6 +275,10 @@ public static partial class SettingsCatalog
             ? null
             : $"'{(value.Length > 60 ? value[..60] + "…" : value)}' is not a host name.";
     }
+
+    /// <summary>Comma-separated DNS host names; empty is allowed.</summary>
+    public static string? HostListCheck(string value) =>
+        value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(HostCheck).FirstOrDefault(e => e is not null);
 
     /// <summary>A value HttpClient accepts as a User-Agent header.</summary>
     public static string? UserAgentCheck(string value)

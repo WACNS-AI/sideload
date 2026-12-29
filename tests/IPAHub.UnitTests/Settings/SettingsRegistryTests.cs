@@ -71,7 +71,10 @@ public sealed class SettingsRegistryTests
     public void Only_settings_read_per_use_apply_live()
     {
         var live = Registry.Definitions.Where(d => d.Live).Select(d => d.Key).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["DownloadChecks:Enabled", "DownloadChecks:MaxPerHour"], live);
+        Assert.Equal(["DownloadChecks:Enabled", "DownloadChecks:MaxPerHour"], live.Where(k => !k.StartsWith("Proxies:", StringComparison.Ordinal)));
+        // Every proxy setting is read through IOptionsMonitor on each use.
+        Assert.Equal(Registry.Definitions.Where(d => d.Group == SettingsCatalog.Proxies).Select(d => d.Key).Order(StringComparer.Ordinal),
+            live.Where(k => k.StartsWith("Proxies:", StringComparison.Ordinal)));
         Assert.Equal(SettingApplies.Restart, Def("Ingestion:MaxJsonDepth").Applies);
         Assert.Equal(SettingApplies.Live, Def("DownloadChecks:Enabled").Applies);
     }
