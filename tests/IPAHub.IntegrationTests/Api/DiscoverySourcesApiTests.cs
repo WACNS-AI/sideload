@@ -114,6 +114,52 @@ public sealed class DiscoverySourcesApiTests(MySqlFixture db) : IClassFixture<My
     }
 
     [MySqlFact]
+    public async Task A_source_named_after_its_host_takes_the_name_its_document_gives_and_any_other_name_stays()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var id = await _seed.SourceAsync($"Named {Token()}", RightsState.Permitted);
+        var sources = factory.Services.GetRequiredService<ISourceRepository>();
+        var url = (await sources.GetAsync(id, CancellationToken.None))!.CanonicalUrl;
+
+        async Task<string> NameAfterFetchAsync(string? documentName)
+        {
+            var now = DateTimeOffset.UtcNow;
+            await sources.ApplyFetchAsync(new SourceFetchUpdate(id, SourceStatus.Active, now, true, true, 0, now.AddHours(1), ActivityTier.Normal, null, null,
+                null, null, null, null, documentName, null, null),
+                new FetchHistoryRecord(id, now, 5, 200, FetchOutcome.Changed, 10, null, null, null, 1, null), CancellationToken.None);
+            return (await GetAsync<SourceDetail>(client, $"/api/v1/sources/{id}")).Source.Name;
+        }
+
+        Assert.StartsWith("Named ", await NameAfterFetchAsync("Own name"), StringComparison.Ordinal); // chosen by an administrator
+
+        var host = new Uri(url).Host;
+        await ExecAsync("UPDATE Sources SET Name = @host WHERE Id = @id", new { host, id });
+        Assert.Equal(host, await NameAfterFetchAsync(null));
+        Assert.Equal(host, await NameAfterFetchAsync("  "));
+        Assert.Equal("Own name", await NameAfterFetchAsync(" Own name "));
+        Assert.Equal("Own name", await NameAfterFetchAsync("Renamed upstream"));
+    }
+
+    [MySqlFact]
+    public async Task An_app_moves_to_the_category_its_source_now_gives()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var id = await _seed.SourceAsync($"Moves {t}", RightsState.Permitted);
+        var bundle = $"com.{t}.game";
+        async Task<string> CategoryAfterAsync(AppCategory category)
+        {
+            await _seed.ObserveAsync(id, Listing(bundle, $"{t} Game") with { Category = category });
+            return Assert.Single((await GetAsync<Page<AppSummary>>(client, $"/api/v1/sources/{id}/apps")).Items).Category;
+        }
+
+        Assert.Equal("apps", await CategoryAfterAsync(AppCategory.Apps));
+        Assert.Equal("games", await CategoryAfterAsync(AppCategory.Games));
+    }
+
+    [MySqlFact]
     public async Task A_stand_in_icon_disappears_with_its_providers_rights_even_while_the_counts_are_old()
     {
         using var factory = new HostFactory(db);

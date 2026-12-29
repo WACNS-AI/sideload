@@ -272,7 +272,7 @@ Owner and Operator only. Press **"Add source"**. The dialog "Add a source" says 
 | Field | Required | What it does |
 |---|---|---|
 | "Repository URL" | yes | The address of the repository file. Must start with `https://` and must not contain a user name or password. If the URL, or an address the source is known to redirect to, is already registered, you get the error "This URL is already registered as source N." |
-| "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used. The name stays the same after reads. |
+| "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used until the first read, which replaces it with the name the source gives itself. A name you enter stays the same after reads. |
 | "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases. "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
 | "Visibility" | no (Listed is preselected) | "Listed: shown on the public site and feeds when its rights allow it" (the default) or "Unlisted: never shown publicly; exported only through its private feed address". Choose Unlisted for a source that must never appear on the public site and is given out only through its private feed address (2.3.9). |
 | Adapter settings | only for GitHubReleases | Shown only when the format is GitHubReleases. See the table below. |

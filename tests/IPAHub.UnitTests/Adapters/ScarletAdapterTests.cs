@@ -55,6 +55,21 @@ public class ScarletAdapterTests
         Assert.Equal("Tweaked", tube.CategoryHint); // no item category: the section is the hint
     }
 
+    [Theory]
+    [InlineData("apps", "2", "Games")]
+    [InlineData("apps", "\"2\"", "Games")]
+    [InlineData("apps", "1", "apps")]
+    [InlineData("apps", "3", "apps")]
+    [InlineData("apps", "null", "apps")]
+    [InlineData("Utilities", "2", "Utilities")]
+    public void Type_2_marks_a_game_only_in_the_generic_apps_section(string section, string type, string hint)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse($$"""
+            {"META":{"repoName":"R"},"{{section}}":[{"name":"A","bundleID":"org.example.a","version":"1","type":{{type}},"down":"https://x.example.org/a.ipa"}]}
+            """);
+        Assert.Equal(hint, Assert.Single(new ScarletAdapter().Parse(doc.RootElement, ParseLimits.Default).Entries).CategoryHint);
+    }
+
     [Fact]
     public void App_names_never_set_modification()
     {

@@ -13,7 +13,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class ScarletAdapter : ISourceAdapter
 {
     public SourceFormat Format => SourceFormat.Scarlet;
-    public string Version => "scarlet/1";
+    public string Version => "scarlet/2";
 
     /// <summary>Top-level keys that are never app sections. Case-sensitive: "Apps" or "Featured" are plausible section
     /// names, while lower-case "apps"/"news"/"featured" are AltStore keys.</summary>
@@ -24,6 +24,10 @@ public sealed class ScarletAdapter : ISourceAdapter
 
     private static readonly string[] RawKeep = ["banner", "appstore", "contact", "enableBackup", "category", "devIcon", "debs"];
     private static readonly string[] DownloadKeys = ["down", "downloadURL", "download"];
+
+    /// <summary>The <c>type</c> of a game in repositories that put everything in one <c>apps</c> section. Undocumented, but
+    /// observed: all 87 apps AppTesters marks with it (December 2026) are games. No other code has a known meaning.</summary>
+    private const string GameType = "2";
 
     /// <summary>A <c>META</c> object scores 50 (+10 with repoName); section arrays whose items carry Scarlet keys
     /// (<c>down</c>, <c>bundleID</c>, <c>dev</c>) add 30 (or score 60 alone). Without <c>META</c>, a lower-case root
@@ -175,7 +179,10 @@ public sealed class ScarletAdapter : ISourceAdapter
         var modified = sectionIsModLabel || AdapterSupport.IsModifiedLabel(itemCategory);
         // The section name is the category hint. A "Tweaked"-style section says how the build was made, not what the
         // app is, so there the item's own category (when given) is the better hint; the modification is kept anyway.
-        var categoryHint = sectionIsModLabel && itemCategory is not null ? itemCategory : section;
+        // "apps" is only the array's key there, so an item marked as a game (type 2) is one.
+        var categoryHint = sectionIsModLabel && itemCategory is not null ? itemCategory
+            : section == "apps" && JsonRead.Str(item, 16, "type") == GameType ? "Games"
+            : section;
 
         var tags = new List<string> { section };
         if (itemCategory is not null && !string.Equals(itemCategory, section, StringComparison.OrdinalIgnoreCase)) tags.Add(itemCategory);

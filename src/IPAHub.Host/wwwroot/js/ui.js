@@ -190,6 +190,15 @@
     return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + fmt.relative(d) });
   }
 
+  /** `time` for a release. A publisher ahead of the reader's time zone can date one tomorrow: that is shown as today, and
+   *  any later date as the date itself, never as "in 1 hour". */
+  function releaseTime(value, prefix) {
+    var d = toDate(value);
+    if (!d || d.getTime() <= Date.now()) return time(value, prefix);
+    var label = d.getTime() - Date.now() < 86400000 ? rtf.format(0, 'day') : fmt.date(d);
+    return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + label });
+  }
+
   /** The full local date and time as text ("December 18, 2026 at 10:00 AM"), or '' when there is none. */
   function exactTime(value) {
     var d = toDate(value);
@@ -384,7 +393,7 @@
   function appCard(app, opts) {
     opts = opts || {};
     var href = '/app/' + encodeURIComponent(String(app.id));
-    var released = app.latestReleaseDate ? time(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
+    var released = app.latestReleaseDate ? releaseTime(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
     var meta = el('ul', { cls: 'app-meta' }, [
       el('li', { text: fmt.category(app.category) }),
       app.latestVersion ? el('li', { text: 'v' + app.latestVersion }) : null,
@@ -1776,6 +1785,7 @@
     externalLink: externalLink,
     appIcon: appIcon,
     time: time,
+    releaseTime: releaseTime,
     exactTime: exactTime,
     announce: announce,
     toast: toast,

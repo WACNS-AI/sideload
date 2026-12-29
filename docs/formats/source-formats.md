@@ -54,7 +54,7 @@ the AltStore flat mapping reads, and keeps every raw key it keeps, so the parsed
 keys. ESign reads `sourceicon` as well as `iconURL`. Note that IPAHub's own AltStore export carries `sourceURL`, so a
 flat AltStore document with `sourceURL` is labelled ESign; this is harmless because the entries are the same.
 
-## AltStore (`AltStoreAdapter`, `altstore/2`)
+## AltStore (`AltStoreAdapter`, `altstore/3`)
 
 | Upstream | Parsed |
 |---|---|
@@ -86,13 +86,13 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots`, `screenshotURLs` | `Screenshots` |
 | the AltStore raw keys plus `type`, `lock`, `isLanZouCloud`, `versionType`, `appType` | `RawJson` |
 
-## Scarlet (`ScarletAdapter`, `scarlet/1`)
+## Scarlet (`ScarletAdapter`, `scarlet/2`)
 
 | Upstream | Parsed |
 |---|---|
 | `META.repoName`/`name`, `repoIdentifier`/`identifier`, `repoDescription`/`description`, `repoIcon`/`icon`, `repoWebsite`/`website` | `Meta`; schema `scarlet` |
 | every other top-level array (except the case-sensitive keys `META`, `sources`, `repos`, `linkedSources`, `apps`, `news`, `featured`) | a section; its items are entries |
-| section name | `CategoryHint` and a tag. In a modification-labelled section such as `Tweaked`, an item's own `category` is the hint instead, because the section describes how the build was made |
+| section name | `CategoryHint` and a tag. In a modification-labelled section such as `Tweaked`, an item's own `category` is the hint instead, because the section describes how the build was made. In a section named `apps`, an item with `type` 2 is hinted `Games` (observed at AppTesters, where every such item is a game; other codes have no known meaning) |
 | section or item `category` with a modification label | `ModificationHint = Modified` |
 | item `category` | tag (and the hint, as above) |
 | `name`, `bundleID`/`bundleIdentifier`/`bundleId` | `Name`, `BundleId`; `ExternalEntryId = "<section>/<bundleID>"` |
