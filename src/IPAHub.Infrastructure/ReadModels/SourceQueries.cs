@@ -80,11 +80,34 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         {
             double? score = QualityScore is { } q ? (double)q : null;
             return new SourceSummary(Id, Name, CanonicalUrl, EnumText.Parse<SourceFormat>(Format).ToString(), EnumText.Parse<SourceStatus>(Status).ToString(),
-                EnumText.Parse<TrustState>(TrustState).ToString(), IconUrl ?? facets.AppIcon(Id), Description, EntryCount, CatalogQueries.Utc(LastSuccessAt),
+                EnumText.Parse<TrustState>(TrustState).ToString(), IconUrl, Description, EntryCount, CatalogQueries.Utc(LastSuccessAt),
                 CatalogQueries.Utc(LastChangedAt), score, Domain.QualityScore.BandOf(score).ToString(), QualitySamples,
                 CatalogQueries.Utc(LastFetchAt), ConsecutiveFailures, EnumText.Parse<RightsState>(RightsState).ToString(), facets.AppCount(Id),
                 facets.CategoriesOf(Id));
         }
+    }
+
+    private sealed class IconRow
+    {
+        public long Id { get; set; }
+        public string IconUrl { get; set; } = "";
+    }
+
+    /// <summary>The icons of applications <c>@ids</c>, only while they may be shown (<see cref="CatalogQueries.DisplayPublishable"/>).</summary>
+    internal static readonly string AppIconsSql =
+        $"SELECT a.Id, a.IconUrl FROM Applications a WHERE a.Id IN @ids AND a.IconUrl IS NOT NULL AND {CatalogQueries.DisplayPublishable("a")}";
+
+    /// <summary>Gives each row without an icon that of its first published application (<see cref="SourceFacets.IconApp"/>).
+    /// The icon is read here and not taken from the facets, which may be stale: an icon whose provider was since blocked
+    /// or made Unlisted must not be shown.</summary>
+    private static async Task FillIconsAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyCollection<Row> rows, SourceFacets facets, CancellationToken ct)
+    {
+        var without = rows.Where(r => r.IconUrl is null && facets.IconApp(r.Id) is not null).ToList();
+        if (without.Count == 0) return;
+        var ids = without.Select(r => facets.IconApp(r.Id)!.Value).Distinct().ToList();
+        var icons = (await c.QueryAsync<IconRow>(new CommandDefinition(AppIconsSql, new { ids }, tx, cancellationToken: ct)))
+            .ToDictionary(i => i.Id, i => i.IconUrl);
+        foreach (var r in without) r.IconUrl = icons.GetValueOrDefault(facets.IconApp(r.Id)!.Value);
     }
 
     /// <summary>What the summary counts need of one source.</summary>
@@ -208,6 +231,7 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
             SourceSort.ChangedDesc => PageCursor.Of(q.CursorSort, rows[^1].ChangedKey, rows[^1].Id),
             _ => PageCursor.Of(q.CursorSort, rows[^1].EntryCount, rows[^1].Id),
         }).Encode();
+        await FillIconsAsync(c, tx, rows, facets, ct);
         return new Page<SourceSummary>(rows.Select(r => r.ToSummary(facets)).ToList(), next, await CatalogQueries.RevisionAsync(c, tx, ct));
     }
 
@@ -230,6 +254,7 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         var rows = (await c.QueryAsync<Row>(new CommandDefinition(
                 $"SELECT {Columns} FROM Sources s WHERE s.Id IN @ids AND {PublishedFilter.Source("s")}", new { ids }, tx, cancellationToken: ct)))
             .ToDictionary(r => r.Id);
+        await FillIconsAsync(c, tx, rows.Values, facets, ct);
         var items = ids.Where(rows.ContainsKey).Select(id => rows[id].ToSummary(facets)).ToList();
         var next = more ? PageCursor.Of(q.CursorSort, (long)facets.AppCount(ids[^1]), ids[^1]).Encode() : null;
         return new Page<SourceSummary>(items, next, revision);
@@ -316,9 +341,9 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         return await catalog.ReadAsync(async (c, tx) =>
         {
             var r = await FindAsync(c, tx, id, ct);
-            return r is null
-                ? null
-                : new SourceDetail(r.ToSummary(facets), r.Website, EnumText.Parse<ActivityTier>(r.ActivityTier).ToString(), CatalogQueries.Utc(r.NextRunAt),
+            if (r is null) return null;
+            await FillIconsAsync(c, tx, [r], facets, ct);
+            return (SourceDetail?)new SourceDetail(r.ToSummary(facets), r.Website, EnumText.Parse<ActivityTier>(r.ActivityTier).ToString(), CatalogQueries.Utc(r.NextRunAt),
                     r.ConsecutiveFailures, CatalogQueries.Utc(r.CreatedAt));
         }, ct);
     }

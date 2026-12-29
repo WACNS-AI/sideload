@@ -21,15 +21,15 @@ public sealed class SourceFacets
     private readonly FrozenDictionary<long, IReadOnlyList<SourceCategoryCount>> _bySource;
     private readonly FrozenDictionary<long, int> _appCounts;
     private readonly FrozenDictionary<string, IReadOnlyList<long>> _byCategory;
-    private readonly FrozenDictionary<long, string> _appIcons;
+    private readonly FrozenDictionary<long, long> _iconApps;
 
     /// <param name="categories">Every known category (slug, name) in display order.</param>
     /// <param name="counts">Published applications per source and category slug; a pair may repeat (summed).</param>
-    /// <param name="appIcons">Icon of the first published application (lowest id) that has one, per source.</param>
+    /// <param name="iconApps">The first published application (lowest id) with an icon, per source.</param>
     public SourceFacets(IReadOnlyList<(string Slug, string Name)> categories, IEnumerable<(long SourceId, string Slug, int AppCount)> counts,
-        IReadOnlyDictionary<long, string>? appIcons = null)
+        IReadOnlyDictionary<long, long>? iconApps = null)
     {
-        _appIcons = (appIcons ?? new Dictionary<long, string>()).ToFrozenDictionary();
+        _iconApps = (iconApps ?? new Dictionary<long, long>()).ToFrozenDictionary();
         var totals = new Dictionary<(long SourceId, string Slug), int>();
         foreach (var (sourceId, slug, appCount) in counts)
         {
@@ -67,9 +67,10 @@ public sealed class SourceFacets
     /// <summary>Distinct published applications the source lists; 0 when it lists none (or is not public).</summary>
     public int AppCount(long sourceId) => _appCounts.GetValueOrDefault(sourceId);
 
-    /// <summary>The icon shown for a source that states none: that of its first published application with a public icon;
-    /// null when no application has one.</summary>
-    public string? AppIcon(long sourceId) => _appIcons.GetValueOrDefault(sourceId);
+    /// <summary>The application whose icon stands in for a source that states none: its first published one with a public
+    /// icon; null when there is none. Only the id is kept: this object can be older than the catalog, so whether the icon
+    /// may still be shown is decided when it is read (<see cref="SourceQueries"/>).</summary>
+    public long? IconApp(long sourceId) => _iconApps.TryGetValue(sourceId, out var id) ? id : null;
 
     /// <summary>The source's categories with at least one published application, in display order.</summary>
     public IReadOnlyList<SourceCategoryCount> CategoriesOf(long sourceId) => _bySource.GetValueOrDefault(sourceId, None);
@@ -101,12 +102,6 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
         public string Category { get; set; } = "";
         public long AppCount { get; set; }
         public long? IconAppId { get; set; }
-    }
-
-    private sealed class IconRow
-    {
-        public long Id { get; set; }
-        public string IconUrl { get; set; } = "";
     }
 
     private sealed class CategoryRow
@@ -158,10 +153,6 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
                 .Select(r => (r.Slug, r.Name))
                 .ToList();
             var iconApps = rows.Where(r => r.IconAppId is not null).GroupBy(r => r.SourceId).ToDictionary(g => g.Key, g => g.Min(r => r.IconAppId!.Value));
-            if (iconApps.Count == 0) return new SourceFacets(categories, counts);
-            var icons = (await c.QueryAsync<IconRow>(new CommandDefinition("SELECT Id, IconUrl FROM Applications WHERE Id IN @ids AND IconUrl IS NOT NULL",
-                new { ids = iconApps.Values.Distinct().ToList() }, tx, cancellationToken: ct))).ToDictionary(r => r.Id, r => r.IconUrl);
-            return new SourceFacets(categories, counts,
-                iconApps.Where(i => icons.ContainsKey(i.Value)).ToDictionary(i => i.Key, i => icons[i.Value]));
+            return new SourceFacets(categories, counts, iconApps);
         }, ct);
 }

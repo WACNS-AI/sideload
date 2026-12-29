@@ -114,6 +114,34 @@ public sealed class DiscoverySourcesApiTests(MySqlFixture db) : IClassFixture<My
     }
 
     [MySqlFact]
+    public async Task A_stand_in_icon_disappears_with_its_providers_rights_even_while_the_counts_are_old()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var provider = await _seed.SourceAsync($"Provider {t}", RightsState.Permitted);
+        var id = await _seed.SourceAsync($"Lister {t}", RightsState.Permitted);
+        var bundle = $"com.{t}.shared";
+        await _seed.ObserveAsync(provider, Listing(bundle, $"{t} Shared"));
+        await _seed.ObserveAsync(id, Listing(bundle, $"{t} Shared"));
+        await BumpRevisionAsync();
+
+        async Task<string?[]> IconsAsync() =>
+        [
+            Assert.Single((await GetAsync<Page<SourceSummary>>(client, $"/api/v1/sources?q=Lister {t}")).Items).IconUrl,
+            Assert.Single((await GetAsync<Page<SourceSummary>>(client, $"/api/v1/sources?q=Lister {t}&sort=AppsDesc")).Items).IconUrl,
+            (await GetAsync<SourceDetail>(client, $"/api/v1/sources/{id}")).Source.IconUrl,
+        ];
+
+        var icon = $"https://img.example.com/{bundle}.png";
+        Assert.Equal([icon, icon, icon], await IconsAsync());
+
+        // No revision bump: the counts read before are still the ones served.
+        await ExecAsync("UPDATE Sources SET RightsState = 'Unknown' WHERE Id = @provider", new { provider });
+        Assert.Equal([null, null, null], await IconsAsync());
+    }
+
+    [MySqlFact]
     public async Task A_source_that_was_never_fetched_says_so_and_lists_no_apps()
     {
         using var factory = new HostFactory(db);
