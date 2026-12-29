@@ -149,7 +149,7 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
                 try
                 {
                     var hopResult = UsesExits(uri) && await _exits!.AppliesToAsync(uri.Host, deadline.Token)
-                        ? await ProxiedHopAsync(uri, request, hop == 0, sw, deadline.Token)
+                        ? await ProxiedHopAsync(uri, request, hop == 0, sw, deadline.Token, ct)
                         : await HopAsync(_client, uri, request, hop == 0, sw, deadline.Token);
                     if (hopResult.Response is { } response) return response;
                     pendingRedirect = (canonical, hopResult.RedirectStatus);
@@ -228,9 +228,12 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
     /// The hop over the exits (<see cref="IOutboundExits"/>): an exit that is rate limited or fails rests, and the next
     /// one is tried, up to <see cref="ProxyOptions.MaxAttempts"/>. A failing proxy says nothing about the upstream, so
     /// when no try reached it the result is one of <see cref="FetchErrorCodes.IsLocal"/>. A 403, 429 or 451 through a
-    /// proxy may be about the proxy's address, so it is never a permanent failure of the source.
+    /// proxy may be about the proxy's address, so it is never a permanent failure of the source. <paramref name="ct"/> is
+    /// the fetch deadline; when it ends during or after a failing proxy, the proxy is to blame, not the source. Only
+    /// <paramref name="caller"/> stops the fetch itself.
     /// </summary>
-    private async Task<Hop> ProxiedHopAsync(Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct)
+    private async Task<Hop> ProxiedHopAsync(Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct,
+        CancellationToken caller)
     {
         // The proxy resolves the name itself; check it here too, so a source cannot name an internal destination.
         await ProxyConnections.PublicAddressesAsync(uri.Host, _o.AllowPrivateHosts, ct);
@@ -238,7 +241,7 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         var tried = new HashSet<string>(StringComparer.Ordinal);
         FetchResponse? refused = null;
         string? exitError = null;
-        while (tried.Count < Math.Max(1, o.MaxAttempts) && _exits!.Next(uri.Host, tried) is { } exit)
+        while (!ct.IsCancellationRequested && tried.Count < Math.Max(1, o.MaxAttempts) && _exits!.Next(uri.Host, tried) is { } exit)
         {
             tried.Add(exit.Key);
             if (exit.Token is not null)
@@ -261,7 +264,16 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
             if (!exit.IsProxy)
             {
                 // Errors of the direct connection are about the upstream: they are reported like any other fetch.
-                var direct = await HopAsync(_client, uri, request, conditional, sw, ct);
+                Hop direct;
+                try
+                {
+                    direct = await HopAsync(_client, uri, request, conditional, sw, ct);
+                }
+                catch (OperationCanceledException) when (!caller.IsCancellationRequested && exitError is not null)
+                {
+                    break; // a failing proxy used up the time
+                }
+
                 if (direct.Response is not { } r || !IsRefusal(r) || r.Permanent)
                 {
                     _exits.Succeeded(exit, uri.Host);
@@ -287,12 +299,12 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
                 _exits.Refused(exit, uri.Host, Describe(r), r.RetryAfter);
                 refused = r with { Permanent = false };
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested)
             {
-                exitError = $"No complete answer within {o.AttemptSeconds} s";
+                exitError = "No complete answer in time";
                 _exits.Failed(exit, exitError);
             }
-            catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or BlockedDestinationException && !ct.IsCancellationRequested)
+            catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or BlockedDestinationException && !caller.IsCancellationRequested)
             {
                 exitError = ProxyChecker.Describe(ex);
                 _exits.Failed(exit, exitError);

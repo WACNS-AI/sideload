@@ -134,6 +134,41 @@ public sealed class SafeFetcherProxyTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_proxy_that_uses_up_the_fetch_deadline_is_to_blame_not_the_source(bool thenDirect)
+    {
+        await using var hangs = new LoopbackHttpServer((_, _, _) => Task.Delay(TimeSpan.FromSeconds(6)));
+        await using var upstream = new LoopbackHttpServer((_, _, _) => Task.Delay(TimeSpan.FromSeconds(6)));
+        _options.AttemptSeconds = thenDirect ? 1 : 15;
+        _options.UseDirect = thenDirect;
+        var (fetcher, exits) = Build(Proxy(hangs));
+        using var _ = fetcher;
+        using var __ = exits;
+        await exits.AppliesToAsync("127.0.0.1", CancellationToken.None);
+        if (thenDirect) exits.Next("127.0.0.1", new HashSet<string>()); // direct had its turn: the proxy is next
+
+        var r = await fetcher.GetAsync(Request(upstream.Url("/repo.json")) with { Deadline = TimeSpan.FromSeconds(2) }, CancellationToken.None);
+
+        Assert.Equal(FetchErrorCodes.ProxyError, r.ErrorCode);
+        Assert.NotNull(exits.Status("proxy:1").RestingUntil);
+        Assert.Null(exits.Status("direct").RestingUntil);
+    }
+
+    [Fact]
+    public async Task A_caller_that_cancels_gets_a_cancellation_and_the_proxy_is_not_blamed()
+    {
+        await using var hangs = new LoopbackHttpServer((_, _, _) => Task.Delay(TimeSpan.FromSeconds(6)));
+        var (fetcher, exits) = Build(Proxy(hangs));
+        using var _ = fetcher;
+        using var __ = exits;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fetcher.GetAsync(Request("http://127.0.0.1:9/a"), cts.Token));
+        Assert.Null(exits.Status("proxy:1").RestingUntil);
+    }
+
+    [Theory]
     [InlineData("http://10.0.0.1:8080")]
     [InlineData("socks5://169.254.169.254:1080")]
     public async Task A_proxy_on_a_private_address_is_never_contacted(string proxy)
