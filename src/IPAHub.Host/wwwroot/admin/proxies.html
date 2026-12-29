@@ -58,11 +58,9 @@
       <p class="ih-page-lead">GitHub allows 60 requests per hour without a token and 5,000 with one. Fetches of GitHub&rsquo;s API use a stored token first; then the proxies and the server&rsquo;s own connection take turns for the listed hosts. A connection that is rate limited or fails rests, and the next one is tried. Tokens and logins are stored encrypted and are never shown again. The hosts and limits are under <a href="/admin/settings.html">Settings</a>, group Proxies.</p>
       <div id="proxy-note"></div>
       <section class="ih-section" aria-labelledby="h-tokens">
-        <div class="d-flex align-items-center gap-2 mb-2">
-          <h2 id="h-tokens" class="mb-0">GitHub tokens</h2>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-add-token" hidden><i data-lucide="plus"></i> Add token</button>
-        </div>
+        <h2 id="h-tokens">GitHub tokens</h2>
         <div id="token-list"></div>
+        <button type="button" class="btn btn-primary btn-sm mt-2" id="btn-add-token" hidden><i data-lucide="plus"></i> Add token</button>
         <details class="ih-details mt-2">
           <summary>How to create a token</summary>
           <ol>
