@@ -45,7 +45,8 @@ public sealed class FetcherOptions
 ///   exactly that size, so a fetch holds the compressed bytes plus one copy of the document, never a growing buffer
 ///   plus its copy. A leading UTF-8 BOM is dropped while reading (uncompressed) or decoding (compressed), never by
 ///   copying the document.
-/// - No cookies, no credentials, no Authorization headers are ever sent.
+/// - No cookies and no credentials are ever sent, except a stored GitHub token to GitHub's API itself: it belongs to the
+///   one request (<see cref="OutboundExit.Token"/>), so a redirect to another host never carries it.
 /// - Fetches of the hosts listed in <see cref="ProxyOptions.Hosts"/> may go through the owner's proxies
 ///   (<see cref="IOutboundExits"/>); the same checks, caps and redirect rules apply. Link probes are always direct.
 /// - Query strings are redacted from logs.
@@ -218,7 +219,7 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         public static implicit operator Hop(FetchResponse response) => new(response, null, 0);
     }
 
-    /// <summary>Only TLS destinations go through a proxy: plain http would let the proxy read and change the document
+    /// <summary>Only TLS destinations use a proxy or token: plain http would let others read or change what is sent
     /// (test hosts in <see cref="FetcherOptions.AllowPrivateHosts"/> aside).</summary>
     private bool UsesExits(Uri uri) =>
         _exits is not null && (uri.Scheme == Uri.UriSchemeHttps || _o.AllowPrivateHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase));
@@ -236,10 +237,27 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         var o = _proxyOptions?.CurrentValue ?? new ProxyOptions();
         var tried = new HashSet<string>(StringComparer.Ordinal);
         FetchResponse? refused = null;
-        string? proxyError = null;
+        string? exitError = null;
         while (tried.Count < Math.Max(1, o.MaxAttempts) && _exits!.Next(uri.Host, tried) is { } exit)
         {
             tried.Add(exit.Key);
+            if (exit.Token is not null)
+            {
+                var hop = await HopAsync(_client, uri, request, conditional, sw, ct, exit.Token);
+                if (hop.Response is not { HttpStatus: 401 or 403 or 429 or 451 } r)
+                {
+                    _exits.Succeeded(exit, uri.Host);
+                    return hop;
+                }
+
+                if (r.HttpStatus == 401) _exits.Failed(exit, exitError = "GitHub refused the token (HTTP 401)");
+                else if (!r.Permanent) _exits.Refused(exit, uri.Host, Describe(r), r.RetryAfter);
+                // Not a limit: this document is refused to this token (an organization's rule); it may be open without it.
+                else _exits.Succeeded(exit, uri.Host);
+                if (r.HttpStatus != 401) refused = r with { Permanent = false };
+                continue;
+            }
+
             if (!exit.IsProxy)
             {
                 // Errors of the direct connection are about the upstream: they are reported like any other fetch.
@@ -271,21 +289,21 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                proxyError = $"No complete answer within {o.AttemptSeconds} s";
-                _exits.Failed(exit, proxyError);
+                exitError = $"No complete answer within {o.AttemptSeconds} s";
+                _exits.Failed(exit, exitError);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or BlockedDestinationException && !ct.IsCancellationRequested)
             {
-                proxyError = ProxyChecker.Describe(ex);
-                _exits.Failed(exit, proxyError);
+                exitError = ProxyChecker.Describe(ex);
+                _exits.Failed(exit, exitError);
             }
         }
 
         var readyIn = _exits!.ReadyIn(uri.Host);
         // Another exit may be ready long before the refused one: come back for that one.
         if (refused is not null) return refused with { RetryAfter = readyIn };
-        return proxyError is not null
-            ? Fail(sw, FetchErrorCodes.ProxyError, $"No proxy worked ({tried.Count} tried): {proxyError}.", retryAfter: readyIn)
+        return exitError is not null
+            ? Fail(sw, FetchErrorCodes.ProxyError, $"No connection worked ({tried.Count} tried): {exitError}.", retryAfter: readyIn)
             : Fail(sw, FetchErrorCodes.ExitsResting, "Every connection for this host is resting after a rate limit or an error; the upstream was not contacted.",
                 retryAfter: readyIn);
     }
@@ -294,9 +312,11 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
 
     private static string Describe(FetchResponse r) => r.ErrorCode == FetchErrorCodes.RateLimited ? "Rate limited (HTTP 403)" : $"HTTP {r.HttpStatus}";
 
-    private async Task<Hop> HopAsync(HttpClient client, Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct)
+    private async Task<Hop> HopAsync(HttpClient client, Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct,
+        string? token = null)
     {
         using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (token is not null) msg.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
         msg.Headers.AcceptEncoding.ParseAdd("gzip");
         msg.Headers.AcceptEncoding.ParseAdd("br");

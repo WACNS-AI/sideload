@@ -4,7 +4,7 @@ using System.Net.Sockets;
 namespace IPAHub.Infrastructure.Http.Proxies;
 
 /// <summary>
-/// The only place that opens connections to a proxy. Like the direct connection of <see cref="SafeFetcher"/>, DNS is
+/// The only place that opens connections to a proxy, and to GitHub for a token check. Like the direct connection of <see cref="SafeFetcher"/>, DNS is
 /// resolved here and the socket connects only to a public address that was checked (<see cref="NetworkGuard"/>), so a
 /// proxy entry cannot be used to reach the server's own network. The proxy resolves the destination itself; TLS to an
 /// https destination runs end to end through the tunnel, so the proxy sees the host name but not the request.
@@ -14,12 +14,13 @@ internal static class ProxyConnections
     /// <summary>Connections are renewed this often, so a rotating proxy hands out fresh addresses.</summary>
     private static readonly TimeSpan ConnectionLifetime = TimeSpan.FromMinutes(2);
 
-    public static HttpClient CreateClient(OutboundProxy proxy, FetcherOptions options, TimeSpan? connectTimeout = null)
+    /// <param name="proxy">Null for a direct connection.</param>
+    public static HttpClient CreateClient(OutboundProxy? proxy, FetcherOptions options, TimeSpan? connectTimeout = null)
     {
         var client = new HttpClient(new SocketsHttpHandler
         {
-            Proxy = proxy.ToWebProxy(),
-            UseProxy = true,
+            Proxy = proxy?.ToWebProxy(),
+            UseProxy = proxy is not null,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             UseCookies = false,

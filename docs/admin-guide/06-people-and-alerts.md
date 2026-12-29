@@ -393,7 +393,7 @@ log."
 
 | Role | Help text in the dialog | What it allows |
 |---|---|---|
-| **Owner** | Everything, including users, API keys, settings, notification channels, proxies and restarts. | Every page and action. |
+| **Owner** | Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens and restarts. | Every page and action. |
 | **Operator** | Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas. | Everything except the Owner-only areas. |
 | **Moderator** | Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys. | Catalog moderation and reports, plus viewing the other pages their role includes. |
 | **Auditor** | Read-only access to the admin pages, except Catalog and Users and API keys. | Looking only, on the pages their role includes (not Catalog, not Users and API keys). |

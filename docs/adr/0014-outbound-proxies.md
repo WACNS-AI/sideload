@@ -1,4 +1,4 @@
-# ADR 0014: Outbound proxies for chosen upstream hosts
+# ADR 0014: Outbound proxies for chosen upstream hosts, and GitHub tokens
 
 - Status: accepted
 - Date: 2026-12-29
@@ -21,6 +21,10 @@ owner asked for a proxy list like the one in their other project: import, check,
 - `exits_resting` and `proxy_error` are local failures, like `local_queue_timeout`: they do not count against a source.
 - Refusals through a proxy are never permanent, because they may be about the proxy's address.
 - Link probes stay direct: they are many, go to other hosts, and must describe what a visitor's own download would do.
+
+- GitHub tokens are one more kind of connection in `OutboundExits`: preferred for `api.github.com`, bound to that host in
+  code, sent over the server's own connection. A 401 rests the token; a 403 that is not a limit tries the next
+  connection without blaming the token. Only tokens without scopes and without private access are accepted.
 
 ## Consequences
 

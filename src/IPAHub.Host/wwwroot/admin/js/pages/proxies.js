@@ -1,4 +1,5 @@
-/* Admin proxies: the outbound proxies that source fetches take turns with (routes under C.proxyRoutes.proxies). Every
+/* Admin proxies and tokens: the GitHub tokens (C.gitHubTokenRoutes.tokens) and the outbound proxies that source fetches
+   take turns with (C.proxyRoutes.proxies). A token is write-only like a login: its field is emptied when the dialog closes. Every
    admin role sees the list; every change is Owner only (the server enforces it regardless). A proxy's login is write-only:
    the server returns only hasLogin, and the import text is emptied when its dialog closes. Import, check and prune run in
    the background on the server; while one runs the page polls its progress. */
@@ -7,6 +8,8 @@
   var h = IH.h;
   var C = IH.C;
   var path = C.proxyRoutes.proxies;
+  var tokensPath = C.gitHubTokenRoutes.tokens;
+  var tokenShape = new RegExp(C.gitHubTokenPattern);
   var pollMs = 1500;
 
   var runNames = { 'import': 'Adding proxies', check: 'Checking all proxies', prune: 'Removing proxies that do not work' };
@@ -81,13 +84,13 @@
       var timer = null;
       var filter = IH.byId('proxy-filter');
       if (!canEdit) {
-        IH.replace(IH.byId('proxy-note'), h('p', { 'class': 'alert alert-info', role: 'note', text: 'Only owners can add, check or remove proxies. You can view them.' }));
+        IH.replace(IH.byId('proxy-note'), h('p', { 'class': 'alert alert-info', role: 'note', text: 'Only owners can add, check or remove tokens and proxies. You can view them.' }));
       }
       IH.byId('owner-actions').hidden = !canEdit;
 
       var list = IH.listView({
         container: IH.byId('proxy-list'),
-        emptyText: 'No proxies yet. Every fetch uses the server\'s own connection.',
+        emptyText: 'No proxies yet.',
         filter: function (p) {
           if (filter.value === 'working') return p.checkOk === true && p.loginReadable;
           if (filter.value === 'failed') return p.checkOk === false || !p.loginReadable;
@@ -230,11 +233,84 @@
         }).then(function (r) { if (r) { IH.flash(p.label + ' removed.'); list.reload(); } });
       }
 
+      // ------------------------------------------------ GitHub tokens
+
+      IH.byId('btn-add-token').hidden = !canEdit;
+      var tokens = IH.listView({
+        container: IH.byId('token-list'),
+        emptyText: 'No GitHub token yet.',
+        fetch: function () { return IH.api('GET', tokensPath); },
+        render: function (items) {
+          var columns = [
+            { header: 'Token', rowHeader: true, className: 'ih-cell-wrap', render: function (t) { return h('div', null, t.name, h('div', { 'class': 'small ih-muted' }, h('code', { text: t.hint }))); } },
+            { header: 'Last check', className: 'ih-cell-wrap', render: function (t) {
+              if (!t.readable) return h('div', null, statusBadge('danger', 'Not readable'), h('div', { 'class': 'small ih-muted', text: 'Not used. Remove this token and add it again.' }));
+              return h('div', null, statusBadge(t.checkOk ? 'success' : 'danger', t.checkOk ? 'Working' : 'Not used'),
+                h('div', { 'class': 'small', text: t.checkMessage }), h('div', { 'class': 'small ih-muted' }, IH.fmtDate(t.checkedAt)));
+            } },
+            { header: 'Use', className: 'ih-cell-wrap', render: function (t) { return usageCell(t.usage); } },
+            { header: 'Added', render: function (t) { return IH.fmtDate(t.createdAt); } }
+          ];
+          if (canEdit) {
+            columns.push({ header: 'Actions', className: 'ih-col-actions', render: function (t) {
+              return h('div', { 'class': 'ih-row-actions' },
+                t.readable ? IH.button('Check…', { icon: 'ListChecks', ariaLabel: 'Check ' + t.name, onClick: function () { checkToken(t); } }) : null,
+                IH.button('Remove…', { icon: 'Trash2', variant: 'btn-outline-danger', ariaLabel: 'Remove ' + t.name, onClick: function () { removeToken(t); } }));
+            } });
+          }
+          return IH.dataTable({ caption: 'GitHub tokens', columns: columns, rows: items });
+        }
+      });
+
+      function tokenPath(t) { return tokensPath + '/' + encodeURIComponent(String(t.id)); }
+
+      function addToken() {
+        IH.formDialog({
+          title: 'Add a GitHub token',
+          intro: 'The token is checked with GitHub first. It is sent only to api.github.com.',
+          fields: [
+            { name: 'name', label: 'Name', required: true, maxLength: C.gitHubTokenNameMaxLength, help: 'Shown only in this admin, for example "Sideload public read".' },
+            { name: 'token', label: 'Token', type: 'password', required: true, autocomplete: 'new-password', spellcheck: false, mono: true, maxLength: C.gitHubTokenMaxLength,
+              placeholder: 'github_pat_…', help: 'Stored encrypted and never shown again.',
+              validate: function (v, all) {
+                if (!tokenShape.test(v)) return 'This does not look like a GitHub token: it starts with github_pat_ or ghp_.';
+                return [all.reason, all.name].some(function (t) { return String(t || '').indexOf(v) >= 0; }) ? 'Do not put the token into the name or the reason.' : null;
+              } }
+          ],
+          submitLabel: 'Check and add',
+          onHidden: function (ctx) { ctx.field('token').control.value = ''; },
+          onSubmit: function (v) { return IH.api('POST', tokensPath, { body: { name: v.name, token: v.token, reason: v.reason } }); }
+        }).then(function (r) { if (r) { IH.flash('Token ' + r.name + ' added.'); tokens.reload(); } });
+      }
+
+      function checkToken(t) {
+        IH.confirmAction({
+          title: 'Check ' + t.name,
+          what: 'GitHub is asked whether the token still works and has no private access. If not, it is no longer used.',
+          confirmLabel: 'Check token',
+          danger: false,
+          onConfirm: function (v) { return IH.api('POST', tokenPath(t) + '/check', { body: { reason: v.reason } }); }
+        }).then(function (r) { if (r) tokens.reload(); });
+      }
+
+      function removeToken(t) {
+        IH.confirmAction({
+          title: 'Remove ' + t.name,
+          what: 'The token ' + t.name + ' is removed from Sideload.',
+          consequence: 'It stays valid on GitHub until you revoke it there or it expires.',
+          confirmLabel: 'Remove token',
+          onConfirm: function (v) { return IH.api('DELETE', tokenPath(t), { query: { reason: v.reason } }); }
+        }).then(function (r) { if (r) { IH.flash(t.name + ' removed.'); tokens.reload(); } });
+      }
+
+      $('#btn-add-token').on('click', addToken);
+      tokens.reload();
+
       $('#btn-import').on('click', add);
       $('#btn-check').on('click', checkAll);
       $('#btn-prune').on('click', prune);
       $('#btn-clear').on('click', clearAll);
-      $('#btn-refresh').on('click', function () { list.reload(); });
+      $('#btn-refresh').on('click', function () { tokens.reload(); list.reload(); });
       $(filter).on('change', function () { list.redraw(); });
       list.reload();
     }

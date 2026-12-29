@@ -16,4 +16,13 @@ public partial class AdminContractParityTests
         Assert.Equal(ProxyLimits.ImportTextMax, JsInt("proxyImportTextMaxLength"));
         Assert.Equal(ProxyLimits.ImportUrlsMax, JsInt("proxyImportUrlsMax"));
     }
+
+    [Fact]
+    public void GitHub_token_values_equal_the_server_rules()
+    {
+        Assert.Equal("/admin/github-tokens", JsString("tokens"));
+        Assert.Equal(GitHubTokenLimits.Pattern, JsRegex("gitHubTokenPattern").ToString());
+        Assert.Equal(GitHubTokenLimits.NameMax, JsInt("gitHubTokenNameMaxLength"));
+        Assert.Equal(GitHubTokenLimits.TokenMax, JsInt("gitHubTokenMaxLength"));
+    }
 }

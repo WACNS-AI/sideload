@@ -66,6 +66,7 @@ public sealed class OutboundExitsTests
     {
         using var exits = await Exits("a.example:1");
         _options.UseDirect = false;
+        _options.Hosts = Host + ",other.example";
         var proxy = exits.Next(Host, None)!;
         foreach (var minutes in new[] { 5, 10, 20, 40, 60, 60 })
         {

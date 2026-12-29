@@ -18,6 +18,8 @@ public static class AdminServiceCollectionExtensions
         services.TryAddScoped<AdminOperationsService>();
         services.TryAddSingleton<IProxyChecker, ProxyChecker>();
         services.TryAddSingleton<AdminProxyService>();
+        services.TryAddSingleton<IGitHubTokenChecker, GitHubTokenChecker>();
+        services.TryAddScoped<AdminGitHubTokenService>();
         return services;
     }
 }

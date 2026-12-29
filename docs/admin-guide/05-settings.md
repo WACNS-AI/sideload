@@ -378,8 +378,8 @@ and may not contain line breaks or control characters.
 
 #### Proxies (10)
 
-The proxies themselves are managed on the **Proxies** page ([section 4](04-operations.md#proxies)). Without a stored
-proxy these settings have no effect.
+The proxies themselves are managed on the **Proxies and tokens** page ([section 4](04-operations.md#proxies-and-tokens)). Without a stored
+proxy only the attempts and rest settings matter, for GitHub tokens.
 
 | Label | Key | Default | Allowed values | Applies | What it means |
 |---|---|---|---|---|---|

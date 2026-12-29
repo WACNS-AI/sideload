@@ -1,4 +1,4 @@
-# 4. Operations: Publications, Jobs, Incidents, Backups, Proxies
+# 4. Operations: Publications, Jobs, Incidents, Backups, Proxies and tokens
 
 This section covers the five pages that show how Sideload runs day to day:
 
@@ -8,7 +8,7 @@ This section covers the five pages that show how Sideload runs day to day:
 | Jobs | **Jobs** | The background work queue: fetches, discovery, publication, link checks and more. Retry or cancel a job. |
 | Incidents | **Incidents** | Problems found by the health checks. They open and close by themselves; you can also close one by hand. |
 | Backups | **Backups** | Read-only history of database backups and restore tests. Restoring is done on the server, not here. |
-| Proxies | **Proxies** | Outbound proxies that source fetches of chosen hosts take turns with. |
+| Proxies and tokens | **Proxies and tokens** | GitHub tokens, and outbound proxies that source fetches of chosen hosts take turns with. |
 
 ## Who can see and use these pages
 
@@ -20,7 +20,7 @@ All five pages are visible to every admin role. The buttons that change somethin
 | **Generate now**, **Roll back…**, **Resume automatic publishing…** | Yes | Yes | No | No | `admin.publish` |
 | **Retry…** and **Cancel…** a job | Yes | Yes | No | No | `admin.operate` |
 | **Resolve…** an incident | Yes | Yes | No | No | `admin.operate` |
-| **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** on **Proxies** | Yes | No | No | No | none |
+| **Add token**, **Check…**, **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** on **Proxies and tokens** | Yes | No | No | No | none |
 | Anything on **Backups** | There are no actions on this page for any role. | | | | |
 
 An API key's scope grants exactly one capability. A key with only `admin.publish` can generate and roll back publications, but it cannot retry jobs or resolve incidents; a key with only `admin.operate` cannot generate or roll back. Tick each scope the key needs.
@@ -541,14 +541,28 @@ Not possible here. Follow `../runbooks.md`, section "Database failure / restore"
 
 ---
 
-## Proxies
+## Proxies and tokens
 
-### What it is for
+### GitHub tokens
+
+GitHub's API answers 60 requests per hour from one address without a token, and 5,000 per hour with one. **For GitHub, a token is the recommended way**: one is enough, and no proxy is needed. The limit counts per GitHub account, so a second token of the same account does not raise it.
+
+| Button (Owner only) | What it does |
+|---|---|
+| **Add token** | Asks for a name and the token, checks it with GitHub, and stores it encrypted. At most 10. Audit action `github-token.add`. |
+| **Check…** | Checks it again, for example after you changed it on GitHub. If it fails it stays in the list but is not used. Audit action `github-token.check`. |
+| **Remove…** | Removes it from Sideload. It stays valid on GitHub until you revoke it there. Audit action `github-token.remove`. |
+
+To create one: GitHub › Settings › Developer settings › Personal access tokens › Fine-grained tokens. Choose **Public repositories** and add no permissions. A classic token works only without any scope. A token that can read private repositories is refused, because what Sideload fetches can become public.
+
+The token is sent only to `api.github.com`, over the server's own connection, never through a proxy and never along a redirect to another host. Fetches there use the tokens first. If GitHub refuses one or its limit is used up, it rests and the fetch goes on with the server's own connection and the proxies.
+
+### What the proxies are for
 
 Some services limit how many requests one address may make. GitHub's API, for example, answers at most 60 requests per hour from one address without a sign-in, and Sideload's GitHub sources share that. With proxies stored here, fetches of the listed hosts take turns between the proxies and the server's own connection.
 
 - Only hosts in the setting **Hosts that use proxies** (default `api.github.com`) are affected. Everything else, and every download-link check, stays direct.
-- Without a stored proxy nothing changes: every fetch uses the server's own connection.
+- Without a stored proxy, every fetch uses the server's own connection.
 - **Before you use this, check the terms of the service you fetch from.** Using several addresses to get past a rate limit can break them. Fetching less often (a source's own poll interval, section 2) has no such risk.
 
 ### How a connection is chosen

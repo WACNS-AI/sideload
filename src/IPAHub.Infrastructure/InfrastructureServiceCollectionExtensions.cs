@@ -45,6 +45,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<OutboundProxyStore>();
         services.AddSingleton<IOutboundProxyStore>(sp => sp.GetRequiredService<OutboundProxyStore>());
+        services.AddSingleton<GitHubTokenStore>();
+        services.AddSingleton<IGitHubTokenStore>(sp => sp.GetRequiredService<GitHubTokenStore>());
         services.AddSingleton<OutboundExits>();
         services.AddSingleton<IOutboundExits>(sp => sp.GetRequiredService<OutboundExits>());
         services.AddSingleton<ISafeFetcher, SafeFetcher>();

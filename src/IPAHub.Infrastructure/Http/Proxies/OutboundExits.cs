@@ -3,12 +3,16 @@ using Microsoft.Extensions.Options;
 
 namespace IPAHub.Infrastructure.Http.Proxies;
 
-/// <summary>One way out to an upstream: the server's own connection (<see cref="Client"/> null) or a proxy.</summary>
-public sealed record OutboundExit(string Key, string Label, HttpClient? Client)
+/// <summary>One way out to an upstream: a proxy (<see cref="Client"/>), or the server's own connection, with a GitHub token
+/// (<see cref="Token"/>) or without.</summary>
+public sealed record OutboundExit(string Key, string Label, HttpClient? Client, string? Token = null)
 {
     public static readonly OutboundExit Direct = new("direct", "Direct connection", null);
 
     public bool IsProxy => Client is not null;
+
+    /// <summary>Never prints the token.</summary>
+    public override string ToString() => Label;
 }
 
 /// <summary>What the admin page shows about one exit. In memory only: a restart clears it.</summary>
@@ -16,10 +20,11 @@ public sealed record ExitStatus(DateTimeOffset? RestingUntil, long Calls, long P
 
 public interface IOutboundExits
 {
-    /// <summary>True when fetches of this host go through the exits (it is on the list and a usable proxy is stored).</summary>
+    /// <summary>True when fetches of this host go through the exits (it is on the list and a
+    /// usable proxy is stored, or it is GitHub's API and a usable token is stored).</summary>
     Task<bool> AppliesToAsync(string host, CancellationToken ct);
 
-    /// <summary>The next exit for the host that is not resting and not in <paramref name="tried"/>: the one with the
+    /// <summary>The next exit for the host that is not resting and not in <paramref name="tried"/>: tokens first, then the one with the
     /// fewest problems in a row, in turn among equals. Null when there is none.</summary>
     OutboundExit? Next(string host, IReadOnlySet<string> tried);
 
@@ -29,7 +34,7 @@ public interface IOutboundExits
     /// <summary>The host turned this exit away (rate limit or refusal): it rests for that host only.</summary>
     void Refused(OutboundExit exit, string host, string message, TimeSpan? retryAfter);
 
-    /// <summary>The proxy itself failed (no connection, refused login, timeout): it rests for every host.</summary>
+    /// <summary>The proxy or token itself failed (no connection, refused login, timeout): it rests for every host.</summary>
     void Failed(OutboundExit exit, string message);
 
     /// <summary>Time until an exit is ready for the host; null when one is ready now.</summary>
@@ -37,7 +42,7 @@ public interface IOutboundExits
 }
 
 /// <summary>
-/// The stored proxies and the server's own connection, each with its own connection pool and rests. The list is
+/// The stored GitHub tokens, the stored proxies and the server's own connection, each with its own connection pool and rests. The list is
 /// reloaded after a change and at least every <see cref="ReloadEvery"/>; when the database cannot be read the last list
 /// stays in use.
 /// </summary>
@@ -46,8 +51,11 @@ public sealed class OutboundExits(
     IOptionsMonitor<ProxyOptions> options,
     IOptions<FetcherOptions> fetcher,
     TimeProvider clock,
-    ILogger<OutboundExits> log) : IOutboundExits, IDisposable
+    ILogger<OutboundExits> log,
+    IGitHubTokenStore? tokenStore = null) : IOutboundExits, IDisposable
 {
+    /// <summary>The only host a token is ever sent to.</summary>
+    public const string GitHubHost = "api.github.com";
     public static readonly TimeSpan ReloadEvery = TimeSpan.FromMinutes(1);
     /// <summary>A removed proxy's connections stay open this long, so fetches in flight can finish.</summary>
     private static readonly TimeSpan DisposeAfter = TimeSpan.FromMinutes(10);
@@ -69,20 +77,30 @@ public sealed class OutboundExits(
     private readonly Dictionary<string, State> _state = new(StringComparer.Ordinal);
     private readonly List<(HttpClient Client, DateTimeOffset At)> _retired = [];
     private Dictionary<string, (string Canonical, OutboundExit Exit)> _proxies = new(StringComparer.Ordinal);
-    private long _loadedVersion = -1;
+    private List<OutboundExit> _tokens = [];
+    private (long Proxies, long Tokens) _loadedVersion = (-1, -1);
     private DateTimeOffset _loadedAt;
     private int _next;
 
     public static string KeyOf(long proxyId) => "proxy:" + proxyId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    public static string TokenKeyOf(long tokenId) => "token:" + tokenId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private (long Proxies, long Tokens) CurrentVersion => (store.Version, tokenStore?.Version ?? 0);
+
+    private bool IsListed(string host) => options.CurrentValue.HostList().Contains(host, StringComparer.OrdinalIgnoreCase);
+
+    private static bool IsGitHub(string host) => host.Equals(GitHubHost, StringComparison.OrdinalIgnoreCase);
+
     public async Task<bool> AppliesToAsync(string host, CancellationToken ct)
     {
-        if (!options.CurrentValue.HostList().Contains(host, StringComparer.OrdinalIgnoreCase)) return false;
+        var listed = IsListed(host);
+        if (!listed && !IsGitHub(host)) return false;
         await LoadAsync(ct);
-        lock (_gate) return _proxies.Count > 0;
+        lock (_gate) return (listed && _proxies.Count > 0) || (IsGitHub(host) && _tokens.Count > 0);
     }
 
-    private bool Fresh() => _loadedVersion == store.Version && clock.GetUtcNow() - _loadedAt < ReloadEvery;
+    private bool Fresh() => _loadedVersion == CurrentVersion && clock.GetUtcNow() - _loadedAt < ReloadEvery;
 
     private async Task LoadAsync(CancellationToken ct)
     {
@@ -93,22 +111,28 @@ public sealed class OutboundExits(
         {
             lock (_gate)
                 if (Fresh()) return;
-            var version = store.Version;
+            var version = CurrentVersion;
             IReadOnlyList<StoredProxy>? rows = null;
+            IReadOnlyList<StoredGitHubToken> tokens = [];
             try
             {
+                if (tokenStore is not null) tokens = await tokenStore.ListAsync(ct);
                 rows = await store.ListAsync(ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                log.LogWarning("The outbound proxy list could not be read ({Error}); the last list stays in use", ex.GetType().Name);
+                log.LogWarning("The outbound proxies and tokens could not be read ({Error}); the last ones stay in use", ex.GetType().Name);
             }
 
             lock (_gate)
             {
                 _loadedVersion = version;
                 _loadedAt = clock.GetUtcNow();
-                if (rows is not null) Apply(rows);
+                if (rows is not null)
+                {
+                    Apply(rows);
+                    ApplyTokens(tokens);
+                }
             }
         }
         finally
@@ -147,11 +171,22 @@ public sealed class OutboundExits(
         _proxies = next;
     }
 
-    /// <summary>Callers hold the lock.</summary>
-    private List<OutboundExit> All()
+    /// <summary>A token whose last check failed is not used. Callers hold the lock.</summary>
+    private void ApplyTokens(IReadOnlyList<StoredGitHubToken> rows)
     {
-        var all = _proxies.Values.Select(p => p.Exit).ToList();
-        if (options.CurrentValue.UseDirect || all.Count == 0) all.Insert(0, OutboundExit.Direct);
+        var next = rows.Where(t => t.Token is not null && t.Check.Ok).Select(t => new OutboundExit(TokenKeyOf(t.Id), t.Name, null, t.Token)).ToList();
+        foreach (var gone in _tokens.Where(old => next.All(t => t.Key != old.Key))) _state.Remove(gone.Key);
+        _tokens = next;
+    }
+
+    /// <summary>The exits for the host, tokens first. Callers hold the lock.</summary>
+    private List<OutboundExit> All(string host)
+    {
+        var all = new List<OutboundExit>();
+        if (IsGitHub(host)) all.AddRange(_tokens);
+        var proxies = IsListed(host) ? _proxies.Values.Select(p => p.Exit).ToList() : [];
+        if (options.CurrentValue.UseDirect || proxies.Count == 0) all.Add(OutboundExit.Direct);
+        all.AddRange(proxies);
         return all;
     }
 
@@ -159,14 +194,14 @@ public sealed class OutboundExits(
     {
         lock (_gate)
         {
-            var all = All();
+            var all = All(host);
             var now = clock.GetUtcNow();
             var best = -1;
             for (var i = 0; i < all.Count; i++)
             {
                 var index = (_next + i) % all.Count;
                 if (tried.Contains(all[index].Key) || RestingUntil(all[index], host) > now) continue;
-                if (best < 0 || InARow(all[index]) < InARow(all[best])) best = index;
+                if (best < 0 || Rank(all[index]).CompareTo(Rank(all[best])) < 0) best = index;
             }
 
             if (best < 0) return null;
@@ -211,7 +246,7 @@ public sealed class OutboundExits(
         lock (_gate)
         {
             var now = clock.GetUtcNow();
-            var first = All().Select(e => RestingUntil(e, host)).Min();
+            var first = All(host).Select(e => RestingUntil(e, host)).Min();
             return first > now ? first - now : null;
         }
     }
@@ -245,6 +280,8 @@ public sealed class OutboundExits(
     }
 
     private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private (int Kind, int InARow) Rank(OutboundExit exit) => (exit.Token is null ? 1 : 0, InARow(exit));
 
     private int InARow(OutboundExit exit) => _state.TryGetValue(exit.Key, out var s) ? s.InARow : 0;
 

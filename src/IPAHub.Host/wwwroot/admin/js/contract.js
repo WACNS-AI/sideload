@@ -19,7 +19,7 @@
     roles: roles,
     /* Each text must match Policies.cs and the page policies below (AdminContractParityTests.ScopeHelp). */
     roleHelp: Object.freeze({
-      Owner: 'Everything, including users, API keys, settings, notification channels, proxies and restarts.',
+      Owner: 'Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens and restarts.',
       Operator: 'Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas.',
       Moderator: 'Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys.',
       Auditor: 'Read-only access to the admin pages, except Catalog and Users and API keys.'
@@ -46,7 +46,7 @@
       { id: 'publications', href: '/admin/publications.html', label: 'Publications', icon: 'Package', policy: 'read' },
       { id: 'jobs', href: '/admin/jobs.html', label: 'Jobs', icon: 'ListChecks', policy: 'read' },
       { id: 'notifications', href: '/admin/notifications.html', label: 'Notifications', icon: 'Bell', policy: 'read' },
-      { id: 'proxies', href: '/admin/proxies.html', label: 'Proxies', icon: 'Waypoints', policy: 'read' },
+      { id: 'proxies', href: '/admin/proxies.html', label: 'Proxies and tokens', icon: 'Waypoints', policy: 'read' },
       { id: 'incidents', href: '/admin/incidents.html', label: 'Incidents', icon: 'Siren', policy: 'read' },
       { id: 'audit', href: '/admin/audit.html', label: 'Audit log', icon: 'ScrollText', policy: 'read' },
       { id: 'backups', href: '/admin/backups.html', label: 'Backups', icon: 'HardDrive', policy: 'read' },
@@ -196,6 +196,12 @@
     proxyRunKinds: Object.freeze(['import', 'check', 'prune']),
     proxyImportTextMaxLength: 1048576,
     proxyImportUrlsMax: 10,
+
+    /* GitHub API tokens (src/IPAHub.Contracts/GitHubTokenContracts.cs). The token is write-only; changes are Owner only. */
+    gitHubTokenRoutes: Object.freeze({ tokens: '/admin/github-tokens' }),
+    gitHubTokenPattern: '^(ghp_|github_pat_)[A-Za-z0-9_]{20,240}$',
+    gitHubTokenNameMaxLength: 100,
+    gitHubTokenMaxLength: 255,
 
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
     notificationKinds: Object.freeze(['Telegram', 'Discord']),
