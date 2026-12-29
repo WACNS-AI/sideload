@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-18
+- Amended by: [ADR 0014](0014-outbound-proxies.md) (outbound proxies for chosen hosts)
 
 ## Context
 

@@ -163,6 +163,7 @@ public static class AdminEndpoints
             .RequireAuthorization(Policies.Operate);
 
         AdminNotificationEndpoints.MapNotifications(g);
+        AdminProxyEndpoints.MapProxies(g);
 
         g.MapGet("/backups", async (int? limit, AdminOperationsService svc, CancellationToken ct) => Results.Ok(await svc.ListBackupsAsync(limit, ct)));
     }

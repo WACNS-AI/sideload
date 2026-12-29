@@ -3,10 +3,12 @@ using IPAHub.Application.Publication;
 using IPAHub.Application.Sources;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Http.Proxies;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace IPAHub.Infrastructure;
 
@@ -17,6 +19,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddOptions<DatabaseOptions>().Bind(config.GetSection(DatabaseOptions.Section));
         services.AddOptions<StorageOptions>().Bind(config.GetSection(StorageOptions.Section));
         services.AddOptions<FetcherOptions>().Bind(config.GetSection(FetcherOptions.Section));
+        services.AddOptions<ProxyOptions>().Bind(config.GetSection(ProxyOptions.Section));
         services.AddOptions<CatalogOptions>().Bind(config.GetSection(CatalogOptions.Section));
 
         services.AddSingleton<Db>();
@@ -39,6 +42,11 @@ public static class InfrastructureServiceCollectionExtensions
         // serialized across instances (spec §11 rollback).
         services.AddSingleton<IPublicationControl, MySqlPublicationControl>();
         services.AddSingleton<ISnapshotStore, FileSnapshotStore>();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<OutboundProxyStore>();
+        services.AddSingleton<IOutboundProxyStore>(sp => sp.GetRequiredService<OutboundProxyStore>());
+        services.AddSingleton<OutboundExits>();
+        services.AddSingleton<IOutboundExits>(sp => sp.GetRequiredService<OutboundExits>());
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
 
         services.AddInfrastructureModules(config);

@@ -433,13 +433,16 @@ public class IngestionServiceTests
 
     // ------------------------------------------------------------------ local queue timeout
 
-    [Fact]
-    public async Task Local_queue_timeout_does_not_count_against_the_source()
+    [Theory]
+    [InlineData(FetchErrorCodes.LocalQueueTimeout)]
+    [InlineData(FetchErrorCodes.ExitsResting)]
+    [InlineData(FetchErrorCodes.ProxyError)]
+    public async Task Local_failures_do_not_count_against_the_source(string code)
     {
         var h = Build(Source(failures: 1), new Fetcher(_ => new FetchResponse
         {
             Status = FetchStatus.Failed,
-            ErrorCode = FetchErrorCodes.LocalQueueTimeout,
+            ErrorCode = code,
             ErrorMessage = "queued",
         }));
 

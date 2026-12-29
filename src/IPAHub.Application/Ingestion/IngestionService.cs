@@ -204,8 +204,8 @@ public sealed class IngestionService(
     }
 
     /// <summary>Errors that say nothing bad about the upstream do not push it towards Degraded/Offline: a local queue
-    /// timeout never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
-    private static bool CountsAsFailure(string? errorCode) => errorCode is not (SuspiciousShrink or FetchErrorCodes.LocalQueueTimeout);
+    /// timeout, resting connections or a failing outbound proxy never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
+    private static bool CountsAsFailure(string? errorCode) => errorCode != SuspiciousShrink && !FetchErrorCodes.IsLocal(errorCode);
 
     /// <summary>Reconciles the source's aliases with the redirects a successful fetch followed: new permanent targets
     /// are added, aliases whose redirect is gone are removed. Only when the fetcher reports redirects (with a plain

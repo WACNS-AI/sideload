@@ -39,8 +39,8 @@ Each setting is marked one of two ways:
 
 | Marking | Meaning |
 |---|---|
-| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 68 settings work this way. |
-| No badge (live) | The value takes effect without a restart. Only **Download checks on** and **Checks per hour** are live. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
+| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 78 settings work this way. |
+| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the ten settings of the group **Proxies** are live. The proxy settings are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
 
 While at least one saved "after restart" value is not yet in use, the page shows a **Restart pending** badge on
 those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-and-restart-sideload-now)).
@@ -80,7 +80,7 @@ The server enforces these rules whatever the browser shows.
 ### 5.2.3 Groups
 
 Settings are shown in collapsible groups, in this order: **Limits**, **Polling**, **Health and alerts**,
-**Publication**, **Discovery**, **Download checks**, **Retention**, **Notifications**, **Network**, **Caching**,
+**Publication**, **Discovery**, **Download checks**, **Retention**, **Notifications**, **Network**, **Proxies**, **Caching**,
 **Worker**, **Security**. Click a group's name to open or close it. The number beside the name is how many settings
 it holds. When the page first loads, only the first group (Limits) is open.
 
@@ -168,7 +168,7 @@ Pitfalls:
 - If someone changed the setting while the dialog was open, the dialog shows their value. If they saved a newer
   value, click **Reset to default** again to remove it too. If they already reset it, there is nothing left to reset:
   the button is disabled and the dialog says "Cancel to close this dialog."
-- For the two live settings (**Download checks on**, **Checks per hour**): after a reset, the card shows the
+- For the two live download-check settings (**Download checks on**, **Checks per hour**): after a reset, the card shows the
   configuration or default value, but the running app falls back to the value it started with, which may be the value
   that was saved here at that time. No **Restart pending** badge or banner appears for these two settings, so nothing
   on the page warns you. The configuration or default value is fully in use only after the next restart. To be sure
@@ -268,7 +268,7 @@ after value, the source, the version, the user and the reason.
 
 ## 5.4 Reference: every setting on the page
 
-68 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
+78 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
 built-in defaults (the shipped configuration file uses the same values). Byte sizes use 1 MiB = 1,048,576 bytes.
 
 Lists (**Auto-approved hosts**): separate items with commas, semicolons, spaces or line breaks; empty items and
@@ -375,6 +375,24 @@ and may not contain line breaks or control characters.
 | Requests at once | `Fetcher:GlobalConcurrency` | 4 | 1 to 64 | After restart | Most upstream requests in flight at the same time, across all hosts. |
 | Requests at once per host | `Fetcher:PerHostConcurrency` | 2 | 1 to 16 | After restart | Most requests in flight at the same time to any one upstream host. |
 | Wait for a free slot | `Fetcher:QueueTimeoutSeconds` | 120 s (2 min) | 1 s to 600 s (10 min) | After restart | Seconds a request may wait for a free slot before it fails locally (the upstream is not contacted). |
+
+#### Proxies (10)
+
+The proxies themselves are managed on the **Proxies** page ([section 4](04-operations.md#proxies)). Without a stored
+proxy these settings have no effect.
+
+| Label | Key | Default | Allowed values | Applies | What it means |
+|---|---|---|---|---|---|
+| Hosts that use proxies | `Proxies:Hosts` | `api.github.com` | Comma-separated host names, up to 1000 characters; may be empty. | Live | Source fetches of these hosts go through the stored proxies; every other host is fetched directly. Empty turns the proxies off. |
+| Also use the direct connection | `Proxies:UseDirect` | On | On or Off | Live | Whether the server's own connection takes turns with the proxies. |
+| Connections tried per request | `Proxies:MaxAttempts` | 3 | 1 to 10 | Live | Most connections tried for one request when a proxy fails or is rate limited. |
+| Time limit per proxied try | `Proxies:AttemptSeconds` | 15 s | 3 s to 120 s (2 min) | Live | Seconds one try through a proxy may take. All tries together also stay within the fetch deadline. |
+| First rest after a problem (minutes) | `Proxies:RestMinutes` | 5 | 1 to 1,440 | Live | Rest of a connection after a problem, doubling with each further problem in a row. Must not be more than the longest rest. |
+| Longest rest (minutes) | `Proxies:MaxRestMinutes` | 60 | 1 to 1,440 | Live | Longest rest after repeated problems. |
+| Check address | `Proxies:CheckUrl` | `https://api.github.com/` | An https address, up to 300 characters; required. | Live | The address a proxy check asks through each proxy. Any HTTP answer means the proxy works. |
+| Check time limit | `Proxies:CheckSeconds` | 15 s | 3 s to 60 s (1 min) | Live | Seconds a proxy check waits for an answer. |
+| Checks at once | `Proxies:CheckParallel` | 10 | 1 to 50 | Live | Proxy checks running at the same time. |
+| Most proxies in the list | `Proxies:MaxProxies` | 50 | 1 to 1,000 | Live | Most proxies stored. An import stops checking once the list is full. |
 
 #### Caching (6)
 

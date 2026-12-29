@@ -114,6 +114,7 @@ public sealed class PhoneLayoutTests(BrowserFixture browser)
                      ("/admin/users.html", "Create user"),
                      ("/admin/users.html", "Create API key"),
                      ("/admin/notifications.html", "Add channel"),
+                     ("/admin/proxies.html", "Add proxies"),
                      ("/admin/publications.html", "Generate now"),
                  })
         {

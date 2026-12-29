@@ -7,7 +7,7 @@ How to run Sideload by WACNS from its admin panel at `https://sideload.wacns.com
 | [1. Access](admin-guide/01-access.md) | Sign-in, Your account, Two-factor sign-in, roles and permissions matrix | Sign in, change your password, turn on two-factor sign-in, understand what each role can do, recover from a lockout |
 | [2. Sources](admin-guide/02-sources.md) | Overview, Sources, Discovery queue | Add or approve a source, set its rights and trust, read the overview tiles, handle a source that shrank or went offline, keep a source off the public site and hand out its private feed address ([2.3.9](admin-guide/02-sources.md#239-unlisted-sources-and-private-feed-addresses)) |
 | [3. Catalog](admin-guide/03-catalog.md) | Catalog, Reports, Download health | Correct an app, merge or split apps, exclude or take down a listing, handle a report, check broken download links |
-| [4. Operations](admin-guide/04-operations.md) | Publications, Jobs, Incidents, Backups | Publish now, roll back the public files, retry or cancel a job, resolve an incident, check backups |
+| [4. Operations](admin-guide/04-operations.md) | Publications, Jobs, Incidents, Backups, Proxies | Publish now, roll back the public files, retry or cancel a job, resolve an incident, check backups, add outbound proxies |
 | [5. Settings](admin-guide/05-settings.md) | Settings | Change how Sideload behaves (polling, limits, retention, publication, alerts), and see which values stay in environment variables and why |
 | [6. People and alerts](admin-guide/06-people-and-alerts.md) | Notifications, Users and API keys, Audit log | Set up Telegram or Discord alerts, add an admin, create an API key, find who changed what |
 

@@ -322,6 +322,11 @@ The admin UI sends such a session to `/admin/account.html`.
 | GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once). A key authenticates only while its creator is enabled and still an Owner; it carries no roles and is authorized by its scopes alone |
 | GET | /admin/notifications | admin.read | NotificationChannelDto[] |
 | GET | /admin/backups | admin.read | BackupDto[] |
+| GET | /admin/proxies | admin.read | ProxyPageDto: the stored outbound proxies (scheme, host and port; never a login), their last check and use, and the current or last run |
+| POST | /admin/proxies/import | admin.owner | ImportProxiesRequest `{ text?, defaultScheme?, urls?, reason }` → 202 ProxyRunDto; checks each proxy and adds the working ones in the background. 409 while a run is going |
+| POST | /admin/proxies/check, /admin/proxies/prune | admin.owner | ReasonRequest → 202 ProxyRunDto; prune also removes the ones that do not work. 409 while a run is going |
+| POST | /admin/proxies/stop | admin.owner | → 204; ends the current run |
+| DELETE | /admin/proxies, /admin/proxies/{id} | admin.owner | `reason` query parameter → 204; 409 while a run is going |
 
 Status codes: 400 invalid input/filter, 401, 403, 404, 409 conflict, 429, 503.
 

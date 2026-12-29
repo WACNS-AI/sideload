@@ -61,7 +61,7 @@ public partial class AdminHtmlPageTests
         string[] required =
         [
             "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "publications.html", "jobs.html",
-            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "mfa.html", "account.html",
+            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "proxies.html", "mfa.html", "account.html",
         ];
         var present = AdminUiFiles.HtmlPages().Select(AdminUiFiles.Relative).ToHashSet(StringComparer.Ordinal);
         Assert.All(required, page => Assert.Contains(page, present));

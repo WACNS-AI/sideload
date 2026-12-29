@@ -1,6 +1,6 @@
-# 4. Operations: Publications, Jobs, Incidents, Backups
+# 4. Operations: Publications, Jobs, Incidents, Backups, Proxies
 
-This section covers the four pages that show how Sideload runs day to day:
+This section covers the five pages that show how Sideload runs day to day:
 
 | Page | Sidebar label | What it is for |
 |---|---|---|
@@ -8,17 +8,19 @@ This section covers the four pages that show how Sideload runs day to day:
 | Jobs | **Jobs** | The background work queue: fetches, discovery, publication, link checks and more. Retry or cancel a job. |
 | Incidents | **Incidents** | Problems found by the health checks. They open and close by themselves; you can also close one by hand. |
 | Backups | **Backups** | Read-only history of database backups and restore tests. Restoring is done on the server, not here. |
+| Proxies | **Proxies** | Outbound proxies that source fetches of chosen hosts take turns with. |
 
 ## Who can see and use these pages
 
-All four pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
+All five pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
 
 | Action | Owner | Operator | Moderator | Auditor | API key scope needed |
 |---|---|---|---|---|---|
-| Open the four pages, read every table, open **Files**, **Show error**, **Show evidence** | Yes | Yes | Yes | Yes | any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) |
+| Open the five pages, read every table, open **Files**, **Show error**, **Show evidence** | Yes | Yes | Yes | Yes | any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) |
 | **Generate now**, **Roll back…**, **Resume automatic publishing…** | Yes | Yes | No | No | `admin.publish` |
 | **Retry…** and **Cancel…** a job | Yes | Yes | No | No | `admin.operate` |
 | **Resolve…** an incident | Yes | Yes | No | No | `admin.operate` |
+| **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** on **Proxies** | Yes | No | No | No | none |
 | Anything on **Backups** | There are no actions on this page for any role. | | | | |
 
 An API key's scope grants exactly one capability. A key with only `admin.publish` can generate and roll back publications, but it cannot retry jobs or resolve incidents; a key with only `admin.operate` cannot generate or roll back. Tick each scope the key needs.
@@ -536,3 +538,49 @@ If no backup has succeeded for **Backup overdue after (hours)** (default 36), a 
 
 **Restore the database**
 Not possible here. Follow `../runbooks.md`, section "Database failure / restore", on the server.
+
+---
+
+## Proxies
+
+### What it is for
+
+Some services limit how many requests one address may make. GitHub's API, for example, answers at most 60 requests per hour from one address without a sign-in, and Sideload's GitHub sources share that. With proxies stored here, fetches of the listed hosts take turns between the proxies and the server's own connection.
+
+- Only hosts in the setting **Hosts that use proxies** (default `api.github.com`) are affected. Everything else, and every download-link check, stays direct.
+- Without a stored proxy nothing changes: every fetch uses the server's own connection.
+- **Before you use this, check the terms of the service you fetch from.** Using several addresses to get past a rate limit can break them. Fetching less often (a source's own poll interval, section 2) has no such risk.
+
+### How a connection is chosen
+
+1. The connection with the fewest problems in a row goes first; equal ones take turns.
+2. When the host answers "too many requests" or refuses (HTTP 403, 429 or 451), that connection rests for that host: until the time the host gives, otherwise 5 minutes, doubling up to 60.
+3. When a proxy itself fails (no connection, refused login, no answer in 15 seconds), it rests for every host in the same way.
+4. The next connection is tried at once, up to 3 per request.
+
+If every connection is resting, the source is not contacted and its fetch history shows `exits_resting`; if every proxy tried failed, it shows `proxy_error`. Neither counts towards Degraded or Offline, and the source is read again once a connection is ready. The numbers above are settings (group **Proxies**, [section 5](05-settings.md)).
+
+### Buttons (Owner only)
+
+| Button | What it does |
+|---|---|
+| **Add proxies** | Opens a dialog for pasted proxies, a text or CSV file, and up to 10 https addresses of proxy lists. Each proxy is checked first and only working ones are added, until the list is full. Audit action `proxy.import`. |
+| **Check all** | Checks every stored proxy and shows the result. Removes nothing. Audit action `proxy.check`. |
+| **Remove not working** | Checks every stored proxy, then removes the ones that do not work. If you stop it part way, it removes nothing. Audit action `proxy.prune`. |
+| **Remove all** | Removes every proxy. Audit action `proxy.clear`. |
+| **Remove…** (one row) | Removes that proxy. Audit action `proxy.remove`. |
+| **Stop** (while a run is going) | Ends the run. An import keeps the working proxies it had found. |
+
+Adding, checking and removing not-working proxies run in the background, one at a time, and the page shows the progress by itself. A restart of Sideload ends a run.
+
+A check asks the **Check address** (default `https://api.github.com/`) through the proxy. Any HTTP answer counts as working, also 403: the proxy did its job, and the message shows the code.
+
+### Accepted formats
+
+`host:port`, `host:port:user:password`, `user:password:host:port`, `user:password@host:port`, `host:port@user:password`, and any of them with `http://`, `https://`, `socks4://`, `socks4a://` or `socks5://` in front. Separate proxies with new lines, spaces, commas or semicolons. A CSV table with a header (host, port, username, password, type) also works. Lines starting with `#` are ignored. A line that cannot be read is reported by its number only, because it may hold a password.
+
+### Logins
+
+A proxy's user name and password are stored encrypted and never shown, logged or put in the audit log. Do not type them into the **Reason** box. If the page says **Login not readable**, the server's encryption keys were lost: remove the proxy and add it again.
+
+The proxy's operator sees which host is contacted, but not the address or the content, because the connection is encrypted from Sideload to the source.

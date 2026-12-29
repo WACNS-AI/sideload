@@ -286,7 +286,7 @@ public sealed class DiscoveryService(
         if (response.Status != FetchStatus.Ok || response.Body is null)
         {
             var code = response.ErrorCode ?? (response.Status == FetchStatus.NotModified ? "unexpected_not_modified" : "fetch_failed");
-            if (code == FetchErrorCodes.LocalQueueTimeout)
+            if (FetchErrorCodes.IsLocal(code))
             {
                 // The upstream was never contacted: not a validation attempt.
                 await RetryPendingAsync(cand.Id, progress with { Deferrals = progress.Deferrals + 1 }, code, null, now, ct);

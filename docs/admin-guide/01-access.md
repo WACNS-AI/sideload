@@ -135,7 +135,7 @@ user**, **Roles…**).
 
 | Role | Intended for | Help text shown in the UI |
 |---|---|---|
-| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings, notification channels and restarts." |
+| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels, proxies and restarts. | "Everything, including users, API keys, settings, notification channels, proxies and restarts." |
 | **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas." |
 | **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys." |
 | **Auditor** | Read-only. | "Read-only access to the admin pages, except Catalog and Users and API keys." |
@@ -188,6 +188,7 @@ have access to this page".
 | Publications | `/admin/publications.html` | Yes | Yes | Yes | Yes |
 | Jobs | `/admin/jobs.html` | Yes | Yes | Yes | Yes |
 | Notifications | `/admin/notifications.html` | Yes | Yes | Yes | Yes |
+| Proxies | `/admin/proxies.html` | Yes | Yes | Yes | Yes |
 | Incidents | `/admin/incidents.html` | Yes | Yes | Yes | Yes |
 | Audit log | `/admin/audit.html` | Yes | Yes | Yes | Yes |
 | Backups | `/admin/backups.html` | Yes | Yes | Yes | Yes |
@@ -225,6 +226,8 @@ to the roles marked "Yes"; the others do not see it.
 | Jobs | **Retry…**, **Cancel…** | operate | Yes | Yes | No | No | `admin.operate` |
 | Notifications | View channels | read | Yes | Yes | Yes | Yes | any admin scope |
 | Notifications | **Add channel**, **Send test message…**, **Edit…**, **Replace secret…**, **Disable…**, **Enable…**, **Delete…** | owner | Yes | No | No | No | none |
+| Proxies | View | read | Yes | Yes | Yes | Yes | any admin scope |
+| Proxies | **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** | owner | Yes | No | No | No | none |
 | Incidents | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Incidents | **Resolve…** | operate | Yes | Yes | No | No | `admin.operate` |
 | Audit log | View, **Filter**, **Clear** | read | Yes | Yes | Yes | Yes | any admin scope |
