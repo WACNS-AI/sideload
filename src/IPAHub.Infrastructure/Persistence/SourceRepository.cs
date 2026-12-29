@@ -207,7 +207,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
                   EntryCount = COALESCE(@EntryCount, EntryCount),
                   Format = CASE WHEN Format = 'Unknown' AND @DetectedFormat IS NOT NULL THEN @DetectedFormat ELSE Format END,
                   Description = COALESCE(Description, @Description),
-                  IconUrl = COALESCE(IconUrl, @Icon),
+                  IconUrl = COALESCE(@Icon, IconUrl),
                   UpdatedAt = @FetchedAt,
                   RowVersion = RowVersion + 1
                 WHERE Id = @SourceId

@@ -63,7 +63,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         w.WriteString("identifier", identity.Identifier);
         if (identity.Description is not null) w.WriteString("subtitle", identity.Description);
         if (identity.Description is not null) w.WriteString("description", identity.Description);
-        if (identity.IconUrl is not null) w.WriteString("iconURL", identity.IconUrl);
+        if (ExportJson.RepositoryIcon(identity, apps) is { } icon) w.WriteString("iconURL", icon);
         if (identity.Website is not null) w.WriteString("website", identity.Website);
         w.WriteString("tintColor", identity.TintColor);
         w.WriteString("sourceURL", sourceUrl);
@@ -310,6 +310,11 @@ public static class ExportJson
 
     /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
     public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";
+
+    /// <summary>The icon of the repository itself: the configured one, otherwise that of the first listing that has an
+    /// icon; null when none has. It never stands in for a listing's own missing icon.</summary>
+    public static string? RepositoryIcon(RepositoryIdentity identity, IReadOnlyList<ExportApp> apps) =>
+        !string.IsNullOrEmpty(identity.IconUrl) ? identity.IconUrl : apps.FirstOrDefault(a => !string.IsNullOrEmpty(a.IconUrl))?.IconUrl;
 
     /// <summary>Site path of the generic app icon placeholder (a plain 128x128 PNG in the host's wwwroot). It marks an
     /// unknown icon; it is not the app's icon.</summary>

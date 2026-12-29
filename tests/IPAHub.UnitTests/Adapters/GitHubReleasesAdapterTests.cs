@@ -64,6 +64,27 @@ public class GitHubReleasesAdapterTests
         Assert.Empty(p.LinkedSources);
     }
 
+    [Theory]
+    [InlineData("https://github.com/example-org/app/releases/tag/v1", "https://github.com/example-org.png")]
+    [InlineData("https://example.com/example-org/app/releases/tag/v1", null)]
+    [InlineData("https://github.com/a%20b/app/releases/tag/v1", null)]
+    [InlineData("https://github.com/", null)]
+    [InlineData(null, null)]
+    public void Without_a_configured_icon_the_repository_owners_picture_is_used(string? htmlUrl, string? icon)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            tag_name = "v1", html_url = htmlUrl,
+            assets = new[] { new { name = "a.ipa", browser_download_url = "https://github.com/example-org/app/releases/download/v1/a.ipa" } },
+        });
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        ParsedSource With(string? configured) => new GitHubReleasesAdapter().Parse(doc.RootElement, ParseLimits.Default,
+            new AdapterContext { BundleId = "org.example.app", Name = "App", IconUrl = configured });
+
+        Assert.Equal((icon, icon), (With(null).Meta.IconUrl, Assert.Single(With(null).Entries).IconUrl));
+        Assert.Equal("https://example.org/own.png", With("https://example.org/own.png").Meta.IconUrl);
+    }
+
     [Fact]
     public void Prereleases_are_a_beta_variant_with_digest()
     {

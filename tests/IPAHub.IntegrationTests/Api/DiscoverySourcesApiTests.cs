@@ -2,9 +2,11 @@ using System.Net;
 using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Normalization;
+using IPAHub.Application.Ports;
 using IPAHub.Contracts;
 using IPAHub.Domain;
 using IPAHub.IntegrationTests.Infrastructure;
+using Microsoft.Extensions.DependencyInjection;
 using static IPAHub.IntegrationTests.Api.ApiSeed;
 
 namespace IPAHub.IntegrationTests.Api;
@@ -64,6 +66,51 @@ public sealed class DiscoverySourcesApiTests(MySqlFixture db) : IClassFixture<My
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(parameter, problem.RootElement.GetProperty("parameter").GetString());
+    }
+
+    [MySqlFact]
+    public async Task A_source_without_an_icon_shows_that_of_its_first_published_app_with_one()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var id = await _seed.SourceAsync($"Icons {t}", RightsState.Permitted);
+        var bundles = new[] { $"com.{t}.one", $"com.{t}.two", $"com.{t}.three" };
+        foreach (var b in bundles) await _seed.ObserveAsync(id, Listing(b, $"{t} {b}"));
+        await ExecAsync("UPDATE Applications SET IconUrl = NULL WHERE CanonicalBundleId = @b", new { b = bundles[0] });
+
+        async Task AssertIconAsync(string? expected)
+        {
+            await BumpRevisionAsync();
+            // The counts may be served one computation late: wait for the current ones.
+            string? listed = null;
+            for (var i = 0; i < 50; i++)
+            {
+                listed = Assert.Single((await GetAsync<Page<SourceSummary>>(client, $"/api/v1/sources?q={t}")).Items).IconUrl;
+                if (listed == expected) break;
+                await Task.Delay(100);
+            }
+
+            Assert.Equal(expected, listed);
+            Assert.Equal(expected, (await GetAsync<SourceDetail>(client, $"/api/v1/sources/{id}")).Source.IconUrl);
+        }
+
+        await AssertIconAsync($"https://img.example.com/{bundles[1]}.png");
+
+        // An app that is no longer published does not lend its icon.
+        await SetListingAsync("DownloadLinks", "x.RetiredAt = UTC_TIMESTAMP(6)", id, await _seed.AppIdAsync(bundles[1]));
+        await AssertIconAsync($"https://img.example.com/{bundles[2]}.png");
+
+        // The source's own icon wins, and a newer one from the document replaces it; a fetch without one keeps it.
+        var sources = factory.Services.GetRequiredService<ISourceRepository>();
+        foreach (var (icon, expected) in new[] { ("https://a.example.com/1.png", "1"), ("https://a.example.com/2.png", "2"), (null, "2") })
+        {
+            var now = DateTimeOffset.UtcNow;
+            await sources.ApplyFetchAsync(new SourceFetchUpdate(id, SourceStatus.Active, now, true, true, 0, now.AddHours(1), ActivityTier.Normal, null, null,
+                null, null, null, null, null, null, icon),
+                new FetchHistoryRecord(id, now, 5, 200, FetchOutcome.Changed, 10, null, null, null, 1, null), CancellationToken.None);
+            await AssertIconAsync($"https://a.example.com/{expected}.png");
+        }
     }
 
     [MySqlFact]

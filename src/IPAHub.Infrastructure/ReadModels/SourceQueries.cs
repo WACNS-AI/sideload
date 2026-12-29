@@ -80,7 +80,7 @@ public sealed class SourceQueries(CatalogQueries catalog, SourceFacetQueries fac
         {
             double? score = QualityScore is { } q ? (double)q : null;
             return new SourceSummary(Id, Name, CanonicalUrl, EnumText.Parse<SourceFormat>(Format).ToString(), EnumText.Parse<SourceStatus>(Status).ToString(),
-                EnumText.Parse<TrustState>(TrustState).ToString(), IconUrl, Description, EntryCount, CatalogQueries.Utc(LastSuccessAt),
+                EnumText.Parse<TrustState>(TrustState).ToString(), IconUrl ?? facets.AppIcon(Id), Description, EntryCount, CatalogQueries.Utc(LastSuccessAt),
                 CatalogQueries.Utc(LastChangedAt), score, Domain.QualityScore.BandOf(score).ToString(), QualitySamples,
                 CatalogQueries.Utc(LastFetchAt), ConsecutiveFailures, EnumText.Parse<RightsState>(RightsState).ToString(), facets.AppCount(Id),
                 facets.CategoriesOf(Id));

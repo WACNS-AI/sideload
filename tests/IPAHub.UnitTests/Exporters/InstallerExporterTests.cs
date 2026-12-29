@@ -270,6 +270,27 @@ public class InstallerExporterTests
         Assert.NotEqual("https://hub.example.com/img/app-placeholder.png", own.GetProperty("iconURL").GetString());
     }
 
+    [Theory]
+    [InlineData("altstore", "iconURL")]
+    [InlineData("feather", "iconURL")]
+    [InlineData("esign", "sourceicon")]
+    [InlineData("scarlet", "repoIcon")]
+    public void Repository_without_an_icon_uses_that_of_the_first_listing_with_one(string key, string field)
+    {
+        string? Icon(IReadOnlyList<ExportApp> apps, RepositoryIdentity identity)
+        {
+            var root = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), apps, identity));
+            if (key == "scarlet") root = root.GetProperty("META");
+            return root.TryGetProperty(field, out var v) ? v.GetString() : null;
+        }
+
+        var noIcon = ExportFixtures.Apps.First(a => string.IsNullOrEmpty(a.IconUrl));
+        IReadOnlyList<ExportApp> apps = [noIcon, .. ExportFixtures.Apps];
+        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps, ExportFixtures.IdentityWithoutIcon));
+        Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity));
+        Assert.Null(Icon([noIcon], ExportFixtures.IdentityWithoutIcon));
+    }
+
     [Fact]
     public void Placeholder_icon_url_is_absolute_under_the_base_url()
     {
