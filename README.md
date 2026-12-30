@@ -3,7 +3,7 @@
 **Sideload by WACNS** ([https://sideload.wacns.com](https://sideload.wacns.com), repository `WACNS-AI/sideload`)
 collects the **metadata** that iOS app repositories publish (AltStore, SideStore, ESign, Scarlet and similar source
 JSON), merges it into one catalog with provenance and version history, and publishes installer-specific static
-repository files plus a REST API and a website. A source can also be **unlisted**: reviewed and held to the same rights
+repository files plus a REST API ([documentation](https://sideload.wacns.com/api-docs)) and a website. A source can also be **unlisted**: reviewed and held to the same rights
 rule, but never shown on the site, in the API or in the public files, and exported only through a secret per-source
 feed address (`/private/<token>/<installer>.json`) that the operator gives out
 ([docs/design/unlisted-sources.md](docs/design/unlisted-sources.md)).

@@ -142,7 +142,8 @@ public partial class AdminHtmlPageTests
                 if (!url.StartsWith('/') || url.StartsWith("//", StringComparison.Ordinal)) continue;
                 var path = url.Split('?', '#')[0];
                 var file = Path.Combine(AdminUiFiles.WwwRoot, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
-                Assert.True(File.Exists(file), page + ": " + url + " does not exist under wwwroot");
+                // Public pages are linked by their clean address: /api-docs is served from api-docs.html.
+                Assert.True(File.Exists(file) || File.Exists(file + ".html"), page + ": " + url + " does not exist under wwwroot");
             }
         }
     }
