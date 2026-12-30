@@ -325,10 +325,21 @@ public static class ExportJson
     /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
     public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";
 
-    /// <summary>The icon of the repository itself: the configured one, otherwise that of the first listing that has an
-    /// icon; null when none has. It never stands in for a listing's own missing icon.</summary>
-    public static string? RepositoryIcon(RepositoryIdentity identity, IReadOnlyList<ExportApp> apps) =>
-        !string.IsNullOrEmpty(identity.IconUrl) ? identity.IconUrl : apps.FirstOrDefault(a => !string.IsNullOrEmpty(a.IconUrl))?.IconUrl;
+    /// <summary>The icon of the repository itself: the configured one, otherwise the Sideload logo
+    /// (<see cref="LogoIconPath"/>). With <see cref="RepositoryIdentity.IconFromListings"/> (one source's private feed) it
+    /// is that of the first listing that has an icon instead, and null when none has. It never stands in for a listing's
+    /// own missing icon.</summary>
+    public static string? RepositoryIcon(RepositoryIdentity identity, IReadOnlyList<ExportApp> apps)
+    {
+        if (!string.IsNullOrEmpty(identity.IconUrl)) return identity.IconUrl;
+        return identity.IconFromListings
+            ? apps.FirstOrDefault(a => !string.IsNullOrEmpty(a.IconUrl))?.IconUrl
+            : identity.BaseUrl.TrimEnd('/') + LogoIconPath;
+    }
+
+    /// <summary>Site path of the Sideload logo as a square 512x512 PNG (the host's wwwroot): installers do not show the
+    /// site's SVG logo reliably, and they round the corners themselves.</summary>
+    public const string LogoIconPath = "/img/logo-512.png";
 
     /// <summary>Site path of the generic app icon placeholder (a plain 128x128 PNG in the host's wwwroot). It marks an
     /// unknown icon; it is not the app's icon.</summary>

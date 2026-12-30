@@ -335,4 +335,13 @@ public sealed partial class StaticSiteTests
         Assert.Empty(Directory.EnumerateFiles(WebRoot, "repo*.json", SearchOption.TopDirectoryOnly));
         foreach (var d in new[] { "api", "g", "custom", "health" }) Assert.False(Directory.Exists(Path.Combine(WebRoot, d)), d);
     }
+
+    [Fact]
+    public void The_logo_the_feeds_name_is_a_square_png_in_wwwroot()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(WebRoot, IPAHub.Application.Publication.Exporters.ExportJson.LogoIconPath.TrimStart('/')));
+        Assert.Equal([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], bytes[..8]);
+        Assert.Equal(512, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16)));
+        Assert.Equal(512, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20)));
+    }
 }

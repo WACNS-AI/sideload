@@ -286,6 +286,18 @@ public sealed class PrivateFeedServiceTests
         Assert.Equal("Hub text", identity.Description);
     }
 
+    [Theory]
+    [InlineData(InstallerKeys.AltStore)]
+    [InlineData(InstallerKeys.SideStore)]
+    [InlineData(InstallerKeys.Feather)]
+    public async Task A_private_feed_shows_its_apps_own_icon_not_the_site_logo(string installer)
+    {
+        var h = new Harness();
+        var result = await h.Service.GetAsync(h.Register(Source()), installer, CancellationToken.None);
+        using var doc = JsonDocument.Parse(result.Body);
+        Assert.Equal("https://img.example.com/icon.png", doc.RootElement.GetProperty("iconURL").GetString());
+    }
+
     [Fact]
     public async Task The_installer_is_matched_ignoring_case_and_spaces_and_the_url_uses_the_canonical_token()
     {

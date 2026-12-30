@@ -43,8 +43,10 @@ each app, and `date`, `downloadURL` and `size` on each version. A missing requir
 
 - A version with no known release date is left out of this file. A listing with no dated version is left out
   entirely. Dates are never invented.
-- The repository's own icon is `Publication:IconUrl`, or the icon of the first listing that has one when that is empty
-  (every format that has a repository icon field).
+- The repository's own icon is `Publication:IconUrl`. When that is empty it is the Sideload logo,
+  `{Publication:BaseUrl}/img/logo-512.png` (`src/IPAHub.Host/wwwroot/img/logo-512.png`, a square PNG drawn from
+  `logo.svg`), or, in the private feed of one source, the icon of the first listing that has one (every format that has
+  a repository icon field).
 - An app with no icon gets the configured repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
   configured, it gets `{Publication:BaseUrl}/img/app-placeholder.png` instead, so the listing is not dropped. That file
   is a **placeholder**: a plain indigo rounded square with no text (`src/IPAHub.Host/wwwroot/img/app-placeholder.png`,
