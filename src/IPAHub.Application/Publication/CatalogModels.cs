@@ -117,4 +117,9 @@ public sealed record RepositoryIdentity(
     string? IconUrl,
     string? Description,
     string? Website,
-    string TintColor = "6366F1");
+    string TintColor = "6366F1")
+{
+    /// <summary>True: without an <see cref="IconUrl"/> the repository takes the icon of its first listing that has one
+    /// (one source's private feed). False: it takes the Sideload logo.</summary>
+    public bool IconFromListings { get; init; }
+}

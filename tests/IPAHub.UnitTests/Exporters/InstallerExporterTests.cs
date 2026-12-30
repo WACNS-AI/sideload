@@ -272,10 +272,14 @@ public class InstallerExporterTests
 
     [Theory]
     [InlineData("altstore", "iconURL")]
+    [InlineData("altstore-full", "iconURL")]
+    [InlineData("sidestore", "iconURL")]
+    [InlineData("livecontainer", "iconURL")]
     [InlineData("feather", "iconURL")]
+    [InlineData("ksign", "iconURL")]
     [InlineData("esign", "sourceicon")]
     [InlineData("scarlet", "repoIcon")]
-    public void Repository_without_an_icon_uses_that_of_the_first_listing_with_one(string key, string field)
+    public void Repository_without_an_icon_uses_the_logo_and_a_private_feed_its_first_listing_with_one(string key, string field)
     {
         string? Icon(IReadOnlyList<ExportApp> apps, RepositoryIdentity identity)
         {
@@ -286,9 +290,15 @@ public class InstallerExporterTests
 
         var noIcon = ExportFixtures.Apps.First(a => string.IsNullOrEmpty(a.IconUrl));
         IReadOnlyList<ExportApp> apps = [noIcon, .. ExportFixtures.Apps];
-        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps, ExportFixtures.IdentityWithoutIcon));
+        const string logo = "https://hub.example.com/img/logo-512.png";
+        Assert.Equal(logo, Icon(apps, ExportFixtures.IdentityWithoutIcon));
+        Assert.Equal(logo, Icon([noIcon], ExportFixtures.IdentityWithoutIcon));
         Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity));
-        Assert.Null(Icon([noIcon], ExportFixtures.IdentityWithoutIcon));
+
+        var ownIcon = ExportFixtures.IdentityWithoutIcon with { IconFromListings = true };
+        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps, ownIcon));
+        Assert.Null(Icon([noIcon], ownIcon));
+        Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity with { IconFromListings = true }));
     }
 
     [Fact]

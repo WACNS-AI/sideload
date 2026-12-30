@@ -103,7 +103,7 @@ public static partial class SettingsCatalog
                 "Description written into the published files (AltStore subtitle and description, ESign message). May be empty.", 1000,
                 required: false),
             Text<PublicationOptions>(pub, o => o.IconUrl, Publishing, "Repository icon URL",
-                "Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty (the icon of the first listing is used) or an https URL.", 2000,
+                "Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty (the Sideload logo; a private feed shows its first listing's icon) or an https URL.", 2000,
                 required: false, HttpsUrlCheck),
             Text<PublicationOptions>(pub, o => o.Website, Publishing, "Repository website",
                 "Website link written into the AltStore-format files. Empty or an https URL.", 2000, required: false, HttpsUrlCheck),
