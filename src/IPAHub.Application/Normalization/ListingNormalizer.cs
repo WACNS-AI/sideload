@@ -114,7 +114,7 @@ public sealed class ListingNormalizer(Classifier classifier)
             DeveloperKey = developer is null ? null : TextNormalizer.NameKey(developer) is { Length: > 0 } k ? k[..Math.Min(k.Length, 200)] : null,
             Subtitle = TextNormalizer.Clean(e.Subtitle, 300),
             Description = TextNormalizer.Clean(e.Description, 16_000, multiline: true),
-            IconUrl = e.IconUrl,
+            IconUrl = AccountPicture.Is(e.IconUrl) ? null : e.IconUrl,
             Screenshots = e.Screenshots,
             Tags = e.Tags.Select(t => TextNormalizer.Clean(t, 64)).Where(t => t is not null).Select(t => t!).Distinct(StringComparer.OrdinalIgnoreCase).Take(20).ToList(),
             Versions = versions,
