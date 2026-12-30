@@ -14,6 +14,8 @@ its directory, `Info.plist` and one image can be read without the rest.
 
 - When a GitHub releases source has no `iconUrl` setting, ingestion reads the icon from its newest app file
   (`IAppIconReader`). The owner's picture is never used. An `iconUrl` setting always wins.
+- A GitHub account picture is ignored as an app's icon from every source, lists and settings included
+  (`AccountPicture`): the app shows another source's icon or the placeholder.
 - The file is read with range requests of 256 KB through `SafeFetcher`, 48 at most (typically three). A server without
   range support is refused before its body is read, so an app file is still never downloaded whole.
 - The icon is the largest PNG that `Info.plist` names. Xcode stores these in a variant of PNG that browsers cannot show, so

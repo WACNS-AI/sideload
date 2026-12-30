@@ -169,4 +169,55 @@ public sealed class AppIconTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         Assert.Equal(1, await c.ExecuteScalarAsync<int>(
             "SELECT COUNT(*) FROM Sources WHERE Id = @github AND NextRunAt <= UTC_TIMESTAMP(6) + INTERVAL 3 HOUR", new { github }));
     }
+
+    [MySqlFact]
+    public async Task The_second_migration_removes_account_pictures_of_every_source_and_parses_their_sources_again()
+    {
+        var list = await AddSource();
+        var untouched = await AddSource();
+        var state = new IngestionStateStore(db.Db);
+        foreach (var id in new[] { list, untouched }) await state.SaveParseFingerprintAsync(id, new string('a', 64), "x", DateTimeOffset.UtcNow, CancellationToken.None);
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        async Task<long> App(string icon, long source)
+        {
+            var app = await c.ExecuteScalarAsync<long>("""
+                INSERT INTO Applications (CanonicalBundleId, Name, IconUrl, Category, DisplaySourceId, CreatedAt, UpdatedAt)
+                VALUES (@bundle, 'A', @icon, 'Unknown', @source, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)); SELECT LAST_INSERT_ID();
+                """, new { bundle = "org.example.y" + Guid.NewGuid().ToString("N"), icon, source });
+            await c.ExecuteAsync("""
+                INSERT INTO Variants (ApplicationId, VariantKey, Label, CreatedAt, UpdatedAt) VALUES (@app, 'a', 'A', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                INSERT INTO Versions (VariantId, VersionRaw, FirstSeenAt, LastSeenAt) VALUES (LAST_INSERT_ID(), '1', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                INSERT INTO VersionSources (VersionId, SourceId, FirstSeenAt, LastSeenAt) VALUES (LAST_INSERT_ID(), @source, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6));
+                """, new { app, source });
+            return app;
+        }
+
+        string[] pictures = ["https://github.com/a-b.png", "https://github.com/a.png?size=512", "https://avatars.githubusercontent.com/u/1?v=4"];
+        string[] icons = ["https://github.com/a/b/raw/main/icon.png", "https://example.org/avatar.png"];
+        var gone = new List<long>();
+        foreach (var url in pictures) gone.Add(await App(url, list));
+        var kept = new List<long>();
+        foreach (var url in icons) kept.Add(await App(url, untouched));
+
+        const string clean = "SELECT Revision FROM CatalogState WHERE Id = 1 AND DirtySince IS NULL";
+        await c.ExecuteAsync("UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1");
+        var revision = await c.ExecuteScalarAsync<long>("SELECT Revision FROM CatalogState WHERE Id = 1");
+        async Task Migrate()
+        {
+            foreach (var statement in MigrationRunner.Split(MigrationRunner.LoadEmbedded().Single(m => m.Name.Contains("0210", StringComparison.Ordinal)).Sql))
+                await c.ExecuteAsync(statement);
+        }
+
+        await Migrate();
+        // The published feeds are built again without the pictures; with nothing to remove the catalog stays clean.
+        Assert.Equal(revision + 1, await c.ExecuteScalarAsync<long>("SELECT Revision FROM CatalogState WHERE Id = 1 AND DirtySince IS NOT NULL"));
+        await c.ExecuteAsync("UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1");
+        await Migrate();
+        Assert.Equal(revision + 1, await c.ExecuteScalarAsync<long>(clean));
+
+        Assert.Equal(0, await c.ExecuteScalarAsync<int>("SELECT COUNT(IconUrl) FROM Applications WHERE Id IN @gone", new { gone }));
+        Assert.Equal(icons.Length, await c.ExecuteScalarAsync<int>("SELECT COUNT(IconUrl) FROM Applications WHERE Id IN @kept", new { kept }));
+        Assert.Null(await state.GetParseFingerprintAsync(list, CancellationToken.None));
+        Assert.NotNull(await state.GetParseFingerprintAsync(untouched, CancellationToken.None));
+    }
 }
