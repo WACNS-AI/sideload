@@ -16,6 +16,9 @@
     <ProjectReference Include="..\..\src\IPAHub.Host\IPAHub.Host.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\IPAHub.UnitTests\Icons\IconFixtures.cs" Link="Icons\IconFixtures.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

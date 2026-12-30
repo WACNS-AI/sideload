@@ -60,7 +60,8 @@ public sealed class IngestionService(
     TimeProvider clock,
     ILogger<IngestionService> log,
     ISourceSettingsReader? settingsReader = null,
-    IIngestionStateStore? state = null)
+    IIngestionStateStore? state = null,
+    IAppIconReader? icons = null)
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
@@ -104,6 +105,7 @@ public sealed class IngestionService(
         // Listings in a document that was parsed but not applied (suspicious shrink): recorded in the fetch history so an
         // Owner can see what accepting it would leave. Never written to the source itself.
         int? rejectedCount = null;
+        var iconPending = false;
 
         switch (response.Status)
         {
@@ -121,8 +123,14 @@ public sealed class IngestionService(
                 }
 
                 var context = AdapterContext.FromSettings(settingsJson, source.Name, source.CanonicalUrl);
-                IReadOnlyList<NormalizedListing>? listings;
-                (outcome, parsed, listings, errorCode, errorMessage) = ParseAndNormalize(source, response.Body!, context);
+                IReadOnlyList<NormalizedListing>? listings = null;
+                (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!, context);
+                if (outcome == FetchOutcome.Changed && parsed is not null)
+                {
+                    (parsed, iconPending) = await WithIconAsync(source, parsed, ct);
+                    (outcome, parsed, listings, errorCode, errorMessage) = Normalize(source, parsed);
+                }
+
                 if (outcome != FetchOutcome.Changed || parsed is null || listings is null) break;
 
                 if (IsSuspiciousShrink(source, listings.Count))
@@ -203,7 +211,10 @@ public sealed class IngestionService(
             ct);
 
         if (applied is not null && state is not null)
-            await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson, source.Visibility),
+            // While the icon is pending the stored fingerprint matches nothing, so the next fetch parses the document again,
+            // changed or not, and asks for the icon again.
+            await state.SaveParseFingerprintAsync(source.Id,
+                Fingerprint(applied.Format, applied.AdapterVersion + (iconPending ? "\nicon pending" : ""), settingsJson, source.Visibility),
                 $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
         if (success)
@@ -298,14 +309,35 @@ public sealed class IngestionService(
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{format}\n{adapterVersion}\n{settingsJson ?? ""}{(visibility == SourceVisibility.Listed ? "" : "\nvisibility=" + visibility)}")));
 
-    private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) ParseAndNormalize(SourceRecord source, byte[] body,
-        AdapterContext context)
+    /// <summary>GitHub releases state no icon: unless the source's settings do, it is read from the newest app file. An
+    /// icon is an extra, so failing to get one never fails the fetch. True: ask again at the next fetch.</summary>
+    private async Task<(ParsedSource Parsed, bool Pending)> WithIconAsync(SourceRecord source, ParsedSource parsed, CancellationToken ct)
     {
-        var (outcome, parsed, code, message) = Parse(source, body, context);
-        if (outcome != FetchOutcome.Changed || parsed is null) return (outcome, parsed, null, code, message);
+        if (icons is null || parsed.Format != SourceFormat.GitHubReleases || parsed.Meta.IconUrl is not null) return (parsed, false);
+        if (parsed.Entries.SelectMany(e => e.Versions).FirstOrDefault() is not { } newest) return (parsed, false);
         try
         {
-            return (outcome, parsed, normalizer.Normalize(parsed.Entries), null, null);
+            var icon = await icons.ReadAsync(source.Id, newest, ct);
+            return icon.Url is null
+                ? (parsed, icon.Retry)
+                : (parsed with
+                {
+                    Meta = parsed.Meta with { IconUrl = icon.Url },
+                    Entries = parsed.Entries.Select(e => e with { IconUrl = icon.Url }).ToList(),
+                }, icon.Retry);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning(ex, "Could not store the icon of source {SourceId}", source.Id);
+            return (parsed, true);
+        }
+    }
+
+    private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) Normalize(SourceRecord source, ParsedSource parsed)
+    {
+        try
+        {
+            return (FetchOutcome.Changed, parsed, normalizer.Normalize(parsed.Entries), null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

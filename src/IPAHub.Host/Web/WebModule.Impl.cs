@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using IPAHub.Host.Web;
+using IPAHub.Infrastructure.Icons;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
@@ -75,6 +76,16 @@ public static partial class WebModule
         foreach (var (route, file) in WebPages.Routes)
             app.MapMethods(route, [HttpMethods.Get, HttpMethods.Head], (HttpContext ctx) => ServePage(ctx, files, file))
                 .ExcludeFromDescription();
+
+        // Icons read from app files (ADR 0015). The name is the hash of the content, so a copy never goes stale.
+        app.MapMethods("/icons/{hash}.png", [HttpMethods.Get, HttpMethods.Head], (string hash, HttpContext ctx, AppIconFiles icons) =>
+            {
+                if (icons.Find(hash) is not { } path) return Results.NotFound();
+                ctx.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                ctx.Response.Headers.AccessControlAllowOrigin = "*";
+                return Results.File(path, "image/png", entityTag: new EntityTagHeaderValue($"\"{hash}\""));
+            })
+            .ExcludeFromDescription();
 
         // The admin UI is static files under /admin; redirect so its relative asset paths resolve.
         app.MapMethods("/admin", [HttpMethods.Get, HttpMethods.Head], () => Results.Redirect(WebPages.AdminIndex))

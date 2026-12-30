@@ -4,6 +4,7 @@ using IPAHub.Application.Sources;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
 using IPAHub.Infrastructure.Http.Proxies;
+using IPAHub.Infrastructure.Icons;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
@@ -50,6 +51,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<OutboundExits>();
         services.AddSingleton<IOutboundExits>(sp => sp.GetRequiredService<OutboundExits>());
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
+        services.AddSingleton<AppIconFiles>();
+        services.AddSingleton<IAppIconReader, AppIconReader>();
 
         services.AddInfrastructureModules(config);
         return services;

@@ -9,13 +9,14 @@ namespace IPAHub.Application.Sources.Adapters;
 /// <c>tag_name</c> → version, <c>published_at</c> → date, asset <c>browser_download_url</c>/<c>size</c>/<c>digest</c>,
 /// <c>body</c> → changelog. Prereleases form a separate "beta" variant. The release JSON has no bundle ID or app name,
 /// so they come from the source's settings (<see cref="AdapterContext"/>); without a bundle ID the parse fails.
-/// Without an icon in the settings, the icon is the repository owner's GitHub picture.
+/// It has no icon either: without one in the settings the icon stays unknown here, and ingestion reads it from the app file
+/// (<see cref="Ports.IAppIconReader"/>). The repository owner's picture is not the app's icon and is never used as one.
 /// Field mapping and research notes: docs/formats/source-formats.md.
 /// </summary>
 public sealed class GitHubReleasesAdapter : ISourceAdapter
 {
     public SourceFormat Format => SourceFormat.GitHubReleases;
-    public string Version => "github-releases/2";
+    public string Version => "github-releases/3";
 
     public const string BetaVariant = "beta";
 
@@ -124,7 +125,7 @@ public sealed class GitHubReleasesAdapter : ISourceAdapter
         if (withoutIpa > 0) issues.Add("$", "no_ipa_asset", $"{withoutIpa} releases have no usable https .ipa asset.");
 
         var entries = new List<ParsedEntry>();
-        var icon = context.IconUrl ?? OwnerPicture(newest);
+        var icon = context.IconUrl;
         var raw = newest is { } n ? JsonRead.Subset(n, ["html_url"]) : null;
         ParsedEntry Entry(IReadOnlyList<ParsedVersion> versions, string? variant) => new()
         {
@@ -149,16 +150,6 @@ public sealed class GitHubReleasesAdapter : ISourceAdapter
 
         var meta = new ParsedSourceMeta(name, context.BundleId, context.Description, icon, null, "github-releases");
         return new ParsedSource(Format, Version, meta, entries, issues.ToList(), []);
-    }
-
-    /// <summary><c>https://github.com/{owner}.png</c>, GitHub's address for an account's picture, from the release's
-    /// <c>html_url</c>; null when that is not a github.com repository address.</summary>
-    private static string? OwnerPicture(JsonElement? release)
-    {
-        if (release is not { } r || JsonRead.Url(r, "html_url") is not { } url || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
-        if (!string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) || uri.Segments.Length < 3) return null;
-        var owner = uri.Segments[1].TrimEnd('/');
-        return owner.Length is > 0 and <= 39 && owner.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_') ? $"https://github.com/{owner}.png" : null;
     }
 
     private readonly record struct Asset(string Url, long? Size, string? Sha256);

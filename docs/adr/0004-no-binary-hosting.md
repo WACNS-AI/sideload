@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-17
+- Amended by: [ADR 0015](0015-icons-from-app-files.md) (app icons are stored)
 
 ## Context
 

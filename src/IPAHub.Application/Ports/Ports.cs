@@ -6,7 +6,13 @@ namespace IPAHub.Application.Ports;
 
 // ---------------------------------------------------------------- fetching
 
-public sealed record FetchRequest(string Url, string? ETag, string? LastModified, long MaxBytes, long MaxDecompressedBytes, TimeSpan Deadline);
+/// <param name="Range">Only this part of the file. A server that would send the whole file instead is refused
+/// (<c>range_unsupported</c>) before its body is read.</param>
+public sealed record FetchRequest(string Url, string? ETag, string? LastModified, long MaxBytes, long MaxDecompressedBytes, TimeSpan Deadline,
+    ByteRange? Range = null);
+
+/// <summary><paramref name="Length"/> bytes from offset <paramref name="From"/>; fewer at the end of the file.</summary>
+public readonly record struct ByteRange(long From, long Length);
 
 public enum FetchStatus
 {
@@ -21,6 +27,8 @@ public sealed record FetchResponse
     public int? HttpStatus { get; init; }
     public byte[]? Body { get; init; }
     public string? ContentHash { get; init; }
+    /// <summary>Size of the whole file, when a <see cref="FetchRequest.Range"/> was asked for.</summary>
+    public long? TotalLength { get; init; }
     public string? ETag { get; init; }
     public string? LastModified { get; init; }
     public TimeSpan? RetryAfter { get; init; }
