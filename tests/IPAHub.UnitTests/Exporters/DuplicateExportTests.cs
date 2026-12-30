@@ -60,6 +60,19 @@ public sealed class DuplicateExportTests
     }
 
     [Fact]
+    public void A_beta_or_a_bare_tag_never_replaces_a_numbered_release()
+    {
+        // Seen live on 2026-12-30: TVBox Swift, BuildBox and COD4iOS.
+        var stable = App(2, "v1.3.0", 4, 5);
+        Assert.Equal("2.ipa", Kept(new AltStoreExporter(), App(1, "2.0", 14, 5) with { VariantKey = "stock:beta" }, stable));
+        Assert.Equal("2.ipa", Kept(new SideStoreExporter(), App(1, "test9", 14, 5), stable));
+        Assert.Equal("2.ipa", Kept(new AltStoreExporter(), App(1, "R5_FINAL", 14, 5), App(2, "1.0.4", 4, 5)));
+        // The official beta still comes before somebody else's release, and a beta alone is listed.
+        Assert.Equal("1.ipa", Kept(new AltStoreExporter(), App(1, "1.0", 1, 6, publishers: [6]) with { VariantKey = "stock:beta" }, stable));
+        Assert.Equal("1.ipa", Kept(new AltStoreExporter(), App(1, "nightly", 1, 6) with { VariantKey = "stock:beta" }));
+    }
+
+    [Fact]
     public async Task A_repeated_listing_appears_only_where_its_original_does_not()
     {
         var original = App(1, "0.9.9", 20, source: 32, score: 60);
