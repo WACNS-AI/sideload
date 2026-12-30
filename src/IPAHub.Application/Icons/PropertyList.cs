@@ -8,13 +8,15 @@ namespace IPAHub.Application.Icons;
 /// <summary>
 /// Reads an Apple property list, binary or XML, from an untrusted file. Dictionaries become
 /// <see cref="Dictionary{TKey,TValue}"/>, arrays <see cref="List{T}"/> and strings <see cref="string"/>; every other
-/// value is null, because only names are needed. Depth and object count are bounded (a binary list can refer to one object
-/// many times); anything malformed is an <see cref="InvalidDataException"/>.
+/// value is null, because only names are needed. Depth, object count and text are bounded (a binary list can refer to one
+/// object many times); anything malformed is an <see cref="InvalidDataException"/>.
 /// </summary>
 public static class PropertyList
 {
     private const int MaxDepth = 32;
     private const int MaxObjects = 50_000;
+    /// <summary>Characters of all texts together, each counted as often as it is referred to.</summary>
+    private const int MaxText = 2 * 1024 * 1024;
 
     public static object? Parse(byte[] data)
     {
@@ -99,6 +101,7 @@ public static class PropertyList
         private readonly long _top;
         private readonly long _table;
         private int _read;
+        private long _text;
 
         public Binary(byte[] data)
         {
@@ -148,6 +151,7 @@ public static class PropertyList
                 if (length < 0 || length > _data.Length) throw new InvalidDataException("Bad binary property list length.");
             }
 
+            if (kind is 0x5 or 0x6 && (_text += length) > MaxText) throw new InvalidDataException("Binary property list holds too much text.");
             switch (kind)
             {
                 case 0x5:

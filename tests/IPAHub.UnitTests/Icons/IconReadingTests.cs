@@ -109,6 +109,27 @@ public class IconReadingTests
         Assert.Throws<InvalidDataException>(() => PropertyList.Parse(Encoding.UTF8.GetBytes(string.Concat(Enumerable.Repeat("<array>", 5000)))));
     }
 
+    /// <summary>An array of 200 references to one 100,000-character text: 120 KB that would become 40 MB in memory (a file of
+    /// the allowed size could reach gigabytes).</summary>
+    [Fact]
+    public void A_text_referred_to_many_times_does_not_fill_the_memory()
+    {
+        const int references = 200, length = 100_000;
+        byte[] bomb =
+        [
+            .. "bplist00"u8,
+            0xAF, 0x10, references, .. Enumerable.Repeat((byte)1, references), // object 0, at 8
+            0x5F, 0x12, 0, 1, 0x86, 0xA0, .. Enumerable.Repeat((byte)'a', length), // object 1, at 211
+            0, 0, 0, 8, 0, 0, 0, 211,
+            0, 0, 0, 0, 0, 0, 4, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 1, 0x87, 0x79, // the table, at 211 + 6 + 100,000
+        ];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var ex = Record.Exception(() => PropertyList.Parse(bomb));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 8 * 1024 * 1024);
+        Assert.Contains("too much text", Assert.IsType<InvalidDataException>(ex).Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task The_largest_icon_named_by_the_app_is_used()
     {
