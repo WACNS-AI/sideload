@@ -70,7 +70,7 @@
           'Version ' + u.version,
           u.variantLabel ? ' · ' + u.variantLabel : '',
           ' · ',
-          ui.time(when, u.releaseDate ? 'released' : 'first seen')
+          ui.releaseTime(when, u.releaseDate ? 'released' : 'first seen')
         ])
       ])
     ]);

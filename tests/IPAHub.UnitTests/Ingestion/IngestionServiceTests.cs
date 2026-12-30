@@ -471,7 +471,7 @@ public class IngestionServiceTests
         Assert.Equal(1, h.Catalog.Applied); // but it was re-applied with the current adapter
         Assert.False(h.Repo.Update!.ContentChanged);
         Assert.Equal(3, h.Repo.Update.EntryCount);
-        Assert.Equal("AltStore/altstore/2", state.SavedAdapterVersion);
+        Assert.Equal("AltStore/altstore/3", state.SavedAdapterVersion);
         Assert.NotEqual(new string('0', 64), state.Fingerprint);
 
         var second = await h.Service.RunAsync(5, null, CancellationToken.None);

@@ -30,7 +30,7 @@ public sealed class ESignExporter : ICatalogExporter, ISourceUrlExporter, IShape
         w.WriteString("name", identity.Name);
         w.WriteString("identifier", identity.Identifier);
         w.WriteString("sourceURL", sourceUrl);
-        if (identity.IconUrl is not null) w.WriteString("sourceicon", identity.IconUrl);
+        if (ExportJson.RepositoryIcon(identity, apps) is { } icon) w.WriteString("sourceicon", icon);
         if (identity.Description is not null) w.WriteString("message", identity.Description);
         // Present (empty) in every observed sample; empty means no payment or unlock page.
         w.WriteString("payURL", "");

@@ -30,7 +30,7 @@
         el('a', { cls: 'update-title stretched-link', attrs: { href: '/app/' + encodeURIComponent(String(u.appId)) + '?variant=' + encodeURIComponent(String(u.variantId)) }, text: u.appName }),
         el('p', { cls: 'update-meta' }, [
           'Version ' + u.version + (u.variantLabel ? ' · ' + u.variantLabel : '') + ' · ' + fmt.category(u.category) + ' · ',
-          ui.time(u.releaseDate || u.firstSeenAt, u.releaseDate ? 'released' : 'first seen')
+          ui.releaseTime(u.releaseDate || u.firstSeenAt, u.releaseDate ? 'released' : 'first seen')
         ])
       ])
     ]));

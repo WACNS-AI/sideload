@@ -54,7 +54,7 @@ the AltStore flat mapping reads, and keeps every raw key it keeps, so the parsed
 keys. ESign reads `sourceicon` as well as `iconURL`. Note that IPAHub's own AltStore export carries `sourceURL`, so a
 flat AltStore document with `sourceURL` is labelled ESign; this is harmless because the entries are the same.
 
-## AltStore (`AltStoreAdapter`, `altstore/2`)
+## AltStore (`AltStoreAdapter`, `altstore/3`)
 
 | Upstream | Parsed |
 |---|---|
@@ -86,13 +86,13 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots`, `screenshotURLs` | `Screenshots` |
 | the AltStore raw keys plus `type`, `lock`, `isLanZouCloud`, `versionType`, `appType` | `RawJson` |
 
-## Scarlet (`ScarletAdapter`, `scarlet/1`)
+## Scarlet (`ScarletAdapter`, `scarlet/2`)
 
 | Upstream | Parsed |
 |---|---|
 | `META.repoName`/`name`, `repoIdentifier`/`identifier`, `repoDescription`/`description`, `repoIcon`/`icon`, `repoWebsite`/`website` | `Meta`; schema `scarlet` |
 | every other top-level array (except the case-sensitive keys `META`, `sources`, `repos`, `linkedSources`, `apps`, `news`, `featured`) | a section; its items are entries |
-| section name | `CategoryHint` and a tag. In a modification-labelled section such as `Tweaked`, an item's own `category` is the hint instead, because the section describes how the build was made |
+| section name | `CategoryHint` and a tag. In a modification-labelled section such as `Tweaked`, an item's own `category` is the hint instead, because the section describes how the build was made. In a section named `apps`, an item with `type` 2 is hinted `Games` (observed at AppTesters, where every such item is a game; other codes have no known meaning) |
 | section or item `category` with a modification label | `ModificationHint = Modified` |
 | item `category` | tag (and the hint, as above) |
 | `name`, `bundleID`/`bundleIdentifier`/`bundleId` | `Name`, `BundleId`; `ExternalEntryId = "<section>/<bundleID>"` |
@@ -102,7 +102,7 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots` | `Screenshots` |
 | `banner`, `appstore`, `contact`, `enableBackup`, `category`, `devIcon`, `debs` | `RawJson` |
 
-## GitHub releases (`GitHubReleasesAdapter`, `github-releases/1`)
+## GitHub releases (`GitHubReleasesAdapter`, `github-releases/2`)
 
 The input is the response of `GET https://api.github.com/repos/{owner}/{repo}/releases`, which is an array. A single
 release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is also accepted.
@@ -118,7 +118,7 @@ release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is 
 | that asset's `size` | `SizeBytes` |
 | that asset's `digest` (`sha256:<hex>`) | `Sha256Claimed` |
 | more than one candidate asset | `multiple_ipa_assets` issue; the first is used, never guessed between |
-| `html_url` of the newest listed release | `RawJson` |
+| `html_url` of the newest listed release | `RawJson`; without an `iconUrl` setting also the icon: the owner's GitHub picture, `https://github.com/{owner}.png` |
 
 The release JSON carries no bundle ID, app name or developer, so they come from the source's settings. A build is
 never labelled with a developer unless the settings say so.
@@ -151,7 +151,7 @@ and key order:
 | `developer` | text, at most 200 characters, no control characters | `Developer`; never guessed when unset |
 | `subtitle` | text, at most 300 characters, no control characters | `Subtitle` |
 | `description` | text; line breaks and tabs allowed, other control characters not | `Description` |
-| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl` |
+| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl`; without it, GitHub releases use the repository owner's GitHub picture |
 | `category` | an `AppCategory` name, any letter case (stored as the name) | `CategoryHint` |
 | `modification` | a `ModificationType` name, any letter case (stored as the name) | `ModificationHint`; an explicit administrator statement, not an inference |
 | `includePrereleases` | `true` or `false` | GitHub prereleases listed as the `beta` variant; default `true` |

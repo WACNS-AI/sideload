@@ -50,7 +50,7 @@ public sealed class ScarletExporter : ICatalogExporter, IShapedCatalogExporter
         w.WritePropertyName("META");
         w.WriteStartObject();
         w.WriteString("repoName", identity.Name);
-        if (identity.IconUrl is not null) w.WriteString("repoIcon", identity.IconUrl);
+        if (ExportJson.RepositoryIcon(identity, apps) is { } icon) w.WriteString("repoIcon", icon);
         w.WriteEndObject();
 
         var bySection = apps.ToLookup(SectionOf);
