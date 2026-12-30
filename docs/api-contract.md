@@ -2,6 +2,10 @@
 
 DTOs: `src/IPAHub.Contracts/PublicContracts.cs` and `AdminContracts.cs`. JSON camelCase, UTC ISO 8601, enums as strings.
 Errors are RFC 9457 problem details (`application/problem+json`). Every response carries `X-Correlation-Id`.
+The published version for API users is https://sideload.wacns.com/api-docs, rendered from the OpenAPI document
+(`/api/openapi/v1.json`). Its summaries and response types stand next to each route (`.Doc<T>(…)`); parameters, access and
+sections are described in `src/IPAHub.Host/Shared/ApiDocs.cs`. `ApiDocumentationTests` fails when a route or parameter has
+no description. This file adds the rules behind the answers.
 List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable order with id tie-break.
 
 ## Public (`/api/v1`, anonymous, cacheable, rate-limited `public-read` unless noted)
@@ -315,12 +319,20 @@ The admin UI sends such a session to `/admin/account.html`.
 | GET | /admin/audit | admin.read | Page&lt;AuditDto&gt; `actor` (exact), `action` (prefix: `catalog.` lists every catalog action), `targetType` (exact), `targetId` (exact), `from`, `to` (UTC ISO 8601) |
 | GET | /admin/incidents | admin.read | IncidentDto[] `state` (IncidentStates), `limit` (1–500, default 200); open first |
 | POST | /admin/incidents/{id}/resolve | admin.operate | ReasonRequest |
-| GET | /admin/settings | admin.read | SettingDto[] |
-| PATCH | /admin/settings | admin.owner | UpdateSettingRequest → SettingDto. `expectedVersion` must equal the stored version (409 otherwise); `expectedVersion: 0` **creates** a key that does not exist yet (409 if it does). No keys are seeded |
+| GET | /admin/publications/compare | admin.read | PublicationCompareDto: per-file differences between publications `from` and `to` (both required ids); 409 when a generation is no longer on disk |
+| GET | /admin/settings | admin.read | SettingsPageDto: every setting with its value, limits and version, and whether a restart is pending |
+| PUT | /admin/settings | admin.owner | SaveSettingRequest `{ key, value, expectedVersion, reason }` → SettingDefinitionDto; 409 when `expectedVersion` is not the stored version |
+| POST | /admin/settings/reset | admin.owner | ResetSettingRequest `{ key, expectedVersion, reason }` → SettingDefinitionDto: back to the default |
+| POST | /admin/system/restart | admin.owner | RestartRequest `{ reason }` → 202 RestartResponse |
 | GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto (`mustChangePassword`: a change is pending), CreateUserRequest, UpdateUserRequest. Passwords follow the password policy (400 `code: weak_password`). **Creating** a user, and **resetting another user's password** (`newPassword`), set `mustChangePassword`; a reset also rotates their stamp (all their sessions end). An owner resetting their **own** password here is not asked to change it again |
 | POST | /admin/users/{id}/mfa/reset | admin.owner | ReasonRequest → 204: turns the user's MFA off, clears the active and pending TOTP secrets and rotates their security stamp (all their sessions end); for a lost authenticator or a lost Data Protection key ring. Audited `user.mfa.reset`. 400 without a reason, 404 unknown user, 409 for your own account (use /auth/mfa/disable) |
 | GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once). A key authenticates only while its creator is enabled and still an Owner; it carries no roles and is authorized by its scopes alone |
-| GET | /admin/notifications | admin.read | NotificationChannelDto[] |
+| GET | /admin/notifications/channels, /admin/notifications | admin.read | ChannelDto[] (the second address is the older one); never a secret |
+| GET | /admin/notifications/channels/{id} | admin.read | ChannelDto |
+| POST | /admin/notifications/channels | admin.owner | CreateChannelRequest → 201 ChannelDto |
+| PATCH | /admin/notifications/channels/{id} | admin.owner | UpdateChannelRequest → ChannelDto (null fields unchanged) |
+| DELETE | /admin/notifications/channels/{id} | admin.owner | `reason` query parameter → 204 |
+| POST | /admin/notifications/channels/{id}/test | admin.owner | ReasonRequest → ChannelTestResultDto |
 | GET | /admin/backups | admin.read | BackupDto[] |
 | GET | /admin/github-tokens | admin.read | GitHubTokenDto[] (name, last four characters, last check, use; never the token) |
 | POST | /admin/github-tokens | admin.owner | AddGitHubTokenRequest `{ name, token, reason }` → 201 GitHubTokenDto; 400 when GitHub refuses it or it has scopes or private access; 409 when already stored |

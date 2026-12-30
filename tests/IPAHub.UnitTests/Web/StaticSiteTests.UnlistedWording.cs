@@ -11,7 +11,7 @@ namespace IPAHub.UnitTests.Web;
 public sealed partial class StaticSiteTests
 {
     /// <summary>The asset release token of the unlisted-sources release (builder.js and source.js changed).</summary>
-    private const string UnlistedReleaseAssetToken = "20261230";
+    private const string UnlistedReleaseAssetToken = "20261231";
 
     [Fact]
     public void Transparency_page_says_unlisted_sources_exist_and_are_not_shown_publicly()

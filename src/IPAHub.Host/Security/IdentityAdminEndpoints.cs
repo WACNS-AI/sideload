@@ -21,18 +21,27 @@ public static partial class IdentityAdminEndpoints
 
     public static IEndpointRouteBuilder MapIdentityAdminEndpoints(this IEndpointRouteBuilder app)
     {
-        var g = app.MapGroup("/api/v1/admin").WithTags("Admin: users and API keys").RequireAuthorization(Policies.Owner);
+        var g = app.MapGroup("/api/v1/admin").WithTags(ApiDocs.AdminIdentityTag).RequireAuthorization(Policies.Owner)
+            .ProducesProblem(StatusCodes.Status401Unauthorized).ProducesProblem(StatusCodes.Status403Forbidden);
 
-        g.MapGet("/users", async (IUserStore users, CancellationToken ct) => Results.Ok((await users.ListAsync(ct)).Select(ToDto).ToList()));
+        g.MapGet("/users", async (IUserStore users, CancellationToken ct) => Results.Ok((await users.ListAsync(ct)).Select(ToDto).ToList()))
+            .Doc<IReadOnlyList<UserDto>>("List user accounts.");
         g.MapGet("/users/{id:long}", async (long id, IUserStore users, CancellationToken ct) =>
-            await users.FindByIdAsync(id, ct) is { } u ? Results.Ok(ToDto(u)) : NotFound("User"));
-        g.MapPost("/users", CreateUserAsync);
-        g.MapPatch("/users/{id:long}", UpdateUserAsync);
-        g.MapPost("/users/{id:long}/mfa/reset", ResetUserMfaAsync);
+            await users.FindByIdAsync(id, ct) is { } u ? Results.Ok(ToDto(u)) : NotFound("User"))
+            .Doc<UserDto>("One user account.", problems: [404]);
+        g.MapPost("/users", CreateUserAsync)
+            .Doc<UserDto>("Create a user, who must choose a new password at first sign-in.", StatusCodes.Status201Created, [400, 409]);
+        g.MapPatch("/users/{id:long}", UpdateUserAsync)
+            .Doc<UserDto>("Change a user's roles, disable them or reset their password.", problems: [400, 404, 409]);
+        g.MapPost("/users/{id:long}/mfa/reset", ResetUserMfaAsync)
+            .DocNoContent("Turn off another user's two-factor sign-in and end their sessions.", 400, 404, 409);
 
-        g.MapGet("/apikeys", async (IApiKeyStore keys, CancellationToken ct) => Results.Ok((await keys.ListAsync(ct)).Select(ToDto).ToList()));
-        g.MapPost("/apikeys", CreateApiKeyAsync);
-        g.MapPost("/apikeys/{id:long}/revoke", RevokeApiKeyAsync);
+        g.MapGet("/apikeys", async (IApiKeyStore keys, CancellationToken ct) => Results.Ok((await keys.ListAsync(ct)).Select(ToDto).ToList()))
+            .Doc<IReadOnlyList<ApiKeyDto>>("List API keys with their scopes, expiry and last use. The keys are never returned.");
+        g.MapPost("/apikeys", CreateApiKeyAsync)
+            .Doc<CreatedApiKeyDto>("Create an API key. The secret is shown only in this answer.", StatusCodes.Status201Created, 400);
+        g.MapPost("/apikeys/{id:long}/revoke", RevokeApiKeyAsync)
+            .Doc<ApiKeyDto>("Revoke an API key at once.", problems: [400, 404]);
         return app;
     }
 

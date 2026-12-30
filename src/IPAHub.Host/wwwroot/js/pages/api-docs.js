@@ -7,19 +7,85 @@
   var METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
   var spec = null;
 
-  function refName(schema) {
-    if (!schema) return '';
-    if (schema.$ref) return String(schema.$ref).split('/').pop();
-    if (schema.type === 'array') return refName(schema.items) + '[]';
-    var t = Array.isArray(schema.type) ? schema.type.filter(function (x) { return x !== 'null'; }).join(' | ') : schema.type;
-    return (t || 'object') + (schema.format ? ' (' + schema.format + ')' : '');
+  function lastPart(ref) { return String(ref).split('/').pop(); }
+
+  /** The non-null part of a schema: { oneOf: [null, X] } is X. */
+  function unwrap(schema) {
+    var options = schema && (schema.oneOf || schema.anyOf);
+    if (!options) return schema;
+    return options.filter(function (o) { return o.type !== 'null'; })[0] || schema;
   }
 
-  function contentSchema(content) {
-    if (!content) return '';
+  function refName(schema) {
+    schema = unwrap(schema);
+    if (!schema) return '';
+    if (schema.$ref) return lastPart(schema.$ref);
+    var types = [].concat(schema.type || 'object').filter(function (x) { return x !== 'null'; });
+    if (types.indexOf('array') >= 0) return refName(schema.items) + '[]';
+    // The server also reads numbers written as text ("integer | string" with a pattern); it always writes numbers.
+    if (types.length > 1 && schema.pattern) types = types.filter(function (x) { return x !== 'string'; });
+    if (schema.additionalProperties && typeof schema.additionalProperties === 'object') return 'map of ' + refName(schema.additionalProperties);
+    return types.join(' | ') + (schema.format ? ' (' + schema.format + ')' : '');
+  }
+
+  function nullable(schema) {
+    if (!schema) return false;
+    return [].concat(schema.type || []).indexOf('null') >= 0 || (schema.oneOf || schema.anyOf || []).some(function (o) { return o.type === 'null'; });
+  }
+
+  /** Names of the component schemas a schema refers to itself (through arrays and maps too). */
+  function directRefs(schema) {
+    schema = unwrap(schema);
+    if (!schema) return [];
+    if (schema.$ref) return [lastPart(schema.$ref)];
+    if (schema.items) return directRefs(schema.items);
+    return typeof schema.additionalProperties === 'object' ? directRefs(schema.additionalProperties) : [];
+  }
+
+  /** The component schemas behind a schema, the outermost first, each once. */
+  function reachable(schema) {
+    var all = (spec.components && spec.components.schemas) || {};
+    var seen = [];
+    var queue = directRefs(schema);
+    while (queue.length) {
+      var name = queue.shift();
+      if (seen.indexOf(name) >= 0 || !all[name]) continue;
+      seen.push(name);
+      var props = all[name].properties || {};
+      Object.keys(props).forEach(function (p) { queue = queue.concat(directRefs(props[p])); });
+    }
+    return seen;
+  }
+
+  function fieldTable(name) {
+    var schema = spec.components.schemas[name];
+    var props = schema.properties || {};
+    return el('div', { cls: 'table-responsive' }, [el('table', { cls: 'table table-sm' }, [
+      el('caption', { text: name }),
+      el('thead', {}, [el('tr', {}, ['Field', 'Type', 'Can be null'].map(function (t) { return el('th', { attrs: { scope: 'col' }, text: t }); }))]),
+      el('tbody', {}, Object.keys(props).map(function (p) {
+        return el('tr', {}, [el('td', {}, [el('code', { text: p })]), el('td', { text: refName(props[p]) }), el('td', { text: nullable(props[p]) ? 'Yes' : 'No' })]);
+      }))
+    ])]);
+  }
+
+  /** A closed "Fields" block; its tables are built when it is first opened, because the document has over 100 schemas. */
+  function fields(label, schema) {
+    if (!schema || !reachable(schema).length) return null;
+    var details = el('details', { cls: 'op-fields' }, [el('summary', {}, [label + ' ', el('code', { text: refName(schema) })])]);
+    details.addEventListener('toggle', function build() {
+      if (!details.open) return;
+      details.removeEventListener('toggle', build);
+      reachable(schema).forEach(function (name) { details.appendChild(fieldTable(name)); });
+    });
+    return details;
+  }
+
+  function schemaOf(content) {
+    if (!content) return null;
     var types = Object.keys(content);
     var json = types.filter(function (t) { return t.indexOf('json') >= 0; })[0] || types[0];
-    return json && content[json] ? refName(content[json].schema) : '';
+    return json && content[json] ? content[json].schema : null;
   }
 
   function resolveParam(p) {
@@ -35,12 +101,12 @@
 
   function operation(path, method, op, index) {
     var params = (op.parameters || []).map(resolveParam);
-    var idBase = 'op-' + index;
+    var idBase = op.operationId || 'op-' + index;
     var children = [
-      el('h3', { cls: 'op-title', attrs: { id: idBase } }, [
+      el('h4', { cls: 'op-title', attrs: { id: idBase } }, [
         el('span', { cls: 'op-method op-' + method, text: method.toUpperCase() }),
         ' ',
-        el('code', { cls: 'op-path', text: path })
+        el('a', { cls: 'op-link', attrs: { href: '#' + idBase } }, [el('code', { cls: 'op-path', text: path })])
       ]),
       op.summary ? el('p', { cls: 'mb-1', text: op.summary }) : null,
       op.description ? el('p', { cls: 'small text-body-secondary', text: op.description }) : null
@@ -61,14 +127,15 @@
       ])]));
     }
     if (op.requestBody) {
-      children.push(el('p', { cls: 'small mb-1' }, [el('strong', { text: 'Request body: ' }), el('code', { text: contentSchema(op.requestBody.content) || 'see schema' })]));
+      children.push(fields('Request body', schemaOf(op.requestBody.content)));
     }
     var responses = op.responses ? Object.keys(op.responses) : [];
+    responses.filter(function (code) { return code.charAt(0) === '2'; }).forEach(function (code) {
+      children.push(fields('Response', schemaOf(op.responses[code].content)));
+    });
     if (responses.length) {
-      children.push(el('ul', { cls: 'op-responses' }, responses.map(function (code) {
-        var r = op.responses[code] || {};
-        var schema = contentSchema(r.content);
-        return el('li', {}, [el('code', { text: code }), ' ', r.description || '', schema ? ' → ' : '', schema ? el('code', { text: schema }) : null]);
+      children.push(el('ul', { cls: 'op-responses', attrs: { 'aria-label': 'Response codes' } }, responses.map(function (code) {
+        return el('li', {}, [el('code', { text: code }), ' ', (op.responses[code] || {}).description || '']);
       })));
     }
     return el('article', { cls: 'op', attrs: { 'data-search': (method + ' ' + path + ' ' + (op.summary || '') + ' ' + (op.description || '')).toLowerCase() } }, children);
@@ -76,9 +143,6 @@
 
   function render(doc) {
     spec = doc;
-    var info = doc.info || {};
-    // The OpenAPI document's title is the server assembly name; the page shows the public product name instead.
-    $('#api-version').text('Sideload public API' + (info.version ? ' · version ' + info.version : '') + (doc.openapi ? ' · OpenAPI ' + doc.openapi : ''));
     var groups = {};
     var order = [];
     var count = 0;
@@ -86,7 +150,7 @@
       var item = doc.paths[path] || {};
       METHODS.forEach(function (m) {
         var op = item[m];
-        if (!op) return;
+        if (!op || m === 'head') return; // HEAD answers the headers of GET
         var tag = op.tags && op.tags.length ? op.tags[0] : (path.split('/')[3] || 'other');
         if (!groups[tag]) { groups[tag] = []; order.push(tag); }
         groups[tag].push({ path: path, method: m, op: op });
@@ -101,14 +165,23 @@
       return;
     }
     var i = 0;
+    // Sections in the order of the document's tags, then any tag it does not describe.
+    var known = (doc.tags || []).map(function (t) { return t.name; });
+    var about = {};
+    (doc.tags || []).forEach(function (t) { about[t.name] = t.description; });
+    order = known.filter(function (t) { return groups[t]; }).concat(order.filter(function (t) { return known.indexOf(t) < 0; }));
     order.forEach(function (tag) {
       var id = 'tag-' + slug(tag);
       $toc.append(el('li', {}, [el('a', { attrs: { href: '#' + id }, text: tag + ' (' + groups[tag].length + ')' })]));
-      var section = el('section', { cls: 'op-group', attrs: { 'aria-labelledby': id } }, [el('h2', { cls: 'h5', attrs: { id: id }, text: tag })]);
+      var section = el('section', { cls: 'op-group', attrs: { 'aria-labelledby': id } }, [el('h3', { cls: 'h5', attrs: { id: id }, text: tag }),
+        about[tag] ? el('p', { cls: 'text-body-secondary', text: about[tag] }) : null]);
       groups[tag].forEach(function (g) { section.appendChild(operation(g.path, g.method, g.op, i++)); });
       $list.append(section);
     });
     $('#api-summary').text(count + ' operations documented.');
+    // The list did not exist when the browser looked for the address's #part.
+    var target = window.location.hash.length > 1 && document.getElementById(window.location.hash.slice(1));
+    if (target) target.scrollIntoView({ behavior: 'instant' });
   }
 
   function filter(q) {

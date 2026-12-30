@@ -16,24 +16,30 @@ public static class AdminSettingsEndpoints
 {
     public static void MapSettings(RouteGroupBuilder g)
     {
-        g.MapGet("/settings", async (SettingsService svc, CancellationToken ct) => Results.Ok(await svc.GetPageAsync(ct)));
+        g.MapGet("/settings", async (SettingsService svc, CancellationToken ct) => Results.Ok(await svc.GetPageAsync(ct)))
+            .Doc<SettingsPageDto>("Every setting with its current value, limits and version. Secrets are hidden.");
 
         g.MapPut("/settings", async (SaveSettingRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
                 ToHttp(await svc.SaveAsync(body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<SettingDefinitionDto>("Save one setting. expectedVersion must match its current version.", problems: [400, 404, 409]);
 
         g.MapPost("/settings/reset", async (ResetSettingRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
                 ToHttp(await svc.ResetAsync(body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<SettingDefinitionDto>("Put one setting back to its default.", problems: [400, 404, 409]);
 
         // The only write path of the internal shrink acceptance row (not a registry setting).
         g.MapPost("/sources/{id:long}/accept-shrink", async (long id, AcceptShrinkRequest body, HttpContext ctx, ShrinkAcceptanceService svc,
                 CancellationToken ct) => ToHttp(await svc.AcceptAsync(id, body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<ShrinkAcceptanceDto>("Accept a source file that suddenly lists far fewer apps, by the contentHash from its history.", problems: [400, 404, 409])
+            .WithTags(ApiDocs.AdminSourcesTag);
 
         g.MapPost("/system/restart", async (RestartRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
                 ToHttp(await svc.RestartAsync(body, AdminHttp.Actor(ctx), ct), r => Results.Json(r, statusCode: StatusCodes.Status202Accepted)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<RestartResponse>("Restart the service so saved settings take effect.", StatusCodes.Status202Accepted, 400);
     }
 
     internal static IResult ToHttp<T>(SettingsResult<T> result, Func<T, IResult>? ok = null) => result.Status switch

@@ -471,7 +471,8 @@ public sealed class PrivateFeedHttpTests(MySqlFixture db) : IClassFixture<MySqlF
         using var openApi = await client.GetAsync("/api/openapi/v1.json");
         Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
         var doc = await openApi.Content.ReadAsStringAsync();
-        Assert.DoesNotContain("/private", doc, StringComparison.OrdinalIgnoreCase);
+        // The route, not the names of the admin schemas ("#/components/schemas/PrivateFeedInfoDto").
+        Assert.DoesNotContain("/private/", doc, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("/custom/{installer}.json", doc, StringComparison.Ordinal);
 
         foreach (var url in new[] { "/api/v1/apps", "/api/v1/sources", "/custom/altstore.json", "/status.json", "/privateer" })
