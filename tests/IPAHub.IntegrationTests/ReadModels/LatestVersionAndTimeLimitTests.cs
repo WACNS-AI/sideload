@@ -49,6 +49,27 @@ public sealed class LatestVersionAndTimeLimitTests(MySqlFixture db) : IClassFixt
     }
 
     [MySqlFact]
+    public async Task The_publishers_version_is_the_latest_until_its_link_breaks()
+    {
+        using var h = new ReadModelHarness(db);
+        var t = Token();
+        var bundle = $"com.{t}.official";
+        var publisher = await _seed.SourceAsync($"Publisher {t}", RightsState.Permitted, trust: TrustState.PublisherVerified);
+        var list = await _seed.SourceAsync($"List {t}", RightsState.Permitted);
+        await _seed.ObserveAsync(publisher, Listing(bundle, $"{t} App", versions: [Version(bundle, "2.10.1"), Version(bundle, "2.9")]));
+        await _seed.ObserveAsync(list, Listing(bundle, $"{t} App", versions: [Version(bundle, "12.0", host: "list.example.com"), Version(bundle, "Latest", host: "list.example.com")]));
+        var id = await _seed.AppIdAsync(bundle);
+        var shown = await ShownAsync(h, id, t);
+        Assert.Equal(("2.10.1", "2.10.1"), (shown.Latest, shown.VariantLatest.Single()));
+
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE DownloadLinks SET State = 'Unavailable' WHERE SourceId = @publisher", new { publisher });
+        await h.BumpRevisionAsync();
+        shown = await ShownAsync(h, id, t);
+        Assert.Equal(("Latest", "Latest"), (shown.Latest, shown.VariantLatest.Single()));
+    }
+
+    [MySqlFact]
     public async Task Version_ordering_then_build_decide_across_variants_and_candidates_keep_text_first_versions()
     {
         using var h = new ReadModelHarness(db);

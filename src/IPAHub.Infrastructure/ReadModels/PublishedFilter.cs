@@ -77,11 +77,12 @@ public static class PublishedFilter
         $"{Source(p + "s")} AND {p}vs.Eligibility IN ({EligibilityList}) AND ({p}vs.AbsentSince IS NULL OR {p}vs.AbsentSince > @grace) " +
         $"AND {p}l.State IN ({LinkStateList}) AND {p}l.RightsState IN ({LinkRightsList}) AND {p}l.RetiredAt IS NULL";
 
-    /// <summary>Version alias <paramref name="version"/> is not a placeholder and has at least one published listing.</summary>
-    public static string VersionPublished(string version, string p = "pv_") =>
+    /// <summary>Version alias <paramref name="version"/> is not a placeholder and has at least one published listing.
+    /// <paramref name="extra"/> adds a condition on that same listing (aliases <c>{p}vs</c>, <c>{p}s</c>, <c>{p}l</c>).</summary>
+    public static string VersionPublished(string version, string p = "pv_", string? extra = null) =>
         $"{version}.UnlistedOnly = 0 AND EXISTS (SELECT 1 FROM VersionSources {p}vs JOIN Sources {p}s ON {p}s.Id = {p}vs.SourceId " +
         $"JOIN DownloadLinks {p}l ON {p}l.VersionId = {p}vs.VersionId AND {p}l.SourceId = {p}vs.SourceId " +
-        $"WHERE {p}vs.VersionId = {version}.Id AND {Listing(p)})";
+        $"WHERE {p}vs.VersionId = {version}.Id AND {Listing(p)}{(extra is null ? "" : " AND " + extra)})";
 
     /// <summary>Application alias <paramref name="app"/> is published. <paramref name="extra"/> adds conditions on the
     /// same published listing (aliases <c>{p}var</c>, <c>{p}ver</c>, <c>{p}vs</c>, <c>{p}s</c>, <c>{p}l</c>). The

@@ -5,8 +5,8 @@ namespace IPAHub.UnitTests.ReadModels;
 
 /// <summary>
 /// The preferred download link of a version (<see cref="CatalogQueries.PreferredLink"/>): the link the exports choose
-/// under the current catalog. The rule mirrors the private <c>CatalogReader.CompareLink</c> (available, then a
-/// publisher-verified source, then the lowest source id), with the link id as the last tie-break, among links whose
+/// under the current catalog. The rule mirrors the private <c>CatalogReader.CompareLink</c> (a publisher-verified
+/// source's link unless it is known to be broken, then available, then the lowest source id), with the link id as the last tie-break, among links whose
 /// source is not Offline past the freshness window.
 /// </summary>
 public sealed class PreferredLinkTests
@@ -43,6 +43,10 @@ public sealed class PreferredLinkTests
         var links = new[] { Link(10, 1), Link(11, 2, trust: "CommunityReviewed"), Link(12, 3, trust: "PublisherVerified") };
         Assert.Equal(12, CatalogQueries.PreferredLink(links, Cutoff)!.Id);
     }
+
+    [Fact]
+    public void An_unchecked_link_of_the_publisher_beats_another_sources_available_one() =>
+        Assert.Equal(12, CatalogQueries.PreferredLink([Link(10, 1, "Available"), Link(12, 3, trust: "PublisherVerified")], Cutoff)!.Id);
 
     [Fact]
     public void Then_the_lowest_source_id_and_then_the_lowest_link_id()
@@ -86,7 +90,7 @@ public sealed class PreferredLinkTests
     }
 
     [Fact]
-    public void Downloads_mark_exactly_one_link_and_list_it_first_then_available_verified_source_id()
+    public void Downloads_mark_exactly_one_link_and_list_it_first_then_official_available_source_id()
     {
         var links = new[]
         {
@@ -98,11 +102,11 @@ public sealed class PreferredLinkTests
             Link(65, 8, "Available", "PublisherVerified"),
         };
         var downloads = CatalogQueries.Downloads(links, Cutoff);
-        Assert.Equal([65L, 62L, 61L, 63L, 64L, 60L], downloads.Select(d => d.Id));
+        Assert.Equal([65L, 62L, 63L, 61L, 64L, 60L], downloads.Select(d => d.Id));
         Assert.Equal([true, false, false, false, false, false], downloads.Select(d => d.Preferred));
         Assert.Equal("PublisherVerified", downloads[0].SourceTrust);
-        Assert.Equal("Unreviewed", downloads[2].SourceTrust);
-        Assert.Equal(["Available", "Available", "Available", "Unknown", "Unknown", "Unavailable"], downloads.Select(d => d.State));
+        Assert.Equal("Unreviewed", downloads[3].SourceTrust);
+        Assert.Equal(["Available", "Available", "Unknown", "Available", "Unknown", "Unavailable"], downloads.Select(d => d.State));
     }
 
     [Fact]
