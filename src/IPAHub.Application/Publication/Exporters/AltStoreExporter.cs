@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using IPAHub.Application.Normalization;
 using IPAHub.Domain;
 
 namespace IPAHub.Application.Publication.Exporters;
@@ -116,15 +117,25 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
     {
         if (!UniqueBundleIds) return apps;
         // Keep, per bundle ID, the most official listing (a fork or mod never replaces the publisher's app because it was
-        // built later), then the highest version and build, then the newest date; ids for determinism. Preserve input order.
+        // built later), then a build its source does not call beta, then a version number over a bare tag ("nightly",
+        // "test9", which has no order against one), then the highest version and build, then the newest date; ids for
+        // determinism. Preserve input order.
         var keep = apps
             .GroupBy(a => BundleIdentifier.Canonical(a.BundleId))
             .Select(g => g.OrderBy(a => a.OfficialRank)
+                .ThenBy(a => VariantChannels.FromKey(a.VariantKey) == VariantChannels.Beta).ThenBy(a => !StartsWithNumber(a.Latest.Version))
                 .ThenByDescending(a => a.Latest.Version, VersionOrdering.Instance).ThenByDescending(a => a.Latest.Build, VersionOrdering.Instance)
                 .ThenByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
             .Select(a => (a.ApplicationId, a.VariantId))
             .ToHashSet();
         return apps.Where(a => keep.Contains((a.ApplicationId, a.VariantId)));
+    }
+
+    private static bool StartsWithNumber(string version)
+    {
+        var v = version.AsSpan().Trim();
+        if (v.Length > 1 && (v[0] is 'v' or 'V')) v = v[1..];
+        return v.Length > 0 && char.IsAsciiDigit(v[0]);
     }
 
     protected virtual void WriteApp(Utf8JsonWriter w, ExportApp app)
