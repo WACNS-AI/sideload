@@ -20,16 +20,21 @@ Docker (`mem_limit` = `memswap_limit`, so no swap); a container that exceeds its
 | Sideload component | Limit (MiB) | When | Source |
 |---|---:|---|---|
 | `db` (MySQL 8.0, buffer pool 256M, max_connections 60, performance_schema off) | 768 | always | `deploy/compose.yml` |
-| `sideload-app` (API, website, workers, publisher in one .NET process) | 768 | always | `deploy/compose.yml` |
+| `sideload-app` (API, website, workers, publisher in one .NET process) | 3,072 | always | `deploy/compose.yml` |
 | `cloudflared` | 128 | always | `deploy/compose.yml` |
-| **Steady-state ceiling** | **1,664** | | |
-| Migration one-off (`compose run --rm --no-deps migrate`), beside the old `sideload-app` | 768 | during a deploy, seconds to minutes | `deploy/setup.sh` |
+| **Steady-state ceiling** | **3,968** | | |
+| Migration one-off (`compose run --rm --no-deps migrate`), beside the old `sideload-app` | 3,072 | during a deploy, seconds to minutes | `deploy/setup.sh` |
 | Restore-drill MySQL container | 1,024 | monthly, a few minutes | `deploy/restore-drill.sh` |
-| `--healthcheck` probe process | inside `sideload-app`'s 768 | every 30 s, about a second | `Dockerfile` |
-| **Worst-case transient ceiling** | **about 3,456** | deploy and drill at the same time (they are not scheduled together) | |
+| `--healthcheck` probe process | inside `sideload-app`'s 3,072 | every 30 s, about a second | `Dockerfile` |
+| **Worst-case transient ceiling** | **about 8,064** | deploy and drill at the same time (they are not scheduled together) | |
 
-The .NET GC sizes its heap from the container limit (by default 75% of it), so the app's 768 MiB caps its managed
-heap at roughly 576 MiB.
+The .NET GC sizes its heap from the container limit (by default 75% of it), so the app's 3 GiB caps its managed
+heap at roughly 2.25 GiB.
+
+The app's limit was 768 MiB until 2026-12-30. That day, with about 14,400 listings, its container was seen at the limit
+(805 of 805 MB) and the process restarted in the middle of a publication; the retry five minutes later succeeded, again
+at the limit. The publisher holds every published listing in memory while it writes the files, so its need grows with
+the catalog. Not measured: the peak at 50,000 listings.
 
 The other projects' own limits, as written in their compose files (their business; listed only to show the server is
 overcommitted on paper, which is normal because limits are ceilings, not use): kingshot `db` 5 GiB, `app` 3 GiB,
