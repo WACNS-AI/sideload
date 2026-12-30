@@ -617,7 +617,7 @@ function exploreDom(page, preset) {
       h('select', { id: 'f-updated', name: 'updatedWithin' }, [opt('', 'Any time'), opt('1', 'Day'), opt('7', '7'), opt('30', '30'), opt('90', '90'), opt('365', 'Year')]),
       h('select', { id: 'f-score', name: 'minScore' }, [opt('', 'Any'), opt('40', '40'), opt('60', '60'), opt('80', '80'), opt('90', '90')]),
       h('input', { id: 'f-verified', name: 'verified', type: 'checkbox' }),
-      h('select', { id: 'f-sort', name: 'sort' }, [opt('updated', 'Updated'), opt('name', 'Name'), opt('score', 'Score'), opt('created', 'Created')]),
+      h('select', { id: 'f-sort', name: 'sort' }, [opt('updated', 'Updated'), opt('relevance', 'Best match'), opt('name', 'Name'), opt('score', 'Score'), opt('created', 'Created')]),
       h('button', { id: 'apply', type: 'submit' }, ['Apply']),
       h('span', { id: 'filter-count', class: 'd-none' })
     ]),
@@ -778,7 +778,16 @@ const scenarios = {
       await page.start();
       if (typeof c.popstate === 'string') await page.popstate(c.popstate);
       const f = page.doc.getElementById('filters').elements;
+      for (const step of c.steps || []) {
+        if (step.q !== undefined && step.q !== null) f.q.value = step.q;
+        if (step.sort) f.sort.value = step.sort;
+        f.sort.dispatch('change');
+        await settle();
+      }
       out.push({
+        sort: f.sort.value,
+        filterCount: page.text('filter-count'),
+        url: page.location.pathname + page.location.search,
         appsRequests: page.calls.filter(x => x.path === '/apps').map(x => x.params),
         announcements: page.announcements,
         summary: page.text('result-summary'),

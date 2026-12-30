@@ -71,6 +71,31 @@ public class QueryParamsTests
     public void Malformed_os_versions_are_rejected(string raw) => Assert.Throws<QueryValidationException>(() => QueryParams.OsVersion(raw, "minOS"));
 
     [Fact]
+    public void Best_match_needs_a_search_and_has_one_direction()
+    {
+        var q = AppListQuery.Parse(q: "delta", sort: "relevance", category: "games");
+        Assert.Equal((AppSort.Relevance, true), (q.Sort, q.Descending));
+        Assert.Equal("sort", Assert.Throws<QueryValidationException>(() => AppListQuery.Parse(sort: "relevance")).Parameter);
+        Assert.Equal("order", Assert.Throws<QueryValidationException>(() => AppListQuery.Parse(q: "delta", sort: "relevance", order: "asc")).Parameter);
+        Assert.Equal(AppSort.Updated, AppListQuery.Parse(q: "delta").Sort); // the API's default order stays the update time
+    }
+
+    [Fact]
+    public void Only_the_first_page_of_a_plain_app_list_is_cached()
+    {
+        Assert.True(CatalogQueries.IsCachedAppList(AppListQuery.Parse()));
+        Assert.True(CatalogQueries.IsCachedAppList(AppListQuery.Parse(category: "games", sort: "name", limit: "24")));
+        var first = AppListQuery.Parse(sort: "name");
+        AppListQuery[] live =
+        [
+            AppListQuery.Parse(q: "delta"), AppListQuery.Parse(tag: "arcade"), AppListQuery.Parse(source: "7"), AppListQuery.Parse(modification: "modified"),
+            AppListQuery.Parse(minOS: "15"), AppListQuery.Parse(updatedWithin: "7"), AppListQuery.Parse(minScore: "50"), AppListQuery.Parse(verified: "true"),
+            AppListQuery.Parse(limit: "51"), AppListQuery.Parse(sort: "name", cursor: PageCursor.Of(first.CursorSort, "a", 1).Encode()),
+        ];
+        Assert.All(live, q => Assert.False(CatalogQueries.IsCachedAppList(q)));
+    }
+
+    [Fact]
     public void Like_text_escapes_wildcards() => Assert.Equal("50\\%\\_off\\\\", QueryParams.LikeText(" 50%_off\\ ", "q"));
 }
 

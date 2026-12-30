@@ -20,7 +20,7 @@ public sealed class ReadModelQueryTests(MySqlFixture db) : IClassFixture<MySqlFi
     private static AppListQuery Parse(string query)
     {
         var d = query.Split('&', StringSplitOptions.RemoveEmptyEntries).Select(kv => kv.Split('=', 2)).ToDictionary(kv => kv[0], kv => kv[1]);
-        return AppListQuery.Parse(q: d.GetValueOrDefault("q"), source: d.GetValueOrDefault("source"), minScore: d.GetValueOrDefault("minScore"),
+        return AppListQuery.Parse(q: d.GetValueOrDefault("q"), category: d.GetValueOrDefault("category"), source: d.GetValueOrDefault("source"), minScore: d.GetValueOrDefault("minScore"),
             sort: d.GetValueOrDefault("sort"), order: d.GetValueOrDefault("order"), limit: d.GetValueOrDefault("limit"), cursor: d.GetValueOrDefault("cursor"));
     }
 
@@ -229,6 +229,52 @@ public sealed class ReadModelQueryTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         var found = await h.Catalog.ListAppsAsync(AppListQuery.Parse(q: exact, searchRequired: true), CancellationToken.None);
         Assert.Equal([exactId, wordsId], found.Items.Select(a => a.Id));
+
+        // The filtered list offers the same order, with every filter and across pages.
+        var first = await h.Catalog.ListAppsAsync(Parse($"q={exact}&sort=relevance&source={src}&limit=1"), CancellationToken.None);
+        Assert.Equal([exactId], first.Items.Select(a => a.Id));
+        var second = await h.Catalog.ListAppsAsync(Parse($"q={exact}&sort=relevance&source={src}&limit=1&cursor={first.NextCursor}"), CancellationToken.None);
+        Assert.Equal([wordsId], second.Items.Select(a => a.Id));
+        Assert.Null(second.NextCursor);
+    }
+
+    [MySqlFact]
+    public async Task The_first_page_of_a_plain_app_list_is_cached_until_the_catalog_changes()
+    {
+        using var h = new ReadModelHarness(db);
+        var t = Token();
+        var src = await _seed.SourceAsync($"List {t}", RightsState.Permitted);
+        await _seed.ObserveAsync(src, Listing($"com.{t}.a", $"{t} A", versions: Version($"com.{t}.a", "1.0", DateTimeOffset.UtcNow.AddDays(2))));
+        var id = await _seed.AppIdAsync($"com.{t}.a");
+        async Task<bool> ListsAsync(string query) => (await h.Catalog.ListAppsAsync(Parse(query), CancellationToken.None)).Items.Any(a => a.Id == id);
+
+        Assert.True(await ListsAsync("limit=24"));
+        Assert.True(await ListsAsync("limit=24&category=games"));
+        Assert.False(await ListsAsync("limit=24&category=emulators")); // each category has its own answer
+
+        // Hidden without a revision bump: the cached first page stands (the TTL bounds this), a filtered one is read live.
+        await h.ExecuteAsync("UPDATE Sources SET RightsState = 'Unknown' WHERE Id = @src", new { src });
+        Assert.True(await ListsAsync("limit=24"));
+        Assert.False(await ListsAsync($"limit=24&source={src}"));
+
+        // What every real change does: the next answer is new.
+        await h.BumpRevisionAsync();
+        Assert.False(await ListsAsync("limit=24"));
+        Assert.False(await ListsAsync("limit=24&category=games"));
+    }
+
+    [MySqlFact]
+    public async Task An_app_list_is_not_cached_while_its_order_lags_behind_the_catalog()
+    {
+        // A lagging order is served (ProjectionMaxStaleSeconds) and not refreshed again within the gap.
+        using var h = new ReadModelHarness(db, new ReadModelOptions { ProjectionMinRefreshIntervalSeconds = 3600 });
+        await h.Projection.RefreshAsync(CancellationToken.None);
+        await h.BumpRevisionAsync();
+        await h.Catalog.ListAppsAsync(Parse("limit=24"), CancellationToken.None);
+        Assert.Equal(0, h.Cache.Count);
+        await h.Projection.RefreshAsync(CancellationToken.None);
+        await h.Catalog.ListAppsAsync(Parse("limit=24"), CancellationToken.None);
+        Assert.Equal(1, h.Cache.Count);
     }
 
     [MySqlFact]

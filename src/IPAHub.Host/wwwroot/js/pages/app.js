@@ -50,14 +50,16 @@
 
   /* ---------- header ---------- */
 
-  /** "K of V variants from a publisher-verified source", only when every variant says which of its sources are verified. */
+  /** "K of V variants from a publisher-verified source", only when every variant says which of its sources are verified
+      and at least one is: "0 of 1" beside "1 publisher-verified source" would read as a contradiction. */
   function variantsSummary(a) {
     var variants = a.variants;
     if (!variants.length || !variants.every(function (v) { return Array.isArray(v.verifiedSourceIds); })) return null;
     var verified = variants.filter(function (v) { return v.verifiedSourceIds.length > 0; }).length;
+    if (!verified) return null;
     return el('span', { cls: 'appx-summary-variants' }, [
-      verified > 0 ? ui.verifiedBadge('build') : null,
-      el('span', { text: fmt.number(verified) + ' of ' + fmt.number(variants.length) + ' variants from a publisher-verified source' })
+      ui.verifiedBadge('build'),
+      el('span', { text: fmt.number(verified) + ' of ' + counted(variants.length, 'variant') + ' from a publisher-verified source' })
     ]);
   }
 

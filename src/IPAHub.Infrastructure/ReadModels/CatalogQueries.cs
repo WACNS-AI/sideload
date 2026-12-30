@@ -51,6 +51,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// <summary>The first /updates page is cached up to this page size (bounded number of cache entries).</summary>
     public const int CachedUpdatesMaxLimit = 50;
 
+    /// <summary>First pages of an application list up to this size are cached (<see cref="ListAppsAsync"/>).</summary>
+    public const int CachedAppsMaxLimit = 50;
+
     /// <summary>A published listing is verified (<see cref="PublicationPolicy.IsVerified"/>) on source alias <c>s</c> and
     /// variant alias <c>v</c>; the value pairs come from the enums, never from input.</summary>
     private static readonly string VerifiedSql = BuildVerifiedSql();
@@ -288,9 +291,27 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
     // ------------------------------------------------------------------ applications
 
+    /// <summary>One page of an application list. The first page of a plain list (what Explore and the category pages open
+    /// with: any sort, at most a category) is cached per catalog revision, but only while the ordering projection is at
+    /// that revision, so an order that is still being refreshed is never kept.</summary>
     public async Task<Page<AppSummary>> ListAppsAsync(AppListQuery q, CancellationToken ct)
     {
         if (UsesProjection(q)) await projection.EnsureFreshAsync(ct);
+        if (!IsCachedAppList(q)) return await ComputeAppsAsync(q, ct);
+        PublicAppProjection.StateRow state;
+        await using (var c = await db.OpenAsync(ct)) state = await PublicAppProjection.ReadStateAsync(c, null, ct);
+        if (state.CatalogRevision != state.CurrentRevision) return await ComputeAppsAsync(q, ct);
+        var key = $"{q.CursorSort}:{q.Category?.ToString() ?? "all"}:{q.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        return await cache.GetAsync(key, state.CurrentRevision, () => ComputeAppsAsync(q, CancellationToken.None), ct);
+    }
+
+    /// <summary>The first page, of a usual size, with no filter but a category. Every filter is named by comparing with the
+    /// same query without one, so a filter added later is not cached by mistake.</summary>
+    internal static bool IsCachedAppList(AppListQuery q) =>
+        q.Limit <= CachedAppsMaxLimit && q == new AppListQuery { Category = q.Category, Sort = q.Sort, Descending = q.Descending, Limit = q.Limit };
+
+    private async Task<Page<AppSummary>> ComputeAppsAsync(AppListQuery q, CancellationToken ct)
+    {
         return await ReadAsync(async (c, tx) =>
         {
             var statsMaxId = UsesProjection(q) ? (await PublicAppProjection.ReadStateAsync(c, tx, ct)).MaxApplicationId : 0;

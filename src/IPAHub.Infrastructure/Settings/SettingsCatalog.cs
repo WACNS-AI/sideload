@@ -238,7 +238,7 @@ public static partial class SettingsCatalog
 
             // Read models (public API caching)
             Seconds<ReadModelOptions>(rm, o => o.CacheSeconds, Caching, "Catalog answer cache time",
-                "Seconds whole-catalog answers (statistics, category and tag counts, the first updates page) are reused while the catalog is unchanged. 0 turns the cache off.",
+                "Seconds whole-catalog answers (statistics, category and tag counts, the first updates page, the first page of an app list without filters) are reused while the catalog is unchanged. 0 turns the cache off.",
                 0, 3600),
             Int<ReadModelOptions>(rm, o => o.CacheMaxEntries, Caching, "Cached answers",
                 "Most cached answers kept in memory before old ones are dropped.", 16, 100_000),

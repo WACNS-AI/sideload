@@ -7,17 +7,33 @@
   var IH = window.IPAHub, ui = IH.ui, fmt = IH.fmt, el = ui.el;
   var PAGE_SIZE = 24;
   var FIELDS = ['q', 'category', 'tag', 'modification', 'minOS', 'updatedWithin', 'minScore', 'verified', 'sort', 'order'];
-  var SORTS = { updated: 'desc', name: 'asc', score: 'desc', created: 'desc' };
+  var SORTS = { updated: 'desc', relevance: 'desc', name: 'asc', score: 'desc', created: 'desc' };
   var CHECKED = ['q', 'category', 'minOS', 'tag', 'updatedWithin', 'minScore'];
   var ERROR_IDS = { q: 'f-q-error', minOS: 'f-minos-error' };
   var CATEGORY_NAMES = { games: 'games', apps: 'apps', emulators: 'emulators', utilities: 'utilities' };
 
   var preset = document.body.getAttribute('data-preset-category') || '';
+  var hadQuery = false;
   var $form, cursor = null, loaded = 0, controller = null, debounce = null;
+
+  /** The order used when none was chosen: best match for a search, otherwise the newest update. */
+  function defaultSort(q) {
+    return q ? 'relevance' : 'updated';
+  }
+
+  /** "Best match" can only be chosen with a search. Starting a search selects it instead of the default order; ending
+      the search goes back. An order the visitor chose (name, quality, ...) stays. */
+  function syncSort() {
+    var f = $form[0], hasQuery = !!f.elements.q.value.trim();
+    $(f.elements.sort).find('option').filter(function () { return this.value === 'relevance'; }).prop('disabled', !hasQuery);
+    if (hasQuery !== hadQuery && f.elements.sort.value === defaultSort(hadQuery)) f.elements.sort.value = defaultSort(hasQuery);
+    hadQuery = hasQuery;
+  }
 
   function readForm() {
     var f = $form[0];
-    var sort = f.elements.sort.value || 'updated';
+    syncSort();
+    var sort = f.elements.sort.value || defaultSort(hadQuery);
     return {
       q: f.elements.q.value.trim(),
       category: preset || f.elements.category.value,
@@ -54,14 +70,19 @@
       f.elements[name].value = p.get(name) || '';
     });
     f.elements.verified.checked = p.get('verified') === 'true';
-    f.elements.sort.value = SORTS[p.get('sort')] ? p.get('sort') : 'updated';
+    hadQuery = !!f.elements.q.value.trim();
+    var sort = p.get('sort');
+    if (!Object.prototype.hasOwnProperty.call(SORTS, sort) || (sort === 'relevance' && !hadQuery)) sort = defaultSort(hadQuery);
+    syncSort();
+    f.elements.sort.value = sort;
   }
 
   /** URL state: the preset category is implied by the page, so it is not repeated in the query string. */
   function urlState(state) {
     var s = $.extend({}, state);
     if (preset) delete s.category;
-    if (s.sort === 'updated') { delete s.sort; delete s.order; } else { delete s.order; }
+    delete s.order;
+    if (s.sort === defaultSort(s.q)) delete s.sort;
     return s;
   }
 
@@ -165,7 +186,8 @@
       $more.prop('disabled', true).attr('aria-busy', 'true');
     }
     var n = activeFilterCount(state);
-    $('#filter-count').text(n ? String(n) : '').toggleClass('d-none', !n);
+    var inPanel = n - (state.q ? 1 : 0); // the search is not in the panel the button opens
+    $('#filter-count').text(inPanel ? String(inPanel) : '').toggleClass('d-none', !inPanel);
 
     var query = $.extend({}, state, { limit: PAGE_SIZE, cursor: cursor || '' });
     IH.api.get('/apps', query, signal).then(function (page) {

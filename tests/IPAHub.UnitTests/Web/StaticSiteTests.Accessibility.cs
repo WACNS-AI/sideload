@@ -199,6 +199,9 @@ public sealed partial class StaticSiteTests
             var html = Page(page);
             Assert.Matches(@"<input[^>]*name=""tag""[^>]*maxlength=""64""", html);
             Assert.Matches(@"<input[^>]*id=""f-q""[^>]*aria-describedby=""f-q-error""", html);
+            // The search is in the filter form but not in the panel that is collapsed on phones.
+            Assert.InRange(html.IndexOf(@"id=""f-q""", StringComparison.Ordinal), html.IndexOf(@"id=""filters""", StringComparison.Ordinal),
+                html.IndexOf(@"id=""filters-panel""", StringComparison.Ordinal));
             Assert.Contains(@"id=""f-q-error"" class=""invalid-feedback""", html, StringComparison.Ordinal);
         }
 
