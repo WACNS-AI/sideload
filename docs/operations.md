@@ -59,6 +59,7 @@ Server: 96 GB, 83 GB free (2026-12-17). Sideload uses:
 | Images | Docker | newest 3 `ghcr.io/wacns-ai/sideload` tags kept (`deploy/setup.sh`) plus mysql and cloudflared |
 | Container logs | Docker | json-file 10 MB x 3 per container |
 | Script logs | `/var/log/sideload-*.log` | logrotate weekly, 8 kept, compressed (`/etc/logrotate.d/sideload`) |
+| App icons | `/opt/sideload/data/icons` | about 20 KB per app icon; read again from the app files when lost ([ADR 0015](adr/0015-icons-from-app-files.md)) |
 | IPA binaries | none | never stored ([ADR 0004](adr/0004-no-binary-hosting.md)) |
 
 Image and database sizes have not been measured yet. The spec's high-water marks (75/85/95%) are the thresholds to act

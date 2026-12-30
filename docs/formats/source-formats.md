@@ -102,7 +102,7 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots` | `Screenshots` |
 | `banner`, `appstore`, `contact`, `enableBackup`, `category`, `devIcon`, `debs` | `RawJson` |
 
-## GitHub releases (`GitHubReleasesAdapter`, `github-releases/2`)
+## GitHub releases (`GitHubReleasesAdapter`, `github-releases/3`)
 
 The input is the response of `GET https://api.github.com/repos/{owner}/{repo}/releases`, which is an array. A single
 release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is also accepted.
@@ -118,9 +118,11 @@ release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is 
 | that asset's `size` | `SizeBytes` |
 | that asset's `digest` (`sha256:<hex>`) | `Sha256Claimed` |
 | more than one candidate asset | `multiple_ipa_assets` issue; the first is used, never guessed between |
-| `html_url` of the newest listed release | `RawJson`; without an `iconUrl` setting also the icon: the owner's GitHub picture, `https://github.com/{owner}.png` |
+| `html_url` of the newest listed release | `RawJson` |
 
-The release JSON carries no bundle ID, app name or developer, so they come from the source's settings. A build is
+The release JSON carries no bundle ID, app name or developer, so they come from the source's settings. It has no icon
+either: without an `iconUrl` setting, ingestion reads it from the newest app file
+([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
 never labelled with a developer unless the settings say so.
 
 ### Source settings (`Sources.SettingsJson` → `AdapterContext`)
@@ -151,7 +153,7 @@ and key order:
 | `developer` | text, at most 200 characters, no control characters | `Developer`; never guessed when unset |
 | `subtitle` | text, at most 300 characters, no control characters | `Subtitle` |
 | `description` | text; line breaks and tabs allowed, other control characters not | `Description` |
-| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl`; without it, GitHub releases use the repository owner's GitHub picture |
+| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl`; without it, GitHub releases use the icon in the app file |
 | `category` | an `AppCategory` name, any letter case (stored as the name) | `CategoryHint` |
 | `modification` | a `ModificationType` name, any letter case (stored as the name) | `ModificationHint`; an explicit administrator statement, not an inference |
 | `includePrereleases` | `true` or `false` | GitHub prereleases listed as the `beta` variant; default `true` |

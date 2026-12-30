@@ -330,9 +330,18 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
         if (token is not null) msg.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
-        msg.Headers.AcceptEncoding.ParseAdd("gzip");
-        msg.Headers.AcceptEncoding.ParseAdd("br");
-        msg.Headers.AcceptEncoding.ParseAdd("deflate");
+        if (request.Range is { } range)
+        {
+            // A range counts the bytes of the file itself, so no content coding is accepted.
+            msg.Headers.Range = new RangeHeaderValue(range.From, range.From + range.Length - 1);
+        }
+        else
+        {
+            msg.Headers.AcceptEncoding.ParseAdd("gzip");
+            msg.Headers.AcceptEncoding.ParseAdd("br");
+            msg.Headers.AcceptEncoding.ParseAdd("deflate");
+        }
+
         if (conditional && request.ETag is not null) msg.Headers.TryAddWithoutValidation("If-None-Match", request.ETag);
         if (conditional && request.LastModified is not null) msg.Headers.TryAddWithoutValidation("If-Modified-Since", request.LastModified);
 
@@ -361,6 +370,14 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         if (status >= 400)
             return Fail(sw, status >= 500 ? "http_5xx" : "http_4xx", $"{status} {resp.ReasonPhrase}", status: status, retryAfter: retryAfter);
 
+        long? totalLength = null;
+        if (request.Range is { } asked)
+        {
+            totalLength = resp.Content.Headers.ContentRange?.Length;
+            if (status != 206 || totalLength is null || resp.Content.Headers.ContentRange?.From != asked.From)
+                return Fail(sw, "range_unsupported", "The server does not send parts of the file.", permanent: true, status: status);
+        }
+
         if (resp.Content.Headers.ContentLength is { } len && len > request.MaxBytes)
             return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
 
@@ -369,7 +386,7 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         // over bytes rejects it. An uncompressed body drops it while being read (never a gzip body: the gzip
         // magic is not a BOM); a compressed one while being decoded. The hash then describes the document.
         var read = await ReadCappedAsync(raw, resp.Content.Headers.ContentLength, request.MaxBytes,
-            dropUtf8Bom: IsIdentity(resp.Content.Headers.ContentEncoding), ct);
+            dropUtf8Bom: request.Range is null && IsIdentity(resp.Content.Headers.ContentEncoding), ct);
         if (read is not { } wire) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
         var compressed = wire.Bytes;
 
@@ -390,6 +407,7 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
             HttpStatus = status,
             Body = body,
             ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
+            TotalLength = totalLength,
             ETag = resp.Headers.ETag?.ToString(),
             LastModified = resp.Content.Headers.LastModified?.ToString("R"),
             BytesRead = wire.WireLength,
