@@ -61,6 +61,11 @@ public sealed record ExportFilter
 
         if (MinScore is { } min) q = q.Where(a => a.QualityScore is { } s && s >= min);
 
+        // A listing that only repeats another one's files is left out where that one is present, before the limit counts.
+        var passed = q.ToList();
+        var present = passed.Select(a => a.VariantId).ToHashSet();
+        q = passed.Where(a => a.DuplicateOfVariantId is not { } original || !present.Contains(original));
+
         // Unknown recency (a trimmed listing whose remaining builds have no known date) sorts last.
         q = q.OrderByDescending(a => RecencyOf(a) ?? DateTimeOffset.MinValue).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId);
         if (Limit is { } limit) q = q.Take(limit);

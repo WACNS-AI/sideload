@@ -64,6 +64,8 @@ public sealed class IngestionService(
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
+    /// <summary>History code of an applied document that another source already serves, byte for byte.</summary>
+    public const string DuplicateContent = "duplicate_content";
     /// <summary>Appended to the fetch-history message of a permanent failure.</summary>
     public const string PermanentFailureNote = "Permanent failure: not retried for about 24 h; review the source URL.";
 
@@ -148,6 +150,15 @@ public sealed class IngestionService(
                 // normalized listings stay alive.
                 response = response with { Body = null };
                 observation = await catalog.ApplyObservationAsync(source, listings, started, ct);
+                if (errorCode is null && sources is ISourceContentLookup lookup
+                    && await lookup.FindOtherWithContentAsync(source.Id, response.ContentHash!, ct) is { } twin)
+                {
+                    // Applied all the same (its listings merge with the other's); an administrator decides which one to retire.
+                    errorCode = DuplicateContent;
+                    errorMessage = $"The document is identical to that of source {twin}; one of the two can be retired.";
+                    log.LogWarning("Source {SourceId} serves the same document as source {OtherId}", source.Id, twin);
+                }
+
                 // Re-parsed for a new adapter or settings while the upstream document itself did not change.
                 if (response.ContentHash == source.LastContentHash) outcome = FetchOutcome.Unchanged;
                 break;

@@ -236,6 +236,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         /// <summary>Versions from publisher-verified sources only; filled only for a variant with Verified provenance.</summary>
         public NewestVersions Verified { get; } = new(cap);
         public SortedSet<long> SourceIds { get; } = [];
+        public SortedSet<long> PublisherSourceIds { get; } = [];
         public decimal? MaxScore { get; set; }
     }
 
@@ -297,6 +298,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             listing.All.Offer(r);
             if (PublicationPolicy.IsVerified(trust, EnumText.Parse<ProvenanceState>(r.Provenance))) listing.Verified.Offer(r);
             listing.SourceIds.Add(r.SourceId);
+            if (trust == TrustState.PublisherVerified) listing.PublisherSourceIds.Add(r.SourceId);
             if (r.SourceScore is { } score && (listing.MaxScore is null || score > listing.MaxScore)) listing.MaxScore = score;
         }
 
@@ -319,6 +321,11 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         listed = listed.Where(l => targets.ContainsKey(l.Target!.Value))
             .OrderBy(l => l.Target!.Value).ThenBy(l => l.First.VariantId).ToList();
         var kept = listed.Select(l => (All: l.All.NewestFirst(), Verified: l.Verified.NewestFirst())).ToList();
+
+        // Listings that only repeat another one's files, among the applications that show more than one.
+        var owners = listed.GroupBy(l => l.Target!.Value).Where(g => g.Skip(1).Any())
+            .SelectMany(g => g.Select(l => l.First.AppId).Distinct().Select(owner => (owner, g.Key))).ToDictionary(x => x.owner, x => x.Key);
+        var duplicates = await DuplicateListings.LoadAsync(c, tx, owners, grace, ct);
 
         // Changelogs (long text) only for the versions that are published.
         var changelogs = new Dictionary<long, string>();
@@ -361,6 +368,9 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                 Verified = verified.Count > 0,
                 QualityScore = listing.MaxScore is { } q ? (double)q : null,
                 SourceIds = listing.SourceIds.ToList(),
+                PublisherSourceIds = listing.PublisherSourceIds.Count > 0 ? listing.PublisherSourceIds.ToList() : null,
+                OfficialSourceId = displayOk && target.DisplayTrust == nameof(TrustState.PublisherVerified) ? target.DisplaySourceId : null,
+                DuplicateOfVariantId = duplicates.TryGetValue(first.VariantId, out var original) ? original : null,
                 Versions = all.Select(ToExport).ToList(),
                 // Freshness from the published versions only, never Applications.UpdatedAt (moved by unpublished activity).
                 UpdatedAt = Utc(all.Max(r => r.Freshness)),

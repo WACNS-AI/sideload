@@ -125,6 +125,23 @@ public sealed class PublicSubmissionApiTests(MySqlFixture db) : IClassFixture<My
     }
 
     [MySqlFact]
+    public async Task Submit_recognises_another_form_of_a_published_sources_address()
+    {
+        using var factory = new HostFactory(db);
+        using var client = factory.CreateClient();
+        var t = Token();
+        var id = await _seed.SourceAsync($"Listed {t}", RightsState.Permitted);
+        var url = $"https://raw.githubusercontent.com/o/{t}/main/apps.json";
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET CanonicalUrl = @url, UrlHash = @hash WHERE Id = @id", new { id, url, hash = UrlCanonicalizer.Hash(url) });
+
+        var resp = await PostAsync(client, "/api/v1/sources/submit",
+            new SubmitSourceRequest($"https://cdn.jsdelivr.net/gh/o/{t}@main/apps.json", null, null, true));
+        Assert.Equal(HttpStatusCode.Conflict, resp.StatusCode);
+        Assert.Equal(0, await Count($"SELECT COUNT(*) FROM DiscoveryCandidates WHERE Url LIKE '%{t}%'"));
+    }
+
+    [MySqlFact]
     public async Task Submit_rejects_unsafe_urls()
     {
         using var factory = new HostFactory(db);

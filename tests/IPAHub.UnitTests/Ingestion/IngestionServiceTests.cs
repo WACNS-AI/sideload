@@ -21,8 +21,12 @@ public class IngestionServiceTests
 
     // ------------------------------------------------------------------ fakes
 
-    private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore
+    private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore, ISourceContentLookup
     {
+        /// <summary>The other source that serves the same document, if any.</summary>
+        public long? Twin { get; set; }
+        public Task<long?> FindOtherWithContentAsync(long sourceId, string contentHash, CancellationToken ct) => Task.FromResult(Twin);
+
         public SourceRecord Record { get; set; } = record;
         /// <summary>The source's alias rows, as ReconcileAliasesAsync leaves them.</summary>
         public List<string> Aliases { get; } = [];
@@ -240,6 +244,20 @@ public class IngestionServiceTests
             new ListingNormalizer(new Classifier()), Options.Create(options ?? new IngestionOptions()), clock, NullLogger<IngestionService>.Instance,
             settings, state);
         return new Harness(service, repo, catalog, snapshots, clock);
+    }
+
+    [Fact]
+    public async Task A_document_another_source_already_serves_is_applied_and_noted_in_the_history()
+    {
+        var h = Build(Source(), new Fetcher(_ => Ok(Doc(2))));
+        h.Repo.Twin = 3;
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.Equal(1, h.Catalog.Applied);
+        Assert.Equal(IngestionService.DuplicateContent, h.Repo.History!.ErrorCode);
+        Assert.Contains("source 3", h.Repo.History.ErrorMessage);
+        Assert.Equal(0, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Active, h.Repo.Update.Status);
     }
 
     // ------------------------------------------------------------------ unexpected exceptions

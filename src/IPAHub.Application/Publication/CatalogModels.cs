@@ -72,6 +72,23 @@ public sealed record ExportApp
     /// <summary><see cref="UpdatedAt"/> over <see cref="VerifiedVersions"/>; null when there are none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? VerifiedUpdatedAt { get; init; }
+    /// <summary>The variant whose files this listing only repeats under another name; null when it has a file of its own.
+    /// <see cref="ExportFilter.Apply"/> leaves it out wherever that variant is in the output.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DuplicateOfVariantId { get; init; }
+    /// <summary>The publisher-verified source the application's page is taken from; null when that source is not
+    /// publisher-verified.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OfficialSourceId { get; init; }
+    /// <summary>Those of <see cref="SourceIds"/> that are publisher-verified; null when none is.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<long>? PublisherSourceIds { get; init; }
+
+    /// <summary>How official the listing is, 0 first: listed by <see cref="OfficialSourceId"/>, by another
+    /// publisher-verified source, by neither. Judged on <see cref="SourceIds"/>, so a source allowlist applies.</summary>
+    [JsonIgnore]
+    public int OfficialRank => OfficialSourceId is { } o && SourceIds.Contains(o) ? 0
+        : PublisherSourceIds is { } p && p.Any(SourceIds.Contains) ? 1 : 2;
 }
 
 public sealed record ExportSource(long Id, string Name, string Url, SourceFormat Format, SourceStatus Status, TrustState Trust,

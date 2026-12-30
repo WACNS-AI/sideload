@@ -6,7 +6,7 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
-public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore, ISourceFeedTokenStore
+public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore, ISourceContentLookup, ISourceFeedTokenStore
 {
     /// <summary>The columns of a <see cref="SourceRecord"/>. Never <c>FeedTokenHash</c>: the hash of a private feed token is
     /// only ever compared in SQL (<see cref="FindByFeedTokenHashAsync"/>), it is not read back.</summary>
@@ -112,6 +112,12 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
              LIMIT 1
              """, new { urlHash }, cancellationToken: ct));
         return row?.ToRecord();
+    }
+
+    public async Task<long?> FindOtherWithContentAsync(long sourceId, string contentHash, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await SourceDuplicates.FindByContentAsync(c, contentHash, sourceId, ct);
     }
 
     public async Task<long> InsertAsync(SourceRecord s, CancellationToken ct)

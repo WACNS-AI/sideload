@@ -19,7 +19,8 @@ public sealed class SnapshotIndex
     /// <see cref="VersionSource"/> runs: the sources its versions link to, which the source allowlist is judged on.</summary>
     private readonly record struct Entry(
         long Offset, int Length, long DateUtcTicks, long ApplicationId, long VariantId, double Score,
-        int SourceStart, int SourceCount, AppCategory Category, ModificationType Modification, bool Verified);
+        int SourceStart, int SourceCount, AppCategory Category, ModificationType Modification, bool Verified,
+        long DuplicateOf);
 
     /// <summary>One source the versions of a listing link to (<see cref="ExportVersion.SourceId"/>), with the newest
     /// <see cref="ExportVersion.KnownDate"/> among those versions (<see cref="NoDate"/> when none is known): enough to
@@ -34,12 +35,18 @@ public sealed class SnapshotIndex
 
     private readonly Entry[] _entries;
     private readonly VersionSource[] _sources;
+    /// <summary>Entry position of each variant that another listing repeats (few).</summary>
+    private readonly Dictionary<long, int> _originals = [];
 
     private SnapshotIndex(CatalogSnapshot header, Entry[] entries, VersionSource[] sources)
     {
         Header = header;
         _entries = entries;
         _sources = sources;
+        var wanted = entries.Where(e => e.DuplicateOf != 0).Select(e => e.DuplicateOf).ToHashSet();
+        if (wanted.Count == 0) return;
+        for (var i = 0; i < entries.Length; i++)
+            if (wanted.Contains(entries[i].VariantId)) _originals[entries[i].VariantId] = i;
     }
 
     /// <summary>Revision, generation time and sources of the snapshot; <see cref="CatalogSnapshot.Apps"/> is empty.</summary>
@@ -67,7 +74,8 @@ public sealed class SnapshotIndex
             }
 
             entries.Add(new Entry(offset, length, SortDate(app).UtcTicks, app.ApplicationId, app.VariantId, app.QualityScore ?? double.NaN,
-                start, sources.Count - start, app.Category, app.Modification, app.Verified));
+                start, sources.Count - start, app.Category, app.Modification, app.Verified,
+                app.DuplicateOfVariantId ?? 0));
         }, ct);
 
         var array = entries.ToArray();
@@ -109,6 +117,7 @@ public sealed class SnapshotIndex
                 if (RecencyWithin(e, srcs) is not { } date) continue;
                 // Unknown recency (NoDate) is not "updated within" any window, and ranks last like DateTimeOffset.MinValue.
                 if (since is { } t && (date == NoDate || date < t)) continue;
+                if (e.DuplicateOf != 0 && Passes(e.DuplicateOf, filter, since)) continue;
                 candidates.Add((e, date == NoDate ? DateTimeOffset.MinValue.UtcTicks : date));
             }
 
@@ -134,11 +143,26 @@ public sealed class SnapshotIndex
             if (filter.VerifiedOnly && !e.Verified) continue;
             if (since is { } t && e.DateUtcTicks < t) continue;
             if (filter.MinScore is { } min && !(e.Score >= min)) continue;
+            if (e.DuplicateOf != 0 && Passes(e.DuplicateOf, filter, since)) continue;
             hits.Add(new Hit(e.Offset, e.Length, e.ApplicationId, e.VariantId));
         }
 
         hits.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
         return hits;
+    }
+
+    /// <summary>Whether the listing of <paramref name="variantId"/> passes every condition of <paramref name="filter"/>
+    /// (before its limit): then a listing that only repeats it is left out, as in <see cref="ExportFilter.Apply"/>.</summary>
+    private bool Passes(long variantId, ExportFilter filter, long? since)
+    {
+        if (!_originals.TryGetValue(variantId, out var i)) return false;
+        var e = _entries[i];
+        if (filter.Categories is { Count: > 0 } cats && !cats.Contains(e.Category)) return false;
+        if (filter.Modifications is { Count: > 0 } mods && !mods.Contains(e.Modification)) return false;
+        if (filter.VerifiedOnly && !e.Verified) return false;
+        if (filter.MinScore is { } min && !(e.Score >= min)) return false;
+        var date = filter.SourceIds is { Count: > 0 } srcs ? RecencyWithin(e, srcs) : e.DateUtcTicks;
+        return date is { } d && (since is not { } t || d != NoDate && d >= t);
     }
 
     /// <summary>

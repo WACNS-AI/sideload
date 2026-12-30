@@ -143,7 +143,7 @@ All are optional trailing fields; existing fields are unchanged.
 |---|---|---|---|
 | VariantDto (after `versionCount`) | `bundleId` | string, nullable | bundle id of the application that owns the variant |
 | VariantDto | `channel` | string, nullable | null = not stated. Only `Beta` is produced today. Clients show only `Beta`, `Nightly`, `Stable`; a variant without a channel is never called stable |
-| VariantDto | `sourceIds` | integer[], nullable | public sources with a published listing of this variant, ascending |
+| VariantDto | `sourceIds` | integer[], nullable | public sources with a published listing of this variant, ascending. A listing of the same application whose files are all files of this one is not returned as a variant of its own; its sources are included here |
 | VariantDto | `verifiedSourceIds` | integer[], nullable | the subset for which `PublicationPolicy.IsVerified` holds (publisher-verified trust and verified provenance: provenance only) |
 | DownloadDto (after `lastCheckedAt`) | `sourceTrust` | string, nullable | TrustState name of the link's source |
 | DownloadDto | `preferred` | boolean, nullable | true for the one link per version the export rule chooses under the current catalog. A published generation can lag: a feed keeps the link chosen when it was published until the next publication |
