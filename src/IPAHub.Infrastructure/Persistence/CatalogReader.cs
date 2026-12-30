@@ -322,10 +322,20 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             .OrderBy(l => l.Target!.Value).ThenBy(l => l.First.VariantId).ToList();
         var kept = listed.Select(l => (All: l.All.NewestFirst(), Verified: l.Verified.NewestFirst())).ToList();
 
-        // Listings that only repeat another one's files, among the applications that show more than one.
-        var owners = listed.GroupBy(l => l.Target!.Value).Where(g => g.Skip(1).Any())
-            .SelectMany(g => g.Select(l => l.First.AppId).Distinct().Select(owner => (owner, g.Key))).ToDictionary(x => x.owner, x => x.Key);
-        var duplicates = await DuplicateListings.LoadAsync(c, tx, owners, grace, ct);
+        // Listings that only repeat another one's files, judged on the versions and links published here (an expired Offline
+        // source's file or one past the version cap is not in the export, so it cannot stand in for anything).
+        var several = listed.Select((l, i) => (Listing: l, Rows: kept[i].All)).GroupBy(x => x.Listing.Target!.Value).Where(g => g.Skip(1).Any())
+            .SelectMany(g => g).ToDictionary(x => x.Listing.First.VariantId);
+        var duplicates = DuplicateListings.Find(several.Values.SelectMany(x => x.Rows.Select(r => new ListingFile(x.Listing.Target!.Value,
+            x.Listing.First.Bundle, r.VariantId, UrlCanonicalizer.Hash(r.Url), x.Listing.PublisherSourceIds.Count > 0))));
+
+        IReadOnlyList<RepeatedLink>? RepeatedLinks(long variantId)
+        {
+            if (!duplicates.TryGetValue(variantId, out var original)) return null;
+            var there = several[original].Rows.ToLookup(r => UrlCanonicalizer.Hash(r.Url), r => r.SourceId);
+            return several[variantId].Rows
+                .Select(r => new RepeatedLink(r.SourceId, there[UrlCanonicalizer.Hash(r.Url)].Distinct().Order().ToList())).ToList();
+        }
 
         // Changelogs (long text) only for the versions that are published.
         var changelogs = new Dictionary<long, string>();
@@ -371,6 +381,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                 PublisherSourceIds = listing.PublisherSourceIds.Count > 0 ? listing.PublisherSourceIds.ToList() : null,
                 OfficialSourceId = displayOk && target.DisplayTrust == nameof(TrustState.PublisherVerified) ? target.DisplaySourceId : null,
                 DuplicateOfVariantId = duplicates.TryGetValue(first.VariantId, out var original) ? original : null,
+                RepeatedLinks = RepeatedLinks(first.VariantId),
                 Versions = all.Select(ToExport).ToList(),
                 // Freshness from the published versions only, never Applications.UpdatedAt (moved by unpublished activity).
                 UpdatedAt = Utc(all.Max(r => r.Freshness)),

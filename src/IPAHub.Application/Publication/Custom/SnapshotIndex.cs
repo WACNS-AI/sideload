@@ -38,8 +38,12 @@ public sealed class SnapshotIndex
     /// <summary>Entry position of each variant that another listing repeats (few).</summary>
     private readonly Dictionary<long, int> _originals = [];
 
-    private SnapshotIndex(CatalogSnapshot header, Entry[] entries, VersionSource[] sources)
+    /// <summary><see cref="ExportApp.RepeatedLinks"/> of each listing that repeats another (few).</summary>
+    private readonly Dictionary<long, IReadOnlyList<RepeatedLink>> _repeated;
+
+    private SnapshotIndex(CatalogSnapshot header, Entry[] entries, VersionSource[] sources, Dictionary<long, IReadOnlyList<RepeatedLink>> repeated)
     {
+        _repeated = repeated;
         Header = header;
         _entries = entries;
         _sources = sources;
@@ -61,6 +65,7 @@ public sealed class SnapshotIndex
     {
         var entries = new List<Entry>();
         var sources = new List<VersionSource>();
+        var repeated = new Dictionary<long, IReadOnlyList<RepeatedLink>>();
         var header = await PublishedCatalogSnapshot.ScanAsync(input, (offset, length, app) =>
         {
             var start = sources.Count;
@@ -73,6 +78,7 @@ public sealed class SnapshotIndex
                 else if (date > sources[i].NewestKnownUtcTicks) sources[i] = sources[i] with { NewestKnownUtcTicks = date };
             }
 
+            if (app.DuplicateOfVariantId is not null && app.RepeatedLinks is { } links) repeated[app.VariantId] = links;
             entries.Add(new Entry(offset, length, SortDate(app).UtcTicks, app.ApplicationId, app.VariantId, app.QualityScore ?? double.NaN,
                 start, sources.Count - start, app.Category, app.Modification, app.Verified,
                 app.DuplicateOfVariantId ?? 0));
@@ -89,7 +95,7 @@ public sealed class SnapshotIndex
             if (c == 0) c = a.VariantId.CompareTo(b.VariantId);
             return c != 0 ? c : a.Offset.CompareTo(b.Offset);
         });
-        return new SnapshotIndex(header, array, sources.ToArray());
+        return new SnapshotIndex(header, array, sources.ToArray(), repeated);
     }
 
     /// <summary>The listings <paramref name="filter"/> keeps before its per-listing shaping: the first <c>Limit</c>
@@ -117,7 +123,7 @@ public sealed class SnapshotIndex
                 if (RecencyWithin(e, srcs) is not { } date) continue;
                 // Unknown recency (NoDate) is not "updated within" any window, and ranks last like DateTimeOffset.MinValue.
                 if (since is { } t && (date == NoDate || date < t)) continue;
-                if (e.DuplicateOf != 0 && Passes(e.DuplicateOf, filter, since)) continue;
+                if (IsRepeated(e, filter, since)) continue;
                 candidates.Add((e, date == NoDate ? DateTimeOffset.MinValue.UtcTicks : date));
             }
 
@@ -143,13 +149,18 @@ public sealed class SnapshotIndex
             if (filter.VerifiedOnly && !e.Verified) continue;
             if (since is { } t && e.DateUtcTicks < t) continue;
             if (filter.MinScore is { } min && !(e.Score >= min)) continue;
-            if (e.DuplicateOf != 0 && Passes(e.DuplicateOf, filter, since)) continue;
+            if (IsRepeated(e, filter, since)) continue;
             hits.Add(new Hit(e.Offset, e.Length, e.ApplicationId, e.VariantId));
         }
 
         hits.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
         return hits;
     }
+
+    /// <summary>Whether <paramref name="e"/> is left out because its original is in the result with the same files.</summary>
+    private bool IsRepeated(in Entry e, ExportFilter filter, long? since) =>
+        e.DuplicateOf != 0 && Passes(e.DuplicateOf, filter, since)
+        && ExportFilter.StillRepeats(_repeated.GetValueOrDefault(e.VariantId), filter.SourceIds);
 
     /// <summary>Whether the listing of <paramref name="variantId"/> passes every condition of <paramref name="filter"/>
     /// (before its limit): then a listing that only repeats it is left out, as in <see cref="ExportFilter.Apply"/>.</summary>

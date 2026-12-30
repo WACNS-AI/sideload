@@ -1,3 +1,4 @@
+using Dapper;
 using IPAHub.Application.Publication;
 using IPAHub.Contracts;
 using IPAHub.Domain;
@@ -60,5 +61,30 @@ public sealed class DuplicateListingReadTests(MySqlFixture db) : IClassFixture<M
         Assert.Equal((0, 2), (exported.Single(a => a.VariantKey == "openapp").OfficialRank, exported.Single(a => a.VariantKey == "openappplus").OfficialRank));
         // A repository built only from the second source still has the app.
         Assert.Equal("knight", Assert.Single(all with { SourceIds = new HashSet<long> { second } } is var f ? f.Apply(snapshot) : []).VariantKey);
+    }
+
+    [MySqlFact]
+    public async Task An_expired_offline_sources_file_does_not_hide_the_listing_that_still_offers_it()
+    {
+        var bundle = $"com.{Token()}.app";
+        var active = await _seed.SourceAsync("Active", RightsState.Permitted);
+        var offline = await _seed.SourceAsync("Offline", RightsState.Permitted);
+        var other = await _seed.SourceAsync("Other", RightsState.Permitted);
+        var now = DateTimeOffset.UtcNow;
+        var x = Version(bundle, "2.0", now.AddDays(-2));
+        var y = Version(bundle, "1.0", now.AddDays(-9));
+        await _seed.ObserveAsync(active, Listing(bundle, "First", variantKey: "first", versions: x));
+        await _seed.ObserveAsync(offline, Listing(bundle, "First", variantKey: "first", versions: y));
+        await _seed.ObserveAsync(other, Listing(bundle, "Second", variantKey: "second", versions: y));
+        var id = await _seed.AppIdAsync(bundle);
+        var reader = new CatalogReader(db.Db, Options.Create(new CatalogOptions()));
+        async Task<string[]> Exported() => new ExportFilter { Key = "all" }.Apply(await reader.LoadSnapshotAsync(now, CancellationToken.None))
+            .Where(a => a.ApplicationId == id).Select(a => a.VariantKey).Order().ToArray();
+
+        Assert.Equal(["first"], await Exported());
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET Status = 'Offline', LastSuccessAt = @old WHERE Id = @offline",
+                new { offline, old = now.UtcDateTime.AddDays(-400) });
+        Assert.Equal(["first", "second"], await Exported());
     }
 }

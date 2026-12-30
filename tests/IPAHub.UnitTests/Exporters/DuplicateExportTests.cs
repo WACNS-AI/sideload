@@ -84,4 +84,25 @@ public sealed class DuplicateExportTests
         Check(all with { SourceIds = new HashSet<long> { 32, 115 } }, 1, 3);
         Check(all with { MinScore = 80 }, 2);
     }
+
+    [Fact]
+    public async Task A_source_allowlist_that_takes_the_shared_file_from_the_original_keeps_the_repeated_listing()
+    {
+        // Original: file X from source 1 and file Y from source 2. Copy: file X from source 3.
+        var original = App(1, "2.0", 20, source: 2);
+        original = original with { SourceIds = [1, 2], Versions = [original.Versions[0], App(9, "1.0", 5, source: 1).Versions[0]] };
+        var copy = App(2, "1.0", 5, source: 3, duplicateOf: 1) with { RepeatedLinks = [new RepeatedLink(3, [1])] };
+        var catalog = ExportFixtures.Snapshot([original, copy]);
+        using var file = new MemoryStream();
+        PublishedCatalogSnapshot.Write(file, catalog);
+        file.Position = 0;
+        var index = await SnapshotIndex.BuildAsync(file, CancellationToken.None);
+
+        foreach (var (sources, expected) in new (long[], long[])[] { ([2, 3], [1, 2]), ([1, 3], [1]), ([1, 2, 3], [1]), ([], [1]) })
+        {
+            var filter = new ExportFilter { Key = "f", SourceIds = sources.ToHashSet() };
+            Assert.Equal(expected, filter.Apply(catalog).Select(a => a.VariantId).Order());
+            Assert.Equal(expected, index.Select(filter).Select(h => h.VariantId).Order());
+        }
+    }
 }
