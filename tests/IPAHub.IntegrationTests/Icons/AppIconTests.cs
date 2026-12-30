@@ -199,8 +199,21 @@ public sealed class AppIconTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         var kept = new List<long>();
         foreach (var url in icons) kept.Add(await App(url, untouched));
 
-        foreach (var statement in MigrationRunner.Split(MigrationRunner.LoadEmbedded().Single(m => m.Name.Contains("0210", StringComparison.Ordinal)).Sql))
-            await c.ExecuteAsync(statement);
+        const string clean = "SELECT Revision FROM CatalogState WHERE Id = 1 AND DirtySince IS NULL";
+        await c.ExecuteAsync("UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1");
+        var revision = await c.ExecuteScalarAsync<long>("SELECT Revision FROM CatalogState WHERE Id = 1");
+        async Task Migrate()
+        {
+            foreach (var statement in MigrationRunner.Split(MigrationRunner.LoadEmbedded().Single(m => m.Name.Contains("0210", StringComparison.Ordinal)).Sql))
+                await c.ExecuteAsync(statement);
+        }
+
+        await Migrate();
+        // The published feeds are built again without the pictures; with nothing to remove the catalog stays clean.
+        Assert.Equal(revision + 1, await c.ExecuteScalarAsync<long>("SELECT Revision FROM CatalogState WHERE Id = 1 AND DirtySince IS NOT NULL"));
+        await c.ExecuteAsync("UPDATE CatalogState SET DirtySince = NULL WHERE Id = 1");
+        await Migrate();
+        Assert.Equal(revision + 1, await c.ExecuteScalarAsync<long>(clean));
 
         Assert.Equal(0, await c.ExecuteScalarAsync<int>("SELECT COUNT(IconUrl) FROM Applications WHERE Id IN @gone", new { gone }));
         Assert.Equal(icons.Length, await c.ExecuteScalarAsync<int>("SELECT COUNT(IconUrl) FROM Applications WHERE Id IN @kept", new { kept }));
