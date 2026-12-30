@@ -8,7 +8,7 @@ namespace IPAHub.Application.Publication.Exporters;
 /// AltStore source format v2 (versions array; https://faq.altstore.io/developers/make-a-source). It is the base of the
 /// SideStore, Feather, KSign and LiveContainer exports, which differ only in the hooks below (see docs/compatibility.md).
 /// AltStore requires bundle identifiers to be unique within a source, so when several variants share a bundle ID only
-/// the most recently updated one is kept here; the others remain in formats that allow duplicates.
+/// one is kept here (<see cref="Select"/>): the official one, otherwise the highest version; the others remain in formats that allow duplicates.
 /// AltStore decodes <c>iconURL</c> on every app and <c>date</c> on every version as required keys, and one app that
 /// fails to decode fails the whole source, so this format always writes both (<see cref="RequireIcon"/> and
 /// <see cref="RequireVersionDates"/>); formats whose decoders tolerate them override those hooks.
@@ -115,10 +115,13 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
     protected IEnumerable<ExportApp> Select(IReadOnlyList<ExportApp> apps)
     {
         if (!UniqueBundleIds) return apps;
-        // Keep, per bundle ID, the listing updated most recently; tie-break by ids for determinism. Preserve input order.
+        // Keep, per bundle ID, the most official listing (a fork or mod never replaces the publisher's app because it was
+        // built later), then the highest version and build, then the newest date; ids for determinism. Preserve input order.
         var keep = apps
             .GroupBy(a => BundleIdentifier.Canonical(a.BundleId))
-            .Select(g => g.OrderByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
+            .Select(g => g.OrderBy(a => a.OfficialRank)
+                .ThenByDescending(a => a.Latest.Version, VersionOrdering.Instance).ThenByDescending(a => a.Latest.Build, VersionOrdering.Instance)
+                .ThenByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
             .Select(a => (a.ApplicationId, a.VariantId))
             .ToHashSet();
         return apps.Where(a => keep.Contains((a.ApplicationId, a.VariantId)));

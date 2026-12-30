@@ -91,6 +91,12 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
         // Same URL, different spelling: duplicate.
         await (await op.PostJson("/sources", new { url = $"https://repo.example.com/{path}.json?sig=abc123", reason = "again please" }))
             .AssertProblemAsync(HttpStatusCode.Conflict);
+        // Another form of the same GitHub address is a duplicate; another branch is not.
+        var gh = Guid.NewGuid().ToString("N");
+        await (await op.PostJson("/sources", new { url = $"https://raw.githubusercontent.com/Owner/{gh}/main/apps.json", reason = "github" })).JsonAsync(HttpStatusCode.Created);
+        await (await op.PostJson("/sources", new { url = $"https://github.com/owner/{gh}/raw/refs/heads/main/apps.json", reason = "same file" }))
+            .AssertProblemAsync(HttpStatusCode.Conflict);
+        await (await op.PostJson("/sources", new { url = $"https://raw.githubusercontent.com/owner/{gh}/dev/apps.json", reason = "other branch" })).JsonAsync(HttpStatusCode.Created);
         // An alias of an existing source is a duplicate too.
         var aliasUrl = $"https://alias.example.com/{Guid.NewGuid():N}.json";
         await using (var c = await db.Db.OpenAsync(CancellationToken.None))

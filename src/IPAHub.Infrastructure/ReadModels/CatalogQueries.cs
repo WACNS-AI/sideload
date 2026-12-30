@@ -578,7 +578,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// The candidates for each owner's latest version (<see cref="LatestVersionOrder"/>, the rule of the exports): its
     /// published versions, less those that start with a number lower than the owner's highest leading number
     /// (<see cref="LatestVersionOrder.LeadingNumberSql"/>), which can never be the latest. The final choice, by version
-    /// ordering, build, release date, first-seen time and id, is made in code.
+    /// ordering, build, release date, first-seen time and id, is made in code. <c>@repeated</c>: the variants
+    /// <see cref="DuplicateListings"/> folds into another one.
     /// </summary>
     internal static string LatestCandidatesSql =>
         $"""
@@ -589,7 +590,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                   MAX({LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")}) OVER (PARTITION BY v.ApplicationId) AS TopVersionLead
            FROM Variants v
            JOIN Versions ver ON ver.VariantId = v.Id
-           WHERE v.ApplicationId IN @owners AND {PublishedFilter.VersionPublished("ver")}
+           WHERE v.ApplicationId IN @owners AND v.Id NOT IN @repeated AND {PublishedFilter.VersionPublished("ver")}
          ) c
          WHERE c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead
          """;
@@ -614,6 +615,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         return owners;
     }
 
+    /// <summary>Ids for a SQL <c>NOT IN</c>: never empty (0 is no id).</summary>
+    private static long[] NoneOr(IEnumerable<long> ids) => [0, .. ids];
+
     internal async Task<IReadOnlyList<AppSummary>> SummariesAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<long> ids, CancellationToken ct)
     {
         if (ids.Count == 0) return [];
@@ -624,13 +628,16 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             .ToDictionary(a => a.Id);
         var owners = await ListedOwnersAsync(c, tx, ids, ct);
         var ownerIds = owners.Keys.ToArray();
-        var aggregates = (await c.QueryAsync<SummaryRow>(new CommandDefinition(SummarySql, new { owners = ownerIds, grace }, tx, cancellationToken: ct)))
+        var summaryRows = (await c.QueryAsync<SummaryRow>(new CommandDefinition(SummarySql, new { owners = ownerIds, grace }, tx, cancellationToken: ct))).ToList();
+        var several = summaryRows.GroupBy(r => owners[r.OwnerId]).Where(g => g.Select(r => r.VariantId).Distinct().Skip(1).Any()).Select(g => g.Key).ToHashSet();
+        var repeated = await DuplicateListings.LoadAsync(c, tx, owners.Where(o => several.Contains(o.Value)).ToDictionary(), grace, ct);
+        var aggregates = summaryRows
             .GroupBy(r => owners[r.OwnerId])
-            .ToDictionary(g => g.Key, g => new Summary(g.Select(r => r.VariantId).Distinct().Count(), g.Select(r => r.SourceId).Distinct().Count(),
+            .ToDictionary(g => g.Key, g => new Summary(g.Select(r => r.VariantId).Where(v => !repeated.ContainsKey(v)).Distinct().Count(), g.Select(r => r.SourceId).Distinct().Count(),
                 g.Max(r => r.Score), g.Any(r => r.Verified == 1), g.Max(r => r.UpdatedAt)));
         var latest = aggregates.Count == 0
             ? []
-            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { owners = ownerIds, grace }, tx, cancellationToken: ct)))
+            : (await c.QueryAsync<LatestRow>(new CommandDefinition(LatestCandidatesSql, new { owners = ownerIds, repeated = NoneOr(repeated.Keys), grace }, tx, cancellationToken: ct)))
             .GroupBy(r => owners[r.OwnerId])
             .ToDictionary(g => g.Key, g => LatestVersionOrder.Latest(g, r => r.Rank));
 
@@ -675,6 +682,24 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     /// <summary>Newest release time among published listings (the public "updated" time).</summary>
     private static DateTime PublishedUpdatedAt(IEnumerable<ListingRow> rows) => rows.Max(r => r.ReleaseDate ?? r.FirstSeenAt);
 
+    /// <summary>The listings shown: one that only repeats another's files is left out, and its sources count for that
+    /// other one (<see cref="DuplicateListings"/>).</summary>
+    private async Task<List<VariantDto>> VariantsAsync(MySqlConnection c, MySqlTransaction tx, long appId, IReadOnlyList<ListingRow> rows, CancellationToken ct)
+    {
+        var all = Variants(rows);
+        if (all.Count < 2) return all;
+        var repeated = await DuplicateListings.LoadAsync(c, tx, await ListedOwnersAsync(c, tx, [appId], ct), Grace(), ct);
+        if (repeated.Count == 0) return all;
+        return all.Where(v => !repeated.ContainsKey(v.Id)).Select(v =>
+        {
+            var copies = all.Where(o => repeated.TryGetValue(o.Id, out var original) && original == v.Id).ToList();
+            return copies.Count == 0 ? v : v with
+            {
+                SourceIds = copies.SelectMany(o => o.SourceIds ?? []).Concat(v.SourceIds ?? []).Distinct().Order().ToList(),
+            };
+        }).ToList();
+    }
+
     private static List<VariantDto> Variants(IReadOnlyList<ListingRow> rows) =>
         rows.GroupBy(r => r.VariantId)
             .Select(g =>
@@ -707,7 +732,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 "SELECT Url, SourceId FROM Screenshots WHERE ApplicationId = @id ORDER BY SortOrder, Id",
                 new { id }, tx, cancellationToken: ct)), rows);
             return (AppDetail?)new AppDetail(a.Id, a.Name, a.Bundle, a.Developer, a.Subtitle, a.Description, a.IconUrl, CategorySlug(a.Category), tags,
-                shots, Variants(rows), Utc(a.CreatedAt), Utc(PublishedUpdatedAt(rows)));
+                shots, await VariantsAsync(c, tx, a.Id, rows, ct), Utc(a.CreatedAt), Utc(PublishedUpdatedAt(rows)));
         }, ct);
 
     /// <summary>
@@ -744,7 +769,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 "SELECT COUNT(*) FROM Applications WHERE Id = @id AND MergedIntoId IS NULL", new { id }, tx, cancellationToken: ct));
             if (merged == 0) return null;
             var rows = await ListingsAsync(c, tx, [id], ct);
-            return rows.Count == 0 ? null : (IReadOnlyList<VariantDto>?)Variants(rows);
+            return rows.Count == 0 ? null : (IReadOnlyList<VariantDto>?)await VariantsAsync(c, tx, id, rows, ct);
         }, ct);
 
     /// <summary>Published versions with their published download links, newest first; null when the application is not
@@ -759,7 +784,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             if (published == 0) return null;
 
             // The application's own variants and those of applications merged into it.
-            var owners = (await ListedOwnersAsync(c, tx, [q.ApplicationId], ct)).Keys.ToArray();
+            var listedOwners = await ListedOwnersAsync(c, tx, [q.ApplicationId], ct);
+            var owners = listedOwners.Keys.ToArray();
             if (q.VariantId is { } vid)
             {
                 var ok = await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
@@ -780,6 +806,11 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             {
                 sql.Append(" AND v.Id = @variantId");
                 p.Add("variantId", variantId);
+            }
+            else if (await DuplicateListings.LoadAsync(c, tx, listedOwners, grace, ct) is { Count: > 0 } repeated)
+            {
+                sql.Append(" AND v.Id NOT IN @repeated");
+                p.Add("repeated", repeated.Keys.ToArray());
             }
 
             if (q.Cursor is { } cur)
@@ -874,7 +905,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             var merged = await c.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT COUNT(*) FROM Applications WHERE Id = @id AND MergedIntoId IS NULL", new { id }, tx, cancellationToken: ct));
             if (merged == 0) return null;
-            var owners = (await ListedOwnersAsync(c, tx, [id], ct)).Keys.ToArray();
+            var listedOwners = await ListedOwnersAsync(c, tx, [id], ct);
+            var owners = listedOwners.Keys.ToArray();
             var grace = Grace();
             var rows = (await c.QueryAsync<AppSourceRow>(new CommandDefinition($"""
                 SELECT s.Id AS SourceId, s.Name, s.CanonicalUrl, s.TrustState, s.Status, COUNT(DISTINCT ver.Id) AS VersionCount,
@@ -887,6 +919,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                 ORDER BY s.Id
                 """, new { owners, grace }, tx, cancellationToken: ct))).ToList();
             if (rows.Count == 0) return null;
+            var repeated = await DuplicateListings.LoadAsync(c, tx, listedOwners, grace, ct);
             // Which of the application's variants each source lists (same listings as above; a list per source, never a
             // GROUP_CONCAT, which cuts long values silently).
             var variants = (await c.QueryAsync<SourceVariantRow>(new CommandDefinition($"""
@@ -896,7 +929,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
                     {PublishedFilter.ListingJoins("ver", "")}
                     WHERE v.ApplicationId IN @owners AND {PublishedFilter.Listing("")}
                     """, new { owners, grace }, tx, cancellationToken: ct)))
-                .ToLookup(r => r.SourceId, r => r.VariantId);
+                .ToLookup(r => r.SourceId, r => repeated.GetValueOrDefault(r.VariantId, r.VariantId));
             return (IReadOnlyList<AppSourceDto>?)rows.Select(r => new AppSourceDto(r.SourceId, r.Name, r.CanonicalUrl,
                 EnumText.Parse<TrustState>(r.TrustState).ToString(), (int)r.VersionCount, Utc(r.FirstSeenAt), Utc(r.LastSeenAt), r.AllAbsent == 1,
                 EnumText.Parse<SourceStatus>(r.Status).ToString(), variants[r.SourceId].Distinct().Order().ToList())).ToList();
@@ -1016,7 +1049,11 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
             var rows = (await c.QueryAsync<UpdateRow>(new CommandDefinition(sql, p, tx, cancellationToken: ct))).ToList();
             var more = rows.Count > q.Limit;
             if (more) rows.RemoveAt(rows.Count - 1);
-            var items = rows.Select(r => new UpdateDto(r.AppId, r.AppName, r.Bundle, r.IconUrl, CategorySlug(r.Category), r.VariantId, r.VariantLabel,
+            // Repeated listings are dropped after the page was read, so a page may be shorter than its limit; the cursor is
+            // still that of the last row read.
+            var repeated = rows.Count == 0 ? new Dictionary<long, long>()
+                : await DuplicateListings.LoadAsync(c, tx, await ListedOwnersAsync(c, tx, rows.Select(r => r.AppId).Distinct().ToList(), ct), Grace(), ct);
+            var items = rows.Where(r => !repeated.ContainsKey(r.VariantId)).Select(r => new UpdateDto(r.AppId, r.AppName, r.Bundle, r.IconUrl, CategorySlug(r.Category), r.VariantId, r.VariantLabel,
                 r.VersionRaw, Utc(r.ReleaseDate), Utc(r.FirstSeenAt))).ToList();
             var next = more ? PageCursor.Of(UpdatesQuery.CursorSort, rows[^1].SortKey, rows[^1].VersionId).Encode() : null;
             return new Page<UpdateDto>(items, next, await RevisionAsync(c, tx, ct));

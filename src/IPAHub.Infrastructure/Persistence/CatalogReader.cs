@@ -236,6 +236,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         /// <summary>Versions from publisher-verified sources only; filled only for a variant with Verified provenance.</summary>
         public NewestVersions Verified { get; } = new(cap);
         public SortedSet<long> SourceIds { get; } = [];
+        public SortedSet<long> PublisherSourceIds { get; } = [];
         public decimal? MaxScore { get; set; }
     }
 
@@ -297,6 +298,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             listing.All.Offer(r);
             if (PublicationPolicy.IsVerified(trust, EnumText.Parse<ProvenanceState>(r.Provenance))) listing.Verified.Offer(r);
             listing.SourceIds.Add(r.SourceId);
+            if (trust == TrustState.PublisherVerified) listing.PublisherSourceIds.Add(r.SourceId);
             if (r.SourceScore is { } score && (listing.MaxScore is null || score > listing.MaxScore)) listing.MaxScore = score;
         }
 
@@ -319,6 +321,21 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         listed = listed.Where(l => targets.ContainsKey(l.Target!.Value))
             .OrderBy(l => l.Target!.Value).ThenBy(l => l.First.VariantId).ToList();
         var kept = listed.Select(l => (All: l.All.NewestFirst(), Verified: l.Verified.NewestFirst())).ToList();
+
+        // Listings that only repeat another one's files, judged on the versions and links published here (an expired Offline
+        // source's file or one past the version cap is not in the export, so it cannot stand in for anything).
+        var several = listed.Select((l, i) => (Listing: l, Rows: kept[i].All)).GroupBy(x => x.Listing.Target!.Value).Where(g => g.Skip(1).Any())
+            .SelectMany(g => g).ToDictionary(x => x.Listing.First.VariantId);
+        var duplicates = DuplicateListings.Find(several.Values.SelectMany(x => x.Rows.Select(r => new ListingFile(x.Listing.Target!.Value,
+            x.Listing.First.Bundle, r.VariantId, UrlCanonicalizer.Hash(r.Url), x.Listing.PublisherSourceIds.Count > 0))));
+
+        IReadOnlyList<RepeatedLink>? RepeatedLinks(long variantId)
+        {
+            if (!duplicates.TryGetValue(variantId, out var original)) return null;
+            var there = several[original].Rows.ToLookup(r => UrlCanonicalizer.Hash(r.Url), r => r.SourceId);
+            return several[variantId].Rows
+                .Select(r => new RepeatedLink(r.SourceId, there[UrlCanonicalizer.Hash(r.Url)].Distinct().Order().ToList())).ToList();
+        }
 
         // Changelogs (long text) only for the versions that are published.
         var changelogs = new Dictionary<long, string>();
@@ -361,6 +378,10 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                 Verified = verified.Count > 0,
                 QualityScore = listing.MaxScore is { } q ? (double)q : null,
                 SourceIds = listing.SourceIds.ToList(),
+                PublisherSourceIds = listing.PublisherSourceIds.Count > 0 ? listing.PublisherSourceIds.ToList() : null,
+                OfficialSourceId = displayOk && target.DisplayTrust == nameof(TrustState.PublisherVerified) ? target.DisplaySourceId : null,
+                DuplicateOfVariantId = duplicates.TryGetValue(first.VariantId, out var original) ? original : null,
+                RepeatedLinks = RepeatedLinks(first.VariantId),
                 Versions = all.Select(ToExport).ToList(),
                 // Freshness from the published versions only, never Applications.UpdatedAt (moved by unpublished activity).
                 UpdatedAt = Utc(all.Max(r => r.Freshness)),

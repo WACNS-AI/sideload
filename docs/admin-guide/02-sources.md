@@ -368,7 +368,7 @@ The newest 100 read attempts, newest first. "No fetches recorded yet." means the
 | "Duration" | How long the read took, in milliseconds. |
 | "Size" | Bytes downloaded. |
 | "Entries" | Apps in the applied content. On a `suspicious_shrink` row: apps in the rejected content (rows recorded before this was added show none). |
-| "Error" | A short error code. Two codes matter for this page: `suspicious_shrink` (2.3.8) and `shrink_accepted` (a shrink was applied). |
+| "Error" | A short error code. Three codes matter for this page: `suspicious_shrink` (2.3.8), `shrink_accepted` (a shrink was applied) and `duplicate_content` (the read succeeded, but another source, named in the message, serves the same document; you can retire one of them). |
 | "Content hash" | The first 12 characters of the SHA-256 hash of the content received; hover to see all 64. Empty when no content was received. Two rows with the same hash received exactly the same content. |
 
 Only the error code is shown here. The full error message is stored but not shown on any admin page. The content hash is shown only to signed-in admins: the public source health page and API do not include it.
@@ -584,7 +584,7 @@ Each new candidate is then **validated**: Sideload downloads it safely, detects 
 | Pending Review | Validated; waiting for your decision. | yes |
 | Approved | A source was created, by a person or automatically for an auto-approved host. | no |
 | Rejected | Rejected by a person, or automatically: unreachable after the number of tries in "Validation attempts" (Settings), unreadable, or without any valid app. | no |
-| Duplicate | The URL is already a source. | no |
+| Duplicate | The URL, another form of the same GitHub address, or identical content is already a source. | no |
 
 The same URL is never queued twice. If a rejected URL is found or submitted again, the existing candidate only gets a newer "Last seen" date. It does not reopen.
 
@@ -620,7 +620,8 @@ Each candidate is a card. Its title is the detected name, or the URL when no nam
 - `checkedAt`: when it was checked
 - `reason`: the result, one of
   - `valid`: good, waiting for review
-  - `already_a_source`: duplicate
+  - `already_a_source`: duplicate address
+  - `identical_content`: another address of a document that a source already serves
   - `unreachable`: could not be downloaded
   - `unparseable`: not a format Sideload reads
   - `no_valid_entries`: no usable apps

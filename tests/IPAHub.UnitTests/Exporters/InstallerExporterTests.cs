@@ -144,7 +144,7 @@ public class InstallerExporterTests
     // ------------------------------------------------------------------ bundle-ID uniqueness and variants
 
     [Fact]
-    public void Sidestore_keeps_only_the_most_recently_updated_variant_per_bundle_id()
+    public void Sidestore_keeps_one_variant_per_bundle_id()
     {
         var root = ExportFixtures.Parse(ExportFixtures.Export(new SideStoreExporter()));
         var youtube = root.GetProperty("apps").EnumerateArray()

@@ -27,6 +27,9 @@ public sealed record ExportVersion(
     public DateTimeOffset? KnownDate => ReleaseDate ?? FirstSeenAt;
 }
 
+/// <summary>One file of a listing that repeats another: the source that links it here and the ones that link it there.</summary>
+public sealed record RepeatedLink(long SourceId, IReadOnlyList<long> OriginalSourceIds);
+
 /// <summary>
 /// One listing in an export: an application variant with its versions newest-first. Distinct variants of the same
 /// bundle ID are distinct listings (spec §8: never merge distinct mods).
@@ -72,6 +75,28 @@ public sealed record ExportApp
     /// <summary><see cref="UpdatedAt"/> over <see cref="VerifiedVersions"/>; null when there are none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? VerifiedUpdatedAt { get; init; }
+    /// <summary>The variant whose files this listing only repeats under another name; null when it has a file of its own.
+    /// <see cref="ExportFilter.Apply"/> leaves it out wherever that variant is in the output.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DuplicateOfVariantId { get; init; }
+    /// <summary>For a listing that repeats another (<see cref="DuplicateOfVariantId"/>): per version, its source and the
+    /// sources through which the original publishes the same file. A source allowlist can remove that file from the
+    /// original and leave it here; the listing then repeats nothing (<see cref="ExportFilter.StillRepeats"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<RepeatedLink>? RepeatedLinks { get; init; }
+    /// <summary>The publisher-verified source the application's page is taken from; null when that source is not
+    /// publisher-verified.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? OfficialSourceId { get; init; }
+    /// <summary>Those of <see cref="SourceIds"/> that are publisher-verified; null when none is.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<long>? PublisherSourceIds { get; init; }
+
+    /// <summary>How official the listing is, 0 first: listed by <see cref="OfficialSourceId"/>, by another
+    /// publisher-verified source, by neither. Judged on <see cref="SourceIds"/>, so a source allowlist applies.</summary>
+    [JsonIgnore]
+    public int OfficialRank => OfficialSourceId is { } o && SourceIds.Contains(o) ? 0
+        : PublisherSourceIds is { } p && p.Any(SourceIds.Contains) ? 1 : 2;
 }
 
 public sealed record ExportSource(long Id, string Name, string Url, SourceFormat Format, SourceStatus Status, TrustState Trust,

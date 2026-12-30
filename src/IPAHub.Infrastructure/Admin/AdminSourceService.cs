@@ -123,8 +123,9 @@ public sealed class AdminSourceService(
         var settings = SourceSettings.Check(req.SettingsJson);
         if (settings.Error is { } settingsError) return AdminResult<AdminSourceDto>.Invalid(settingsError);
 
-        if (await sources.FindByUrlHashAsync(UrlCanonicalizer.Hash(canonical), ct) is { } existing)
-            return AdminResult<AdminSourceDto>.Conflict($"This URL is already registered as source {existing.Id}.");
+        await using (var lookup = await db.OpenAsync(ct))
+            if (await SourceDuplicates.FindByUrlAsync(lookup, null, canonical, ct) is { } existing)
+                return AdminResult<AdminSourceDto>.Conflict($"This URL is already registered as source {existing}.");
 
         // The source, its settings and the audit row commit together.
         var now = clock.GetUtcNow();
@@ -672,11 +673,7 @@ public sealed class AdminSourceService(
                 if (PrivateFeedUrlGuard.CarriesFeedToken(cand.Url) || PrivateFeedUrlGuard.CarriesFeedToken(canonical))
                     throw AdminRejection.Conflict(PrivateFeedUrlGuard.Refusal);
                 var hash = UrlCanonicalizer.Hash(canonical);
-                var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
-                    SELECT Id FROM Sources WHERE UrlHash = @hash
-                    UNION ALL SELECT SourceId FROM SourceAliases WHERE UrlHash = @hash
-                    LIMIT 1
-                    """, new { hash }, tx, cancellationToken: ct));
+                var existing = await SourceDuplicates.FindByUrlAsync(c, tx, canonical, ct);
                 if (existing is not null) throw AdminRejection.Conflict($"This URL is already registered as source {existing}.");
 
                 var name = req.Name?.Trim() is { Length: > 0 } n ? n

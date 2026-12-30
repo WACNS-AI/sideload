@@ -310,6 +310,34 @@ public sealed class DiscoveryTests(MySqlFixture db) : IClassFixture<MySqlFixture
     }
 
     [MySqlFact]
+    public async Task Candidate_that_is_another_form_of_a_sources_address_is_a_duplicate_without_a_fetch()
+    {
+        var repo = Guid.NewGuid().ToString("N");
+        var src = await OpsTestData.SourceAsync(db.Db, _clock.GetUtcNow(), $"https://raw.githubusercontent.com/o/{repo}/main/apps.json");
+        var r = await Service().ValidateCandidateAsync(await CandidateAsync($"https://raw.githubusercontent.com/O/{repo}/refs/heads/main/apps.json"), 3,
+            CancellationToken.None);
+        Assert.Equal((CandidateValidationOutcome.Duplicate, (long?)src), (r.Outcome, r.SourceId));
+        Assert.Equal(0, _fetcher.Gets);
+    }
+
+    [MySqlFact]
+    public async Task Candidate_serving_a_sources_exact_document_is_a_duplicate_of_it()
+    {
+        var response = FakeFetcher.Ok(Doc("Mirror"));
+        Assert.NotNull(response.ContentHash);
+        var src = await OpsTestData.SourceAsync(db.Db, _clock.GetUtcNow());
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+            await c.ExecuteAsync("UPDATE Sources SET LastContentHash = @h WHERE Id = @src", new { h = response.ContentHash, src });
+        _fetcher.Get = _ => response;
+
+        // Also on a host that approves automatically: the twin check comes first.
+        var id = await CandidateAsync(OpsTestData.UniqueUrl("mirror.example.org"));
+        var r = await Service(new DiscoveryOptions { AutoApproveHosts = ["mirror.example.org"] }).ValidateCandidateAsync(id, 3, CancellationToken.None);
+        Assert.Equal((CandidateValidationOutcome.Duplicate, DiscoveryService.IdenticalContentReason, (long?)src), (r.Outcome, r.Code, r.SourceId));
+        Assert.Equal("Duplicate", (await LoadCandidateAsync(id)).State);
+    }
+
+    [MySqlFact]
     public async Task Schedule_enqueues_once_per_window_and_rearms_in_the_next()
     {
         var now = _clock.GetUtcNow();
