@@ -169,11 +169,17 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         return c != 0 ? c : x.VersionId.CompareTo(y.VersionId);
     }
 
-    /// <summary>One link per version: prefer known-available, then a publisher-verified source, then the lowest source
+    /// <summary>A link of a publisher-verified source that is not known to be broken. The versions with such a link lead
+    /// their listing (<see cref="ListingState.NewestFirst"/>), whatever number another source states.</summary>
+    private static bool IsOfficial(Row r) => r.SourceTrust == nameof(TrustState.PublisherVerified) && r.LinkState != nameof(LinkState.Unavailable);
+
+    /// <summary>One link per version: prefer an official one, then known-available, then a publisher-verified source, then the lowest source
     /// id. Negative when <paramref name="x"/> is the better link.</summary>
     private static int CompareLink(Row x, Row y)
     {
-        var c = Rank(x.LinkState == nameof(LinkState.Available)).CompareTo(Rank(y.LinkState == nameof(LinkState.Available)));
+        var c = Rank(IsOfficial(x)).CompareTo(Rank(IsOfficial(y)));
+        if (c != 0) return c;
+        c = Rank(x.LinkState == nameof(LinkState.Available)).CompareTo(Rank(y.LinkState == nameof(LinkState.Available)));
         if (c != 0) return c;
         c = Rank(x.SourceTrust == nameof(TrustState.PublisherVerified)).CompareTo(Rank(y.SourceTrust == nameof(TrustState.PublisherVerified)));
         return c != 0 ? c : x.SourceId.CompareTo(y.SourceId);
@@ -233,11 +239,23 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
         /// <summary>Application the variant is listed under; null for a cyclic or too long merge chain (not listed).</summary>
         public long? Target { get; } = target;
         public NewestVersions All { get; } = new(cap);
+        /// <summary>Versions with an official link (<see cref="IsOfficial"/>), so the cap never drops them for others.</summary>
+        public NewestVersions Official { get; } = new(cap);
         /// <summary>Versions from publisher-verified sources only; filled only for a variant with Verified provenance.</summary>
         public NewestVersions Verified { get; } = new(cap);
         public SortedSet<long> SourceIds { get; } = [];
         public SortedSet<long> PublisherSourceIds { get; } = [];
         public decimal? MaxScore { get; set; }
+
+        /// <summary>The versions to publish: the official ones, newest first, then the others, newest first. A list that
+        /// repackages an app under a higher number so never replaces the publisher's build as the latest one.</summary>
+        public List<Row> NewestFirst()
+        {
+            var official = Official.NewestFirst();
+            if (official.Count == 0) return All.NewestFirst();
+            var ids = official.Select(r => r.VersionId).ToHashSet();
+            return official.Concat(All.NewestFirst().Where(r => !ids.Contains(r.VersionId))).Take(cap).ToList();
+        }
     }
 
     public async Task<CatalogSnapshot> LoadSnapshotAsync(DateTimeOffset now, CancellationToken ct)
@@ -296,6 +314,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             if (listing.Target is null) continue;
 
             listing.All.Offer(r);
+            if (IsOfficial(r)) listing.Official.Offer(r);
             if (PublicationPolicy.IsVerified(trust, EnumText.Parse<ProvenanceState>(r.Provenance))) listing.Verified.Offer(r);
             listing.SourceIds.Add(r.SourceId);
             if (trust == TrustState.PublisherVerified) listing.PublisherSourceIds.Add(r.SourceId);
@@ -320,7 +339,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
 
         listed = listed.Where(l => targets.ContainsKey(l.Target!.Value))
             .OrderBy(l => l.Target!.Value).ThenBy(l => l.First.VariantId).ToList();
-        var kept = listed.Select(l => (All: l.All.NewestFirst(), Verified: l.Verified.NewestFirst())).ToList();
+        var kept = listed.Select(l => (All: l.NewestFirst(), Verified: l.Verified.NewestFirst())).ToList();
 
         // Listings that only repeat another one's files, judged on the versions and links published here (an expired Offline
         // source's file or one past the version cap is not in the export, so it cannot stand in for anything).

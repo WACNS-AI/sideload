@@ -66,8 +66,9 @@ SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be a
 release date, or the time the version was first seen when the source gives none (`Versions.UpdateKey`). It is the key
 of `sort=updated` and of the `updatedWithin` filter, so the three always agree, and it never moves because of a listing
 that is not published (an unapproved source, an excluded or taken-down listing). It is not the time the catalog row was
-last written. In AppSummary, `latestVersion` and `latestReleaseDate` belong to the published version that gives
-`updatedAt` (`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
+last written. `latestVersion` and `latestReleaseDate` belong to the version the exports list first: the highest one a
+publisher-verified source links (unless that link is known to be broken), or the highest published one when there is none
+(`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
 application first entered the catalog.
 
 ### Sources directory (GET /sources, GET /sources/summary)
@@ -154,7 +155,7 @@ All are optional trailing fields; existing fields are unchanged.
 | AppSourceDto (after `absent`) | `status` | string, nullable | SourceStatus name |
 | AppSourceDto | `variantIds` | integer[], nullable | variants of this app the source lists, ascending |
 
-`VersionDto.downloads` order: the preferred link first, then available links, publisher-verified sources, source id, id.
+`VersionDto.downloads` order: the preferred link first, then links of publisher-verified sources that are not known to be broken, available links, source id, id.
 
 ### Merged applications (GET /apps/{id})
 

@@ -58,7 +58,7 @@ public sealed record ExportApp
     public IReadOnlyList<string> Tags { get; init; } = [];
     public IReadOnlyList<string> Screenshots { get; init; } = [];
     public IReadOnlyList<long> SourceIds { get; init; } = [];
-    /// <summary>Newest first: by version, then build (both <see cref="VersionOrdering"/>), then release date (undated
+    /// <summary>Versions a publisher-verified source links first, then the others; each group newest first: by version, then build (both <see cref="VersionOrdering"/>), then release date (undated
     /// last), then first seen, then id. Each version carries one link from any publishing source.</summary>
     public required IReadOnlyList<ExportVersion> Versions { get; init; }
     /// <summary>Freshness of the listing: the latest of each published version's release date, or its first-seen time

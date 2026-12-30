@@ -71,6 +71,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
     internal sealed class ListingRow
     {
+        /// <summary>1 for a link of <see cref="LatestVersionOrder.OfficialSql"/>.</summary>
+        public long Official { get; set; }
         public long AppId { get; set; }
         public long VariantId { get; set; }
         public string VariantKey { get; set; } = "";
@@ -111,8 +113,9 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         public string BuildRaw { get; set; } = "";
         public DateTime? ReleaseDate { get; set; }
         public DateTime FirstSeenAt { get; set; }
+        public long Official { get; set; }
 
-        public VersionRank Rank => new(VersionRaw, BuildRaw, ReleaseDate, FirstSeenAt, VersionId);
+        public VersionRank Rank => new(VersionRaw, BuildRaw, ReleaseDate, FirstSeenAt, VersionId, Official == 1);
     }
 
     private sealed class ScreenshotRow
@@ -576,23 +579,28 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
     /// <summary>
     /// The candidates for each owner's latest version (<see cref="LatestVersionOrder"/>, the rule of the exports): its
-    /// published versions, less those that start with a number lower than the owner's highest leading number
+    /// published versions (only the official ones where it has any, <see cref="LatestVersionOrder.OfficialSql"/>), less those
+    /// that start with a number lower than the owner's highest leading number
     /// (<see cref="LatestVersionOrder.LeadingNumberSql"/>), which can never be the latest. The final choice, by version
     /// ordering, build, release date, first-seen time and id, is made in code. <c>@repeated</c>: the variants
     /// <see cref="DuplicateListings"/> folds into another one.
     /// </summary>
     internal static string LatestCandidatesSql =>
         $"""
-         SELECT c.OwnerId, c.VersionId, c.VersionRaw, c.BuildRaw, c.ReleaseDate, c.FirstSeenAt
+         SELECT c.OwnerId, c.VersionId, c.VersionRaw, c.BuildRaw, c.ReleaseDate, c.FirstSeenAt, c.Official
          FROM (
-           SELECT v.ApplicationId AS OwnerId, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
-                  {LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")} AS VersionLead,
-                  MAX({LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")}) OVER (PARTITION BY v.ApplicationId) AS TopVersionLead
-           FROM Variants v
-           JOIN Versions ver ON ver.VariantId = v.Id
-           WHERE v.ApplicationId IN @owners AND v.Id NOT IN @repeated AND {PublishedFilter.VersionPublished("ver")}
+           SELECT p.*, MAX(p.VersionLead) OVER (PARTITION BY p.OwnerId, p.Official) AS TopVersionLead,
+                  MAX(p.Official) OVER (PARTITION BY p.OwnerId) AS AnyOfficial
+           FROM (
+             SELECT v.ApplicationId AS OwnerId, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
+                    {LatestVersionOrder.LeadingNumberSql("ver.VersionRaw")} AS VersionLead,
+                    CASE WHEN {PublishedFilter.VersionPublished("ver", "po_", LatestVersionOrder.OfficialSql("po_"))} THEN 1 ELSE 0 END AS Official
+             FROM Variants v
+             JOIN Versions ver ON ver.VariantId = v.Id
+             WHERE v.ApplicationId IN @owners AND v.Id NOT IN @repeated AND {PublishedFilter.VersionPublished("ver")}
+           ) p
          ) c
-         WHERE c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead
+         WHERE c.Official = c.AnyOfficial AND (c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead)
          """;
 
     /// <summary>
@@ -661,7 +669,8 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         var rows = (await c.QueryAsync<ListingRow>(new CommandDefinition($"""
             SELECT DISTINCT v.ApplicationId AS AppId, v.Id AS VariantId, v.VariantKey, v.Label, v.ModificationType AS Modification,
                    v.ProvenanceState AS Provenance, ver.Id AS VersionId, ver.VersionRaw, ver.BuildRaw, ver.ReleaseDate, ver.FirstSeenAt,
-                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore, oa.CanonicalBundleId AS OwnerBundle
+                   s.Id AS SourceId, s.TrustState AS SourceTrust, s.QualityScore AS SourceScore, oa.CanonicalBundleId AS OwnerBundle,
+                   {LatestVersionOrder.OfficialSql("")} AS Official
             FROM Variants v
             JOIN Applications oa ON oa.Id = v.ApplicationId
             JOIN Versions ver ON ver.VariantId = v.Id
@@ -674,7 +683,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
     /// <summary>The latest version among published listing rows, by the rule of the exports (<see cref="LatestVersionOrder"/>).</summary>
     private static ListingRow Latest(IEnumerable<ListingRow> rows) =>
-        LatestVersionOrder.Latest(rows, r => new VersionRank(r.VersionRaw, r.BuildRaw, r.ReleaseDate, r.FirstSeenAt, r.VersionId));
+        LatestVersionOrder.Latest(rows, r => new VersionRank(r.VersionRaw, r.BuildRaw, r.ReleaseDate, r.FirstSeenAt, r.VersionId, r.Official == 1));
 
     private static bool IsVerified(ListingRow r) =>
         PublicationPolicy.IsVerified(EnumText.Parse<TrustState>(r.SourceTrust), EnumText.Parse<ProvenanceState>(r.Provenance));
@@ -850,12 +859,14 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
 
     /// <summary>
     /// The export rule for the one link of a version, as the private <c>CatalogReader.CompareLink</c> states it (keep the
-    /// two in step): a known-available link first, then a publisher-verified source, then the lowest source id. The
-    /// lowest link id breaks what is left, so the order is total. Negative when <paramref name="x"/> is the better link.
+    /// two in step): a publisher-verified source's link unless it is known to be broken, then a known-available link, then a
+    /// publisher-verified source, then the lowest source id. The lowest link id breaks what is left, so the order is total. Negative when <paramref name="x"/> is the better link.
     /// </summary>
     internal static int CompareLink(LinkRow x, LinkRow y)
     {
-        var c = Rank(x.State == nameof(LinkState.Available)).CompareTo(Rank(y.State == nameof(LinkState.Available)));
+        var c = Rank(IsOfficial(x)).CompareTo(Rank(IsOfficial(y)));
+        if (c != 0) return c;
+        c = Rank(x.State == nameof(LinkState.Available)).CompareTo(Rank(y.State == nameof(LinkState.Available)));
         if (c != 0) return c;
         c = Rank(x.SourceTrust == nameof(TrustState.PublisherVerified)).CompareTo(Rank(y.SourceTrust == nameof(TrustState.PublisherVerified)));
         if (c != 0) return c;
@@ -863,6 +874,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
         return c != 0 ? c : x.Id.CompareTo(y.Id);
 
         static int Rank(bool preferred) => preferred ? 0 : 1;
+        static bool IsOfficial(LinkRow l) => l.SourceTrust == nameof(TrustState.PublisherVerified) && l.State != nameof(LinkState.Unavailable);
     }
 
     /// <summary>The source of a link is one the exports read from now: not an Offline source past its freshness window
@@ -882,7 +894,7 @@ public sealed class CatalogQueries(Db db, IOptions<CatalogOptions> options, Time
     }
 
     /// <summary>The published links of one version: the preferred one first (and marked), then by
-    /// <see cref="CompareLink"/> (available, publisher-verified source, source id, id).</summary>
+    /// <see cref="CompareLink"/>.</summary>
     internal static List<DownloadDto> Downloads(IEnumerable<LinkRow> links, DateTime offlineCutoff)
     {
         var all = links.ToList();

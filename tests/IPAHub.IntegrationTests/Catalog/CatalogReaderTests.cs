@@ -205,13 +205,14 @@ public sealed class CatalogReaderTests(MySqlFixture db) : IClassFixture<MySqlFix
         await ApplyAsync(community, Listing(bundle, "Verified", Ver(com, "3.0", Day(11, 20)), Ver(com, "2.1", Day(11, 1))));
         var appId = await AppIdAsync(bundle);
         await ExecAsync("UPDATE Variants SET ProvenanceState = 'Verified' WHERE ApplicationId = @appId", new { appId });
-        // The publisher's new link is not checked yet (Unknown); the community link is known to work.
+        // The publisher's new link is not checked yet (Unknown), the community link is known to work: the publisher's stays.
         await ExecAsync("UPDATE DownloadLinks SET State = 'Available' WHERE SourceId = @id", new { id = community.Id });
 
         var app = await SingleAsync(bundle);
         Assert.True(app.Verified);
-        Assert.Equal(["3.0", "2.1", "2.0"], Order(app));
-        Assert.StartsWith(com, app.Versions[1].DownloadUrl, StringComparison.Ordinal); // every edition: the available link
+        Assert.Equal(["2.1", "2.0", "3.0"], Order(app)); // the publisher's versions first, whatever number another source states
+        Assert.StartsWith(pub, app.Versions[0].DownloadUrl, StringComparison.Ordinal);
+        Assert.StartsWith(com, app.Versions[2].DownloadUrl, StringComparison.Ordinal);
         Assert.Equal([publisher.Id, community.Id], app.SourceIds.Order().ToList());
 
         Assert.NotNull(app.VerifiedVersions);
@@ -224,6 +225,24 @@ public sealed class CatalogReaderTests(MySqlFixture db) : IClassFixture<MySqlFix
         });
         Assert.Equal(Day(11, 1), app.VerifiedUpdatedAt);
         Assert.Equal(Day(11, 20), app.UpdatedAt);
+    }
+
+    [MySqlFact]
+    public async Task A_broken_publisher_link_no_longer_leads_and_the_cap_keeps_the_publishers_versions()
+    {
+        var publisher = await SourceAsync(TrustState.PublisherVerified);
+        var other = await SourceAsync(TrustState.Unreviewed);
+        var bundle = Unique("official");
+        await ApplyAsync(publisher, Listing(bundle, "App", Ver($"https://publisher.example.com/{bundle}", "2.10.1", Day(10, 1))));
+        await ApplyAsync(other, Listing(bundle, "App", Ver($"https://other.example.com/{bundle}", "2.10.11", Day(11, 1)),
+            Ver($"https://other.example.com/{bundle}", "Latest", Day(11, 2))));
+        Assert.Equal("2.10.1", (await SingleAsync(bundle)).Latest.Version);
+
+        var capped = await new CatalogReader(db.Db, Options.Create(new CatalogOptions { MaxVersionsPerListing = 1 })).LoadSnapshotAsync(DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Equal("2.10.1", Assert.Single(capped.Apps.Single(a => a.BundleId == bundle).Versions).Version);
+
+        await ExecAsync("UPDATE DownloadLinks SET State = 'Unavailable' WHERE SourceId = @id", new { id = publisher.Id });
+        Assert.Equal("Latest", (await SingleAsync(bundle)).Latest.Version);
     }
 
     [MySqlFact]
