@@ -113,6 +113,15 @@ public class AppFileSortingTests
     public void Signs_of_a_copied_or_modified_file(string entry, bool doubtful) => Assert.Equal(doubtful, AppDoubts.InFile([entry]) is not null);
 
     [Theory]
+    [InlineData("AppleTVOS", true)]
+    [InlineData("WatchOS", true)]
+    [InlineData("iPhoneOS", false)]
+    [InlineData("AppleTVOS iPhoneOS", false)]
+    [InlineData("", false)]
+    public void Apps_for_other_devices(string platforms, bool doubtful) =>
+        Assert.Equal(doubtful, AppDoubts.InPlatforms(platforms.Split(' ', StringSplitOptions.RemoveEmptyEntries)) is not null);
+
+    [Theory]
     [InlineData("YouTube Plus", true)]
     [InlineData("Spotify++", true)]
     [InlineData("Game (Modded)", true)]

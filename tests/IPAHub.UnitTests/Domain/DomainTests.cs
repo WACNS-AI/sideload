@@ -219,6 +219,7 @@ public class TextAndBundleTests
     [Theory]
     [InlineData("com.example.app", true)]
     [InlineData("com.example-1.App2", true)]
+    [InlineData("com.example.my_app", true)]
     [InlineData("noperiod", false)]
     [InlineData("com..double", false)]
     [InlineData("com.example.app/../x", false)]

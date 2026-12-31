@@ -13,7 +13,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class GitLabReleasesAdapter : ReleaseListAdapter
 {
     public override SourceFormat Format => SourceFormat.GitLabReleases;
-    public override string Version => "gitlab-releases/2";
+    public override string Version => "gitlab-releases/3";
 
     protected override string Service => "GitLab";
     protected override string Kind => "gitlab-releases";

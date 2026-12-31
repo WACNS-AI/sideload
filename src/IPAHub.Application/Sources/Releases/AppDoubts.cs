@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace IPAHub.Application.Sources.Releases;
 
 /// <summary>
-/// Signs that an app found in a project is not the project's own work. They only ever hold an app back for an
+/// Signs that an app found in a project is not the project's own work, or not for an iPhone. They only ever hold an app back for an
 /// administrator: a sign is no proof, and the absence of signs says nothing about rights or safety. Pure.
 /// </summary>
 public static partial class AppDoubts
@@ -33,6 +33,23 @@ public static partial class AppDoubts
         }
 
         return null;
+    }
+
+    /// <summary>Why an app cannot run on an iPhone or iPad, by the platforms its Info.plist states (none stated: not known), or null.</summary>
+    public static string? InPlatforms(IEnumerable<string>? platforms)
+    {
+        var stated = platforms?.ToList() ?? [];
+        if (stated.Count == 0 || stated.Contains("iPhoneOS", StringComparer.OrdinalIgnoreCase)) return null;
+        var made = stated[0].ToLowerInvariant() switch
+        {
+            "appletvos" => "Apple TV",
+            "watchos" => "Apple Watch",
+            "xros" => "Apple Vision Pro",
+            "macosx" => "Mac",
+            "iphonesimulator" => "the iPhone simulator",
+            _ => "another device",
+        };
+        return $"The app is made for {made}, not for an iPhone or iPad.";
     }
 
     /// <summary>Why an app's name suggests a copy or a modified app, or null.</summary>

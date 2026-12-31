@@ -75,6 +75,7 @@ public static partial class AppFileSorting
         foreach (var group in usable.GroupBy(u => (u.File.Release, u.Id)))
         {
             var ranked = group.OrderByDescending(u => u.File.NameMatches)
+                .ThenByDescending(u => facts(u.File).Doubt is null)
                 .ThenByDescending(u => u.Id == ownId && Key(u.Name) == Key(own.Name))
                 .ThenByDescending(u => u.Id == ownId ? Closeness(u.File.Name, pattern) : 0).ToList();
             foreach (var edition in ranked.GroupBy(u => Key(u.Name)))

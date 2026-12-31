@@ -7,7 +7,7 @@
   'use strict';
   var h = IH.h;
   var C = IH.C;
-  var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 
   /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub and GitLab releases. */
   var textLimitedKeys = ['name', 'developer', 'assetPattern'];
