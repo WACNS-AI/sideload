@@ -486,4 +486,5 @@ These are not read by the app as settings at all; the deploy and Docker use them
 | `ADMIN_INITIAL_PASSWORD` | Becomes `Admin:InitialPassword` (above). | A secret. |
 | `TELEGRAM_BOT_TOKEN`, `DISCORD_WEBHOOK_URL` | Become the two notification secrets (above). | Secrets. |
 | `SIDELOAD_SUBNET` | The private Docker network; becomes `ForwardedHeaders:KnownNetworks`. | Network setup. |
+| `APP_MEMORY_LIMIT` | The app container's memory limit (default 3g). A GitHub variable, applied by the next deploy. | Deployment, not app behaviour. |
 | `IMAGE_TAG`, `MYSQL_IMAGE`, `CLOUDFLARED_TAG` | Which versions of the app, MySQL and the tunnel run. Written by the deploy. | Deployment, not app behaviour. |

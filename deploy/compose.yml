@@ -47,8 +47,11 @@ x-app: &app
     - no-new-privileges:true
   cap_drop: [ALL]
   pids_limit: 512
-  mem_limit: 768m
-  memswap_limit: 768m
+  # Building a publication holds the whole catalog in memory. At about 14,400 listings the old 768m cap was not enough
+  # (docs/operations.md, "Memory budget"); 3g leaves room for the owner's goal of 50,000.
+  # The GitHub variable APP_MEMORY_LIMIT (e.g. 4g) overrides it: the deploy checks it and writes it into .env.
+  mem_limit: ${APP_MEMORY_LIMIT:-3g}
+  memswap_limit: ${APP_MEMORY_LIMIT:-3g}
   cpus: 1.0
   cpu_shares: 256
   environment: *app-environment
