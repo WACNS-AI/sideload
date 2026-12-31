@@ -16,7 +16,6 @@ public sealed class SharedUiBehaviourTests
 {
     private const string Origin = "https://sideload.test";
     private const string CopyFailed = "Copy failed. Select the text and copy it manually.";
-    private const string Untested = "Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone.";
 
     private static readonly Lazy<JsonNode> Installers = new(() => SiteScripts.Run("installers"));
     private static readonly Lazy<JsonNode> Copy = new(() => SiteScripts.Run("copy"));
@@ -300,8 +299,6 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal(["altstore://source?url=", "sidestore://source?url=", "livecontainer://source?url=", "feather://source/", null, "ksign://source/", null],
             all.Select(e => Str(e!["scheme"])));
         Assert.Equal([false, false, false, true, false, true, false], all.Select(e => Bool(e!["pathBased"])));
-        // Nothing was tried on a device, and the registry says so for every installer.
-        Assert.All(all, e => Assert.Equal("untested", Str(e!["handoff"])));
 
         var get = Installers.Value["get"]!;
         Assert.Equal("Feather", Str(get["known"]!["label"]));
@@ -714,8 +711,6 @@ public sealed class SharedUiBehaviourTests
 
         Assert.Equal("Nothing opened? Copy the URL and add it in AltStore. Steps for AltStore", Str(p["help"]));
         Assert.Equal("/install#install-altstore", Str(p["helpLink"]!["href"]));
-        Assert.Equal(Untested, Str(p["untested"]!["text"]));
-        Assert.False(Bool(p["untested"]!["hidden"]));
 
         Assert.Equal(url, Str(p["json"]!["href"]));
         Assert.StartsWith("Open feed JSON", Str(p["json"]!["text"]), StringComparison.Ordinal);
@@ -769,7 +764,6 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal($"{Origin}/custom/{key}/limit=1000_sources=12.json", Str(p["url"])); // the URL is still there to copy
         Assert.Equal($"/install#install-{key}", Str(p["helpLink"]!["href"]));
         Assert.DoesNotContain("Nothing opened?", Str(p["help"]), StringComparison.Ordinal);
-        Assert.True(Bool(p["untested"]!["hidden"])); // the note is about the button, and there is none
     }
 
     [NodeFact]
@@ -781,7 +775,6 @@ public sealed class SharedUiBehaviourTests
         Assert.Null(feather["add"]);
         Assert.Equal("An add link for Feather needs an https address. Copy the URL and add it in Feather.", Str(feather["noLink"]));
         Assert.Equal("http://sideload.test/custom/feather/limit=1000_sources=12.json", Str(feather["url"]));
-        Assert.True(Bool(feather["untested"]!["hidden"]));
 
         var altstore = Panel.Value["plainHttp"]!["altstore"]!;
         Assert.Equal("altstore://source?url=" + Encoded("http://sideload.test/custom/altstore/limit=1000_sources=12.json"), Str(altstore["add"]!["href"]));
@@ -913,7 +906,6 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal(Origin + "/custom/sidestore/categories=games_limit=1000.json", Str(panel["url"]));
         Assert.Equal("This feed contains 9 app entries.", Str(panel["count"]!["text"]));
         Assert.Equal("Nothing opened? Copy the URL and add it in SideStore. Steps for SideStore", Str(panel["help"]));
-        Assert.Equal(Untested, Str(panel["untested"]!["text"]));
         Assert.Equal("/builder?installer=sidestore&categories=games", Str(panel["builder"]!["href"]));
 
         Assert.Equal("#opener", Str(r["closed"]!["active"])); // focus goes back to the button that opened it

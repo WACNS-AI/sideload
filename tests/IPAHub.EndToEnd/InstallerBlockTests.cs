@@ -42,15 +42,11 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.Equal(InstallerInfo.All.Select(i => i.Key), await select.Locator("option").EvaluateAllAsync<string[]>("os => os.map(o => o.value)"));
         Assert.Equal(InstallerInfo.All.Select(i => i.Label), await select.Locator("option").EvaluateAllAsync<string[]>("os => os.map(o => o.textContent.trim())"));
 
-        // What the block says before anything is chosen: what the feed contains, that it adds a feed, and that the
-        // handoff itself is untested.
+        // What the block says before anything is chosen: what the feed contains and that it adds a feed.
         var scope = Normalize(await panel.Locator(".feed-scope").InnerTextAsync());
         Assert.StartsWith("Adds a feed with ", scope, StringComparison.Ordinal);
         Assert.EndsWith(" to your installer. It does not install an app.", scope, StringComparison.Ordinal);
         Assert.Contains(Normalize(source.Name), scope, StringComparison.Ordinal);
-        Assert.Contains("has not been tested on an iPhone", Normalize(await panel.InnerTextAsync()), StringComparison.Ordinal);
-        Assert.Equal("Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone.",
-            Normalize(await panel.Locator(".feed-untested").InnerTextAsync()));
 
         foreach (var installer in InstallerInfo.All)
         {
@@ -571,7 +567,6 @@ public sealed class InstallerBlockTests(BrowserFixture browser)
         Assert.Equal(InstallerInfo.All.Select(i => i.Key), await panel.Locator("select[data-feed-installer] option").EvaluateAllAsync<string[]>("os => os.map(o => o.value)"));
         var installer = await panel.Locator("select[data-feed-installer]").InputValueAsync();
         await Assertions.Expect(panel.Locator("input[data-feed-url]")).ToHaveValueAsync(Feeds.OfSources(installer, id));
-        Assert.Contains("has not been tested on an iPhone", Normalize(await panel.InnerTextAsync()), StringComparison.Ordinal);
         // Stubbed data: 3 is the X-Entries of the session's default feed stub, not a count of the live feed (the
         // live count is compared in Feed_count_is_the_x_entries_header_of_the_shown_feed_url).
         await Assertions.Expect(panel.Locator("[data-feed-count]")).ToHaveTextAsync("This feed contains 3 app entries.");

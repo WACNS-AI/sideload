@@ -110,10 +110,9 @@ only when an upstream source stated one. Today the only stated channel is beta. 
   Line 4: actions.
 - The description (one line) and host name appear from 576 px. The full URL, quality and upstream entry count move to
   the detail page.
-- One note under the summary: "“Add to …” buttons open your installer with a feed. This has not been tested on an
-  iPhone. If nothing opens, use More or Add feed to copy the feed URL." (Reworded at integration: the note is static,
-  so it has to hold with and without a remembered installer, and it carries the statement that the hand-off is
-  untested, which section 10 asks for next to the Add buttons.)
+- One note under the summary: "“Add to …” buttons open your installer with a feed. If nothing opens, use
+  More or Add feed to copy the feed URL." (Reworded at integration: the note is static, so it has to hold with and
+  without a remembered installer.)
 - Row actions sit above the row link: "Add to {installer}" (direct deep link, when an installer is remembered, it has
   an add link, the source has published apps and is not Offline) with "More", otherwise "Add feed". Both open the
   shared block in a dialog. A checkbox "Select" adds the source to a builder selection.
@@ -350,10 +349,10 @@ Anchors and sections are unchanged.
 
 Not verified:
 
-- **Installer handoff on an iPhone is not tested.** The tests check only that each Add link has the documented URL
-  format in a browser. Whether AltStore, SideStore, LiveContainer, Feather or KSign opens and adds the feed has not
-  been confirmed on a device. The pages say so next to the Add buttons. `docs/testing/iphone-handoff-checklist.md`
-  lists the manual checks.
+- **Installer handoff on an iPhone has no recorded result per installer.** The tests check only that each Add link has
+  the documented URL format in a browser. Whether AltStore, SideStore, LiveContainer, Feather or KSign opens and adds
+  the feed has not been recorded with versions and dates (see the amendment in ADR 0007).
+  `docs/testing/iphone-handoff-checklist.md` lists the manual checks.
 - The AltStore and SideStore identity collision of query-form URLs, and whether Feather and KSign keep a query string,
   are taken from code comments and are untested on a device.
 - The LiveContainer scheme (`livecontainer://source?url=`) is kept as shipped. Another site uses a different path;
@@ -516,7 +515,7 @@ functions, guarded. Existing exports keep their signatures and behaviour unless 
 ### 4.1 Installers
 
 ```js
-ui.installers.all        // array in InstallerKeys.All order of { key, label, scheme, pathBased, handoff }
+ui.installers.all        // array in InstallerKeys.All order of { key, label, scheme, pathBased }
 //  altstore      'AltStore'       'altstore://source?url='        false
 //  sidestore     'SideStore'      'sidestore://source?url='       false
 //  livecontainer 'LiveContainer'  'livecontainer://source?url='   false
@@ -524,7 +523,6 @@ ui.installers.all        // array in InstallerKeys.All order of { key, label, sc
 //  esign         'ESign'          null                            false
 //  ksign         'KSign'          'ksign://source/'               true
 //  scarlet       'Scarlet'        null                            false
-//  handoff is 'untested' for all seven
 ui.installers.get(key)        // entry or null
 ui.installers.label(key)      // 'SideStore', or '' when unknown
 ui.installers.preferred()     // stored key or null; never throws
@@ -589,7 +587,6 @@ unique on the page. The block (class `feed-panel`) contains, with these hooks:
 | `input[data-feed-url]` + `button[data-feed-copy]` | read-only feed URL and Copy (`ui.copy` with the input as fallback) |
 | `[data-feed-count]` | "Checking this feed…", then "This feed contains N app entries." / "This feed is currently empty. Some installers reject an empty feed." (plus the source-limited note, see the states table) / "Could not check this feed right now." / "No catalog has been published yet." One `ui.feeds.info` call when shown and after each installer change |
 | `.feed-help` | "Nothing opened? Copy the URL and add it in {Installer}." with a link to `/install#install-{key}` |
-| `.feed-untested` | "Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone." |
 | `a[data-feed-json]` | "Open feed JSON" (new tab, `rel="noopener noreferrer nofollow"`) |
 | `a[data-feed-builder]` | "Customize in builder" → `ui.feeds.builderHref(filters, installer)`; omitted when `builderLink` is false |
 
@@ -647,7 +644,7 @@ ui.hashAgreement(downloads)          // 'unknown' (fewer than two links, or any 
 
 ## 5. Shared CSS classes in `css/site.css` (owner: piece `shared-ui`)
 
-`feed-panel`, `feed-scope`, `feed-no-link`, `feed-help`, `feed-untested`, `feed-quick`, `label-legend`,
+`feed-panel`, `feed-scope`, `feed-no-link`, `feed-help`, `feed-quick`, `label-legend`,
 `chip` (button or link pill, min-height 36 px; `chip[aria-pressed="true"]` is the selected state), `chip-count`,
 `chip-row` (wrapping flex row, gap 8 px), `fact-line` (wrapping inline list of facts separated by "·",
 `font-variant-numeric: tabular-nums`), `clamp-2`, `clamp-3` (line clamps), `break-anywhere` (`overflow-wrap: anywhere`),

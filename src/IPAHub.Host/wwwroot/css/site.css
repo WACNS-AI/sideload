@@ -538,8 +538,8 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
   .feed-url .form-control { flex: 1 1 auto; }
   .feed-url .btn { flex: 0 0 auto; }
 }
-.feed-help, .feed-no-link, .feed-invalid, .feed-untested, .feed-count, .feed-links { font-size: .875rem; overflow-wrap: anywhere; }
-.feed-help, .feed-untested { color: var(--ih-text-muted); }
+.feed-help, .feed-no-link, .feed-invalid, .feed-count, .feed-links { font-size: .875rem; overflow-wrap: anywhere; }
+.feed-help { color: var(--ih-text-muted); }
 .feed-no-link, .feed-invalid {
   flex: 1 1 auto; padding: .6rem .75rem;
   border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm);

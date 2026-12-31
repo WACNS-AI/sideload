@@ -73,8 +73,7 @@ If a tap on Add does not open the installer, do not just write "failed". Record 
 - what the browser did: nothing at all, a message (copy its exact words), a blank page, a prompt that was declined;
 - whether the installer was installed, and whether it was already open in the background;
 - whether a second tap behaves differently, and whether the same link works when pasted into Safari's address bar;
-- whether the page showed its fallback line ("Nothing opened? Copy the URL and add it in {Installer}.") and the note
-  that the handoff is untested;
+- whether the page showed its fallback line ("Nothing opened? Copy the URL and add it in {Installer}.");
 - a screenshot.
 
 Then carry on with section C for the same feed, so the copy path is tested for it.

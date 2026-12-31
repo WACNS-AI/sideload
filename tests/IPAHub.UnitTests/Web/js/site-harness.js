@@ -935,7 +935,6 @@ function describePanel(panel) {
     count: count ? { text: count.textContent, state: count.getAttribute('data-state'), live: count.getAttribute('aria-live'), hidden: count.hidden } : null,
     help: one('.feed-help') ? one('.feed-help').textContent : null,
     helpLink: describeLink(one('.feed-help') && one('.feed-help').querySelector('a')),
-    untested: one('.feed-untested') ? { text: one('.feed-untested').textContent, hidden: one('.feed-untested').hidden } : null,
     json: describeLink(one('a[data-feed-json]')),
     builder: describeLink(one('a[data-feed-builder]')),
     addIsFirstAction: actions.length > 0 && actions[0].hasAttribute('data-feed-add')
