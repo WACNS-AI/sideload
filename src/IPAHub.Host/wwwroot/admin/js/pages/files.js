@@ -10,6 +10,7 @@
     init: function () {
       var form = IH.byId('file-filters');
       var stateSel = IH.byId('f-state');
+      var signsSel = IH.byId('f-signs');
       var sourceInput = IH.byId('f-source');
       var params = new window.URLSearchParams(window.location.search);
       IH.fillSelect(stateSel, C.appFileStates, { anyLabel: 'Any state', selected: params.get('state') || '' });
@@ -48,7 +49,7 @@
         noun: 'App files',
         emptyText: 'No app files match.',
         fetch: function (cursor) {
-          return IH.api('GET', '/admin/app-files', { query: { state: stateSel.value, source: sourceInput.value.trim(), cursor: cursor, limit: C.pageLimit } });
+          return IH.api('GET', '/admin/app-files', { query: { state: stateSel.value, source: sourceInput.value.trim(), signs: signsSel.value, cursor: cursor, limit: C.pageLimit } });
         },
         render: function (items) {
           return IH.dataTable({
@@ -57,7 +58,7 @@
               { header: 'App', rowHeader: true, className: 'ih-cell-wrap', render: function (f) { return h('div', null, h('span', { 'class': 'fw-semibold', text: f.appName || 'Unknown app' }), h('div', { 'class': 'small ih-muted', text: f.bundleId || 'No app ID read' })); } },
               { header: 'File', className: 'ih-cell-wrap', render: function (f) { return h('div', null, h('span', { text: f.fileName }), h('div', { 'class': 'small ih-muted', text: 'Release ' + f.releaseTag + (f.inList ? '' : ' · no longer offered') }), h('div', { 'class': 'small ih-muted', text: 'Found ' }, IH.fmtDate(f.firstSeenAt))); } },
               { header: 'Source', render: function (f) { return h('a', { href: '/admin/sources.html?q=' + encodeURIComponent(f.sourceName), text: f.sourceName + ' #' + f.sourceId }); } },
-              { header: 'State and decision', className: 'ih-cell-wrap', render: function (f) { return h('div', null, IH.badge(f.state), h('div', { 'class': 'small ih-muted', text: f.reason || '' }), actions(f)); } }
+              { header: 'State and decision', className: 'ih-cell-wrap', render: function (f) { return h('div', null, IH.badge(f.state), h('div', { 'class': 'small ih-muted', text: f.reason || '' }), f.sign && f.sign !== f.reason ? h('div', { 'class': 'small', text: 'Look at this: ' + f.sign }) : null, actions(f)); } }
             ],
             rows: items
           });
@@ -65,7 +66,8 @@
       });
 
       $(form).on('submit', function (ev) { ev.preventDefault(); list.reload(); });
-      $(form).on('reset', function () { window.setTimeout(function () { stateSel.value = ''; sourceInput.value = ''; list.reload(); }, 0); });
+      $(form).on('reset', function () { window.setTimeout(function () { stateSel.value = ''; signsSel.value = ''; sourceInput.value = ''; list.reload(); }, 0); });
+      $(signsSel).on('change', function () { list.reload(); });
       $(stateSel).on('change', function () { list.reload(); });
       $('#btn-refresh').on('click', function () { list.refresh(); });
       list.reload();

@@ -220,6 +220,7 @@ public static partial class ApiDocs
         ["/api/v1/admin/downloads state"] = $"Link state: {Names<LinkState>()}.",
         ["/api/v1/admin/app-files state"] = $"File state: {Names<AppFileState>()}.",
         ["/api/v1/admin/app-files source"] = "Id of a source: only its files.",
+        ["/api/v1/admin/app-files signs"] = "true: only files with a sign that they are copied or modified, listed ones too. false: only those without.",
         ["/api/v1/admin/jobs state"] = $"Job state: {Names<JobState>()}.",
         ["/api/v1/admin/jobs type"] = $"Job type: {Names<JobType>()}.",
         ["/api/v1/admin/incidents state"] = $"Incident state: {List(IncidentStates.All)}.",

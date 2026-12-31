@@ -171,10 +171,10 @@ public sealed record DownloadHealthDto(long LinkId, long VersionId, string AppNa
 
 /// <summary>An app file found in the releases of a GitHub or GitLab source. <c>State</c> is an AppFileState name and <c>Reason</c>
 /// says why; <c>InList</c>: the project still offers the file. <c>OwnApp</c>: the app the source's settings describe, which needs no
-/// decision.</summary>
+/// decision. <c>Sign</c>: what in the file looks copied or modified, also when the app is listed.</summary>
 public sealed record AppFileDto(long Id, long SourceId, string SourceName, string FileName, string UrlRedacted, string ReleaseTag, long? SizeBytes,
     DateTimeOffset? PublishedAt, string? BundleId, string? AppName, string? AppVersion, string State, string? Reason, bool InList, bool OwnApp,
-    DateTimeOffset FirstSeenAt, DateTimeOffset UpdatedAt);
+    DateTimeOffset FirstSeenAt, DateTimeOffset UpdatedAt, string? Sign = null);
 
 /// <summary><c>Approve</c>: true lists the app of the file, false rejects it. It holds for every file of that app in the same source.</summary>
 public sealed record DecideAppFileRequest(bool? Approve, string Reason);

@@ -102,7 +102,7 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots` | `Screenshots` |
 | `banner`, `appstore`, `contact`, `enableBackup`, `category`, `devIcon`, `debs` | `RawJson` |
 
-## GitHub releases (`GitHubReleasesAdapter`, `github-releases/5`)
+## GitHub releases (`GitHubReleasesAdapter`, `github-releases/6`)
 
 The input is the response of `GET https://api.github.com/repos/{owner}/{repo}/releases`, which is an array. A single
 release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is also accepted.
@@ -129,7 +129,7 @@ The settings give the source's own app its name, description and developer. The 
 `iconUrl` setting, ingestion reads it from the newest app file ([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
 never labelled with a developer unless the settings say so.
 
-## GitLab releases (`GitLabReleasesAdapter`, `gitlab-releases/3`)
+## GitLab releases (`GitLabReleasesAdapter`, `gitlab-releases/4`)
 
 The input is the response of `GET https://gitlab.com/api/v4/projects/{id}/releases` (an array), or of
 `/releases/{tag}` (one object). A self-hosted GitLab has the same address on its own host. Use the numeric project ID.

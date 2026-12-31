@@ -59,6 +59,13 @@
           <label for="f-source">Source number</label>
           <input id="f-source" name="source" class="form-control" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="18" autocomplete="off">
         </div>
+        <div class="ih-filter">
+          <label for="f-signs">Signs of a copy</label>
+          <select id="f-signs" name="signs" class="form-select">
+            <option value="">With or without</option>
+            <option value="true">Only with signs</option>
+          </select>
+        </div>
         <div class="ih-filter-actions">
           <button type="submit" class="btn btn-primary"><i data-lucide="search"></i> Apply</button>
           <button type="reset" class="btn btn-outline-secondary">Clear</button>

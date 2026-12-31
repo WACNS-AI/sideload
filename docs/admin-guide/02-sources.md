@@ -725,6 +725,10 @@ file needs no change. A new app in a project is added by itself. One that looks 
 2. Press "Approve" to list the app, or "Reject" to keep it out. Give a reason. The decision also covers later files of that app
    in the same source, which is read again at once.
 
+To check apps that are already listed, set "Signs of a copy" to **Only with signs** and "State" to **Listed**. The main app of a
+source stays listed even when its file shows a sign, because you approved the source; change the source if the app should go.
+These checks do not find spyware that is built into an app.
+
 The page keeps a record of every file found: also unreadable ones, other builds of an app that is already listed, and files the
 project no longer offers. A rejected app that was listed leaves the site with the next publication.
 
