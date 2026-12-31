@@ -4,6 +4,7 @@ using IPAHub.Application.Ports;
 using IPAHub.Domain;
 using IPAHub.Host.Workers;
 using IPAHub.Infrastructure.Operations;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Host.Operations;
@@ -160,6 +161,17 @@ public sealed class RetentionJobHandler(RetentionService retention) : IJobHandle
     public async Task<JobHandlerResult> HandleAsync(JobRecord job, CancellationToken ct)
     {
         await retention.RunAsync(ct);
+        return JobHandlerResult.Ok;
+    }
+}
+
+public sealed class TelegramSyncJobHandler(TelegramSyncService telegram) : IJobHandler
+{
+    public JobType Type => JobType.TelegramSync;
+
+    public async Task<JobHandlerResult> HandleAsync(JobRecord job, CancellationToken ct)
+    {
+        await telegram.RunAsync(ct);
         return JobHandlerResult.Ok;
     }
 }

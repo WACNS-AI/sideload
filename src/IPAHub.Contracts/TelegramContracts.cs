@@ -1,0 +1,97 @@
+namespace IPAHub.Contracts.Admin;
+
+// Telegram channels as sources (/api/v1/admin/telegram, ADR 0016). The account's sign-in is
+// write-only: stored encrypted, and never returned, logged or audited. Reading needs admin.read; changes are Owner only.
+
+public static class TelegramLimits
+{
+    public const int SecretMax = 200;
+    public const string ApiHashPattern = "^[0-9a-f]{32}$";
+    public const string AccountIdPattern = "^[0-9a-f]{32}$";
+    public const string BucketPattern = "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$";
+    public const string KeyPattern = "^[A-Za-z0-9]{16,128}$";
+}
+
+/// <summary>Where the files of approved channels are kept: the setting <c>Telegram:Storage</c> for all channels, which a channel
+/// can override. <c>Telegram</c>: the account's private channel, streamed through Sideload. <c>Cloudflare</c>: an R2 bucket.
+/// <c>Both</c>: a copy in each; downloads come from Cloudflare, or from Telegram when that copy cannot be reached.</summary>
+public static class TelegramStorageModes
+{
+    public const string Telegram = "Telegram";
+    public const string Cloudflare = "Cloudflare";
+    public const string Both = "Both";
+    public static readonly IReadOnlyList<string> All = [Telegram, Cloudflare, Both];
+}
+
+/// <summary>What Telegram asks for next during a sign-in.</summary>
+public static class TelegramSignInSteps
+{
+    public const string Code = "code";
+    public const string Password = "password";
+    public const string Done = "done";
+    public static readonly IReadOnlyList<string> All = [Code, Password, Done];
+}
+
+/// <summary>Where a file stands: <c>waiting</c> (its details are not read yet), <c>unreadable</c>, <c>linked</c> (hosted
+/// elsewhere, listed by its address), <c>stored</c>, <c>to-copy</c>, <c>not-copied</c> (its source is not approved, a newer
+/// version replaced it, or it was taken down), <c>too-large</c>, <c>storage-full</c> (Cloudflare holds as much as the settings allow).</summary>
+public static class TelegramFileStates
+{
+    public const string Waiting = "waiting";
+    public const string Unreadable = "unreadable";
+    public const string Linked = "linked";
+    public const string Stored = "stored";
+    public const string ToCopy = "to-copy";
+    public const string NotCopied = "not-copied";
+    public const string TooLarge = "too-large";
+    public const string StorageFull = "storage-full";
+    public static readonly IReadOnlyList<string> All = [Waiting, Unreadable, Linked, Stored, ToCopy, NotCopied, TooLarge, StorageFull];
+}
+
+/// <summary><c>Readable</c> is false when the stored sign-in can no longer be decrypted: sign in again.</summary>
+public sealed record TelegramAccountDto(string DisplayName, bool Readable, DateTimeOffset SignedInAt, string? Problem, DateTimeOffset? PausedUntil);
+
+/// <summary>The Cloudflare R2 bucket. The keys are never returned. <c>Readable</c> is false when they can no longer be decrypted.</summary>
+public sealed record TelegramCloudDto(string? AccountId, string? Bucket, string? PublicBaseUrl, bool Readable, DateTimeOffset UpdatedAt);
+
+/// <summary><c>Storage</c> is the channel's own choice, or null when it follows the setting for all channels.</summary>
+public sealed record TelegramChannelDto(long SourceId, string Url, string? Title, string Status, bool MayCopy, int Files, int Stored, string? Storage,
+    bool Complete, DateTimeOffset? ScannedAt, string? ErrorMessage);
+
+/// <summary>GET /telegram. <c>Storage</c> is the setting for all channels. A file kept in both places counts in both.</summary>
+public sealed record TelegramPageDto(TelegramAccountDto? Account, string Storage, int TelegramFiles, long TelegramBytes, int ActiveDownloads, int MaxDownloads,
+    TelegramCloudDto? Cloud, int CloudFiles, long CloudBytes, long MaxCloudBytes,
+    IReadOnlyList<TelegramChannelDto> Channels);
+
+/// <summary>A file of a channel. <c>Error</c> is the last problem with it.</summary>
+public sealed record TelegramFileDto(long Id, int MessageId, string FileName, long? SizeBytes, DateTimeOffset PostedAt, string? AppName, string? BundleId,
+    string? Version, string State, bool InTelegram, bool InCloudflare, string? Error);
+
+/// <summary>POST /telegram/sign-in (Owner). Telegram then sends a code to the account.</summary>
+public sealed record StartTelegramSignInRequest(int ApiId, string ApiHash, string Phone, string Reason)
+{
+    /// <summary>Never prints the values.</summary>
+    public override string ToString() => nameof(StartTelegramSignInRequest);
+}
+
+/// <summary>POST /telegram/sign-in/continue (Owner): the code or the password Telegram asked for.</summary>
+public sealed record ContinueTelegramSignInRequest(string Value)
+{
+    /// <summary>Never prints the value.</summary>
+    public override string ToString() => nameof(ContinueTelegramSignInRequest);
+}
+
+public sealed record TelegramSignInDto(string Next);
+
+/// <summary>DELETE /telegram/account. False: Sideload forgot the sign-in, but Telegram could not be told to end it.</summary>
+public sealed record TelegramSignedOutDto(bool EndedAtTelegram);
+
+/// <summary>PUT /telegram/cloud (Owner). The keys belong to a token that can read and write objects of this bucket only.</summary>
+public sealed record SaveTelegramCloudRequest(string AccountId, string Bucket, string AccessKeyId, string SecretAccessKey, string PublicBaseUrl, string Reason)
+{
+    /// <summary>Never prints the keys.</summary>
+    public override string ToString() => nameof(SaveTelegramCloudRequest);
+}
+
+/// <summary>PUT /telegram/channels/{id}/storage (Owner). Null: the channel follows the setting for all channels.</summary>
+public sealed record SetTelegramChannelStorageRequest(string? Storage, string Reason);

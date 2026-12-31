@@ -21,12 +21,23 @@ public static partial class IpaIcon
     public static async Task<byte[]?> ReadAsync(Stream ipa, CancellationToken ct)
     {
         await using var zip = await ZipArchive.CreateAsync(ipa, ZipArchiveMode.Read, leaveOpen: true, entryNameEncoding: null, ct);
+        var (info, folder) = await InfoAsync(zip, ct);
+        return await IconAsync(zip, info, folder, ct);
+    }
+
+    /// <summary>The parsed <c>Info.plist</c> of the app and the app's folder in the archive.</summary>
+    /// <exception cref="InvalidDataException">The file is not a readable IPA.</exception>
+    internal static async Task<(object? Info, string Folder)> InfoAsync(ZipArchive zip, CancellationToken ct)
+    {
         var info = zip.Entries.FirstOrDefault(e => InfoPlist().IsMatch(e.FullName))
             ?? throw new InvalidDataException("No Payload/*.app/Info.plist.");
-        var folder = info.FullName[..^"Info.plist".Length];
-        var names = Names(PropertyList.Parse(await BytesAsync(info, MaxInfoBytes, ct)
-            ?? throw new InvalidDataException("Info.plist is too large.")));
+        return (PropertyList.Parse(await BytesAsync(info, MaxInfoBytes, ct) ?? throw new InvalidDataException("Info.plist is too large.")),
+            info.FullName[..^"Info.plist".Length]);
+    }
 
+    internal static async Task<byte[]?> IconAsync(ZipArchive zip, object? info, string folder, CancellationToken ct)
+    {
+        var names = Names(info);
         var candidates = zip.Entries
             .Where(e => e.FullName.StartsWith(folder, StringComparison.Ordinal) && e.Name.Length == e.FullName.Length - folder.Length
                 && e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && e.Length <= MaxIconBytes

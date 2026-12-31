@@ -339,6 +339,16 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/github-tokens | admin.owner | AddGitHubTokenRequest `{ name, token, reason }` → 201 GitHubTokenDto; 400 when GitHub refuses it or it has scopes or private access; 409 when already stored |
 | POST | /admin/github-tokens/{id}/check | admin.owner | ReasonRequest → GitHubTokenDto |
 | DELETE | /admin/github-tokens/{id} | admin.owner | `reason` query parameter → 204 |
+| GET | /admin/telegram | admin.read | TelegramPageDto: the Telegram account, where files are kept, use, and the channels; never a secret |
+| GET | /admin/telegram/channels/{id}/files | admin.read | TelegramFileDto[] (the newest 200 of source `id`, also before its approval); 404 when it is not a Telegram source |
+| POST | /admin/telegram/sync | admin.operate | → 202 QueuedView; looks at every channel now |
+| POST | /admin/telegram/sign-in | admin.owner | StartTelegramSignInRequest `{ apiId, apiHash, phone, reason }` → TelegramSignInDto `{ next }`: `code`, `password` or `done`; 400 when Telegram refuses |
+| POST | /admin/telegram/sign-in/continue | admin.owner | ContinueTelegramSignInRequest `{ value }` → TelegramSignInDto; the same `next` again means the value was wrong; 409 when no sign-in is open (10 minutes) |
+| DELETE | /admin/telegram/sign-in | admin.owner | → 204; gives up an unfinished sign-in |
+| DELETE | /admin/telegram/account | admin.owner | `reason` query parameter → TelegramSignedOutDto; 404 when none |
+| PUT | /admin/telegram/cloud | admin.owner | SaveTelegramCloudRequest `{ accountId, bucket, accessKeyId, secretAccessKey, publicBaseUrl, reason }` → TelegramCloudDto, after a test file was stored, read and deleted; 409 for another bucket while files are kept in it |
+| DELETE | /admin/telegram/cloud | admin.owner | `reason` query parameter → 204; 404 when none; 409 while files are kept in it |
+| PUT | /admin/telegram/channels/{id}/storage | admin.owner | SetTelegramChannelStorageRequest `{ storage, reason }` with `Telegram`, `Cloudflare`, `Both` or null (follow the setting `Telegram:Storage`) → 204; 409 when Cloudflare is not set up |
 | GET | /admin/proxies | admin.read | ProxyPageDto: the stored outbound proxies (scheme, host and port; never a login), their last check and use, and the current or last run |
 | POST | /admin/proxies/import | admin.owner | ImportProxiesRequest `{ text?, defaultScheme?, urls?, reason }` → 202 ProxyRunDto; checks each proxy and adds the working ones in the background. 409 while a run is going |
 | POST | /admin/proxies/check, /admin/proxies/prune | admin.owner | ReasonRequest → 202 ProxyRunDto; prune also removes the ones that do not work. 409 while a run is going |

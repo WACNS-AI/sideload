@@ -66,7 +66,7 @@ Server: 96 GB, 83 GB free (2026-12-17). Sideload uses:
 | Container logs | Docker | json-file 10 MB x 3 per container |
 | Script logs | `/var/log/sideload-*.log` | logrotate weekly, 8 kept, compressed (`/etc/logrotate.d/sideload`) |
 | App icons | `/opt/sideload/data/icons` | about 20 KB per app icon; read again from the app files when lost ([ADR 0015](adr/0015-icons-from-app-files.md)) |
-| IPA binaries | none | never stored ([ADR 0004](adr/0004-no-binary-hosting.md)) |
+| IPA binaries | none on the server | never stored here ([ADR 0004](adr/0004-no-binary-hosting.md)); files of approved Telegram channels are in a private Telegram channel or in Cloudflare R2, capped there by `Telegram:MaxCloudGigabytes` ([ADR 0016](adr/0016-telegram-channels.md)) |
 
 Image and database sizes have not been measured yet. The spec's high-water marks (75/85/95%) are the thresholds to act
 on ([runbooks.md, Disk pressure](runbooks.md#disk-pressure)). Automatic disk alerts belong to the Operations module;

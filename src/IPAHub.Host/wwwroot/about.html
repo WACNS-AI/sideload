@@ -48,14 +48,14 @@
         </div>
         <h2>What it does</h2>
         <ul>
-          <li>Reads approved repository sources (AltStore, ESign and Scarlet formats, and GitHub and GitLab releases) on a schedule.</li>
+          <li>Reads approved repository sources (AltStore, ESign and Scarlet formats, GitHub and GitLab releases, and Telegram channels) on a schedule.</li>
           <li>Combines their listings into one catalog of applications, variants and versions, keeping track of which source said what.</li>
           <li>Publishes installer-specific repository files and a public API, and lets you build a filtered repository URL.</li>
           <li>Measures how reliably each source works (availability, freshness, metadata quality) and shows the sample size behind every score.</li>
         </ul>
         <h2>What it does not do</h2>
         <ul>
-          <li>It does not host, mirror or proxy app files. Download links point to the publishers' own servers.</li>
+          <li>It does not host app files, with one exception: files from Telegram channels it has approved, which have no web address of their own, are stored as copies. Every other download link points to the publisher's own server.</li>
           <li>It does not test apps for malware or certify that any app or file is harmless. <em>Publisher verified</em> only means the listing's provenance was confirmed.</li>
           <li>It does not bypass licensing, paywalls, sign-in or download restrictions, and it does not list sources without a review of their rights to distribute.</li>
           <li>It does not claim that an app works on your device.</li>
@@ -83,7 +83,7 @@
         <li><a href="/transparency">Transparency and rights</a></li>
         </ul>
       </nav>
-      <p class="mb-0">Sideload by WACNS lists app metadata published by third-party sources. It does not host app files; downloads come from each publisher's own servers.</p>
+      <p class="mb-0">Sideload by WACNS lists app metadata published by third-party sources. Downloads come from each publisher's own servers, or from a copy Sideload stores for apps from an approved Telegram channel.</p>
     </div>
   </footer>
   <nav class="bottom-nav d-lg-none" aria-label="Main (mobile)">

@@ -7,6 +7,7 @@ using IPAHub.Infrastructure.Http.Proxies;
 using IPAHub.Infrastructure.Icons;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -53,6 +54,16 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
         services.AddSingleton<AppIconFiles>();
         services.AddSingleton<IAppIconReader, AppIconReader>();
+        // Telegram channels as sources (ADR 0016).
+        services.AddOptions<TelegramOptions>().Bind(config.GetSection(TelegramOptions.Section));
+        services.AddSingleton<IntegrationSecretStore>();
+        services.AddSingleton<TelegramStore>();
+        services.AddSingleton<TelegramSyncService>();
+        services.TryAddSingleton<ITelegramGateway, WTelegramGateway>();
+        services.TryAddSingleton<IFileStorage>(sp => new R2FileStorage(sp.GetRequiredService<ISafeFetcher>()));
+        services.AddSingleton<TelegramConnection>();
+        services.AddSingleton<TelegramDownloads>();
+        services.AddSingleton<ITelegramDocuments, TelegramDocuments>();
 
         services.AddInfrastructureModules(config);
         return services;

@@ -117,8 +117,15 @@ public sealed class AdminSourceService(
         var format = SourceFormat.Unknown;
         if (!string.IsNullOrWhiteSpace(req.Format) && !AdminValidation.TryParseName(req.Format, out format))
             return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
+        // A Telegram channel is one source however its address is written, and nothing else can have its format (ADR 0016).
+        var telegram = TelegramChannelUrl.TryParse(canonical, out var channelUrl, out var channelName);
+        if (!telegram && (TelegramChannelUrl.IsTelegramHost(canonical) || format == SourceFormat.Telegram))
+            return AdminResult<AdminSourceDto>.Invalid("Enter the address of a public Telegram channel, such as https://t.me/name. Invitation links do not work.");
+        if (telegram && format is not (SourceFormat.Unknown or SourceFormat.Telegram))
+            return AdminResult<AdminSourceDto>.Invalid("A Telegram address needs the format Telegram.");
+        if (telegram) (canonical, format) = (channelUrl, SourceFormat.Telegram);
         if (!TryParseRequestedVisibility(req.Visibility, out var visibility)) return AdminResult<AdminSourceDto>.Invalid(UnknownVisibility);
-        var name = string.IsNullOrWhiteSpace(req.Name) ? new Uri(canonical).Host : req.Name.Trim();
+        var name = string.IsNullOrWhiteSpace(req.Name) ? telegram ? channelName : new Uri(canonical).Host : req.Name.Trim();
         if (AdminValidation.CheckName(name) is { } nameError) return AdminResult<AdminSourceDto>.Invalid(nameError);
         var settings = SourceSettings.Check(req.SettingsJson);
         if (settings.Error is { } settingsError) return AdminResult<AdminSourceDto>.Invalid(settingsError);
@@ -235,6 +242,9 @@ public sealed class AdminSourceService(
                 var b = row.ToRecord();
                 if (newStatus is { } to && to != b.Status && !SourceLifecycle.CanTransitionByAdmin(b.Status, to))
                     throw AdminRejection.Conflict($"A source cannot move from {b.Status} to {to}.");
+
+                if (newFormat is { } nf && (nf == SourceFormat.Telegram) != (b.Format == SourceFormat.Telegram))
+                    throw AdminRejection.Conflict("The format of a Telegram source, and only of one, is Telegram.");
 
                 var evidence = req.RightsEvidence is null ? b.RightsEvidence : req.RightsEvidence.Trim() is { Length: > 0 } e ? e : null;
                 var a = b with

@@ -135,7 +135,7 @@ user**, **Roles…**).
 
 | Role | Intended for | Help text shown in the UI |
 |---|---|---|
-| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels, proxies, GitHub tokens and restarts. | "Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens and restarts." |
+| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts. | "Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts." |
 | **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas." |
 | **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys." |
 | **Auditor** | Read-only. | "Read-only access to the admin pages, except Catalog and Users and API keys." |

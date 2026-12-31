@@ -78,6 +78,7 @@ public static partial class OperationsModule
         AddHandler<RetentionJobHandler>(services);
         AddHandler<QualityJobHandler>(services);
         AddHandler<NotificationDeliveryJobHandler>(services);
+        AddHandler<TelegramSyncJobHandler>(services);
 
         // Periodic enqueuers. Singletons so their per-process throttles survive between scheduler ticks.
         services.AddSingleton<IScheduledTask, DiscoveryScheduleTask>();
@@ -85,6 +86,7 @@ public static partial class OperationsModule
         services.AddSingleton<IScheduledTask, RetentionScheduleTask>();
         services.AddSingleton<IScheduledTask, QualityScheduleTask>();
         services.AddSingleton<IScheduledTask, HealthMonitorTask>();
+        services.AddSingleton<IScheduledTask, TelegramScheduleTask>();
 
         // Metrics are collected in-process and pulled by /metrics, which only exists when Metrics:Enabled (MapCore).
         // The Prometheus text is written by PrometheusScraper (the pinned Prometheus exporter package returns empty

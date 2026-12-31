@@ -25,6 +25,7 @@ public static class AdminEndpoints
         AdminNotificationEndpoints.MapNotifications(system);
         AdminProxyEndpoints.MapProxies(system);
         AdminGitHubTokenEndpoints.MapGitHubTokens(system);
+        AdminTelegramEndpoints.MapTelegram(system);
         AdminSettingsEndpoints.MapSettings(system); // GET/PUT /settings, POST /settings/reset, POST /system/restart, POST /sources/{id}/accept-shrink
         return app;
     }

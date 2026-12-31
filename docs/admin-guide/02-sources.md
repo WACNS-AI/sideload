@@ -216,7 +216,7 @@ The list shows 50 sources per page, newest first. Use "Previous" and "Next" belo
 | "Status" | Status badge (see 2.1). |
 | "Trust" | Trust badge. |
 | "Rights" | Rights badge. |
-| "Format" | The repository format: AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases, or Unknown before the first successful read. |
+| "Format" | The repository format: AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases, Telegram, or Unknown before the first successful read. |
 | "Entries" | Number of apps found by the last read that was applied. |
 | "Score" | The quality score, 0 to 100. A dash means "No score yet" (2.3.5). |
 | "Last success" | When the source was last read successfully. A dash means never. |
@@ -273,7 +273,7 @@ Owner and Operator only. Press **"Add source"**. The dialog "Add a source" says 
 |---|---|---|
 | "Repository URL" | yes | The address of the repository file. Must start with `https://` and must not contain a user name or password. If the URL, or an address the source is known to redirect to, is already registered, you get the error "This URL is already registered as source N." |
 | "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used until the first read, which replaces it with the name the source gives itself. A name you enter stays the same after reads. |
-| "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases. "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
+| "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases, Telegram. A `t.me` address is always a Telegram channel ([section 4](04-operations.md#telegram)). "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
 | "Visibility" | no (Listed is preselected) | "Listed: shown on the public site and feeds when its rights allow it" (the default) or "Unlisted: never shown publicly; exported only through its private feed address". Choose Unlisted for a source that must never appear on the public site and is given out only through its private feed address (2.3.9). |
 | Adapter settings | only for GitHubReleases and GitLabReleases | Shown only when the format is one of these two. See the table below. |
 | "Reason" | yes | Written to the audit log. |

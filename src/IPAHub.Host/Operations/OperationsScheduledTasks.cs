@@ -4,6 +4,7 @@ using IPAHub.Domain;
 using IPAHub.Host.Workers;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Persistence;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.Extensions.Options;
 
 namespace IPAHub.Host.Operations;
@@ -184,5 +185,21 @@ public sealed class HealthMonitorTask(
                 await queue.EnqueueAsync(JobType.NotificationDelivery, null, OperationsKeys.NotificationDrain, after < now ? now : after, 50, null, ct,
                     maxAttempts: 3);
         }
+    }
+}
+
+/// <summary>Every minute one "telegram-sync" job while there is a Telegram source or a stored file, so that a takedown removes
+/// the copy soon. The run itself decides which channels are due.</summary>
+public sealed class TelegramScheduleTask(IJobQueue queue, TelegramSyncService telegram, TelegramConnection connection) : IScheduledTask
+{
+    private readonly TickThrottle _throttle = new();
+
+    public async Task TickAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (!_throttle.ShouldRun(now, TimeSpan.FromSeconds(60))) return;
+        await connection.CloseIdleAsync(ct);
+        if (!await telegram.HasWorkAsync(ct)) return;
+        // A request also revives a job that ran out of attempts, unlike a recurring enqueue.
+        await queue.EnqueueAsync(JobType.TelegramSync, null, TelegramSyncService.JobKey, now, 120, null, ct);
     }
 }

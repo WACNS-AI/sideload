@@ -27,7 +27,8 @@ its directory, `Info.plist` and one image can be read without the rest.
 
 ## Consequences
 
-- Sideload now hosts one kind of file taken from apps: small images, about 20 KB each. App files are still not stored.
+- Sideload now hosts one kind of file taken from apps: small images, about 20 KB each. App files are still not stored
+  (since changed for approved Telegram channels by [ADR 0016](0016-telegram-channels.md)).
 - Taking an app down does not delete its icon file. Its address is then no longer published; to remove the file too, delete
   it from `{Storage:Root}/icons`.
 - Apps that keep their icon only in Apple's compiled asset catalog (`Assets.car`; mostly tvOS and visionOS builds) show the

@@ -20,6 +20,7 @@ public static class AdminServiceCollectionExtensions
         services.TryAddSingleton<AdminProxyService>();
         services.TryAddSingleton<IGitHubTokenChecker, GitHubTokenChecker>();
         services.TryAddScoped<AdminGitHubTokenService>();
+        services.TryAddSingleton<AdminTelegramService>();
         return services;
     }
 }

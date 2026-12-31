@@ -61,7 +61,8 @@ public sealed class IngestionService(
     ILogger<IngestionService> log,
     ISourceSettingsReader? settingsReader = null,
     IIngestionStateStore? state = null,
-    IAppIconReader? icons = null)
+    IAppIconReader? icons = null,
+    ITelegramDocuments? telegram = null)
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
@@ -255,7 +256,10 @@ public sealed class IngestionService(
             _o.MaxDecompressedBytes, TimeSpan.FromSeconds(_o.FetchDeadlineSeconds));
         try
         {
-            var response = fetcher is IRedirectReportingFetcher reporting
+            // A Telegram channel is no document on the web: it is built from what the channel's sync has stored (ADR 0016).
+            var response = source.Format == SourceFormat.Telegram
+                ? telegram is null ? Failed(FetchErrorCodes.TelegramNotScanned, "Telegram channels are not available.") : await telegram.GetAsync(source, ct)
+                : fetcher is IRedirectReportingFetcher reporting
                 ? await reporting.GetAsync(request, redirects, ct)
                 : await fetcher.GetAsync(request, ct);
             if (response.Status == FetchStatus.Ok && (response.Body is null || response.ContentHash is null))
