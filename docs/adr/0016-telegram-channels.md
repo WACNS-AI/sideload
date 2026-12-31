@@ -47,8 +47,13 @@ explicit permission and administrator approval.
 - **A copy is deleted** at the next run when the listing, app, variant or source is taken down, the source stops meeting the
   rights rule, enough newer versions replaced it, or the publisher replaced the file in the post. Its link is retired first.
   An *exclusion* hides a listing but keeps the copy. **A deleted post does not remove the app.**
-- Limits (settings group Telegram): 15 minutes between looks, 3 seconds between copies, the 3 highest versions per app, 2 GB per file, 8 streamed downloads at once
+- Limits (settings group Telegram): 15 minutes between looks, the 3 highest versions per app, 2 GB per file, 8 streamed downloads at once
   (one visitor at most half of them), 100 GB in Cloudflare.
+- **Speed** (`Telegram:Pace`) of reading and copying. `Smart` pauses 3 seconds between two steps, takes a quarter off after 20
+  steps without trouble, down to a set minimum (1 second), and doubles the pause up to 2 minutes when Telegram asks the account
+  to wait. Going below the pause at which it last asked takes ten times as many steps. `Fixed` and `Rapid` are the owner's
+  choice. Telegram does not publish its limits, so the numbers are a guess; its waits are kept at every speed.
+- A look at a channel keeps its place after every page of older posts, so a wait does not make it start over.
 - A channel's approval is tied to Telegram's channel ID. If its name passes to another channel, the source fails.
 - The Telegram session, the storage channel and the R2 keys are stored in `IntegrationSecrets`, encrypted with Data Protection,
   write-only. The R2 address is built from the account ID, so the keys go nowhere else. These two connections are the

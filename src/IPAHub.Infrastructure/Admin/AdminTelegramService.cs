@@ -12,7 +12,7 @@ namespace IPAHub.Infrastructure.Admin;
 
 /// <summary>The Telegram account and the channels as the admin page shows them. A singleton: a sign-in takes
 /// several requests, and its connection is held here in between. Changes are audited without any secret.</summary>
-public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramConnection connection, TelegramDownloads downloads, IntegrationSecretStore secrets,
+public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramConnection connection, TelegramDownloads downloads, TelegramPace pace, IntegrationSecretStore secrets,
     ITelegramGateway gateway, IFileStorage cloudStorage, IJobQueue jobs, IAuditLog audit, IOptionsMonitor<TelegramOptions> options, TimeProvider clock) : IAsyncDisposable
 {
     private const string TargetType = "Telegram";
@@ -25,16 +25,18 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
     {
         var account = await AccountAsync(ct);
         var cloud = await secrets.GetAsync<FileStorageSettings>(IntegrationSecretStore.Cloud, ct);
-        var problem = connection.ProblemOf(account?.Revision);
+        // A wait that is over is no news.
+        var problem = connection.ProblemOf(account?.Revision) is { } p && !(p.IsWait && p.PausedUntil <= clock.GetUtcNow()) ? p : null;
         var files = await store.FilesAsync(null, ct);
         var bySource = files.ToLookup(f => f.SourceId);
         var channels = (await store.ChannelsAsync(ct)).Select(c => new TelegramChannelDto(c.SourceId, c.CanonicalUrl, c.Title, c.Status.ToString(), c.MayCopy,
             bySource[c.SourceId].Count(f => f.RemovedAt is null), bySource[c.SourceId].Count(f => f.InTelegram || f.InCloud), c.Storage, c.Complete,
             AdminSupport.Utc(c.ScannedAt), c.ErrorMessage)).ToList();
         return new TelegramPageDto(
-            account is null ? null : new TelegramAccountDto(account.Value?.DisplayName ?? "", Hint(account.Value?.Phone), account.Value is not null, account.UpdatedAt, problem?.Message, problem?.PausedUntil),
+            account is null ? null : new TelegramAccountDto(account.Value?.DisplayName ?? "", Hint(account.Value?.Phone), account.Value is not null, account.UpdatedAt, problem?.Message, problem?.PausedUntil, problem is not null && problem.IsWait),
             options.CurrentValue.Storage, files.Count(f => f.InTelegram), files.Where(f => f.InTelegram).Sum(f => f.SizeBytes ?? 0), downloads.Active, options.CurrentValue.MaxDownloads,
-            cloud is null ? null : Dto(cloud.Value, cloud.UpdatedAt), files.Count(f => f.InCloud), CloudBytes(files), MaxCloudBytes, channels);
+            cloud is null ? null : Dto(cloud.Value, cloud.UpdatedAt), files.Count(f => f.InCloud), CloudBytes(files), MaxCloudBytes,
+            options.CurrentValue.Pace, pace.Seconds(options.CurrentValue), pace.Waits, channels);
     }
 
     /// <summary>The stored account. One stored without its number gets it from Telegram once; when that fails, the page works without.</summary>

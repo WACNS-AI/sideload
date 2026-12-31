@@ -23,6 +23,17 @@ public static class TelegramStorageModes
     public static readonly IReadOnlyList<string> All = [Telegram, Cloudflare, Both];
 }
 
+/// <summary>How fast channels are read and files copied, the setting <c>Telegram:Pace</c>. <c>Smart</c>: a pause that grows when
+/// Telegram asks the account to wait and shrinks again. <c>Fixed</c>: always <c>Telegram:PauseSeconds</c>. <c>Rapid</c>: no pause. Waits that
+/// Telegram asks for are kept in each.</summary>
+public static class TelegramPaces
+{
+    public const string Smart = "Smart";
+    public const string Fixed = "Fixed";
+    public const string Rapid = "Rapid";
+    public static readonly IReadOnlyList<string> All = [Smart, Fixed, Rapid];
+}
+
 /// <summary>What Telegram asks for next during a sign-in.</summary>
 public static class TelegramSignInSteps
 {
@@ -49,8 +60,9 @@ public static class TelegramFileStates
 }
 
 /// <summary><c>Readable</c> is false when the stored sign-in can no longer be decrypted: sign in again. <c>PhoneHint</c> is the
-/// number with its middle hidden, or null while it is not known.</summary>
-public sealed record TelegramAccountDto(string DisplayName, string? PhoneHint, bool Readable, DateTimeOffset SignedInAt, string? Problem, DateTimeOffset? PausedUntil);
+/// number with its middle hidden, or null while it is not known. <c>Waiting</c>: the problem is only a wait Telegram asked for, and
+/// Sideload continues by itself at <c>PausedUntil</c>.</summary>
+public sealed record TelegramAccountDto(string DisplayName, string? PhoneHint, bool Readable, DateTimeOffset SignedInAt, string? Problem, DateTimeOffset? PausedUntil, bool Waiting);
 
 /// <summary>The Cloudflare R2 bucket. The keys are never returned. <c>Readable</c> is false when they can no longer be decrypted.</summary>
 public sealed record TelegramCloudDto(string? AccountId, string? Bucket, string? PublicBaseUrl, bool Readable, DateTimeOffset UpdatedAt);
@@ -59,9 +71,11 @@ public sealed record TelegramCloudDto(string? AccountId, string? Bucket, string?
 public sealed record TelegramChannelDto(long SourceId, string Url, string? Title, string Status, bool MayCopy, int Files, int Stored, string? Storage,
     bool Complete, DateTimeOffset? ScannedAt, string? ErrorMessage);
 
-/// <summary>GET /telegram. <c>Storage</c> is the setting for all channels. A file kept in both places counts in both.</summary>
+/// <summary>GET /telegram. <c>Storage</c> is the setting for all channels. A file kept in both places counts in both.
+/// <c>PauseSeconds</c> is the pause between two steps now, <c>Waits</c> how often Telegram asked for a wait
+/// in the last 24 hours, counted since the last restart.</summary>
 public sealed record TelegramPageDto(TelegramAccountDto? Account, string Storage, int TelegramFiles, long TelegramBytes, int ActiveDownloads, int MaxDownloads,
-    TelegramCloudDto? Cloud, int CloudFiles, long CloudBytes, long MaxCloudBytes,
+    TelegramCloudDto? Cloud, int CloudFiles, long CloudBytes, long MaxCloudBytes, string Pace, double PauseSeconds, int Waits,
     IReadOnlyList<TelegramChannelDto> Channels);
 
 /// <summary>A file of a channel. <c>Error</c> is the last problem with it.</summary>

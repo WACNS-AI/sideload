@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace IPAHub.Infrastructure.Telegram;
 
 /// <summary>What the account's last use ended with, for the admin page. Kept in memory.</summary>
-public sealed record TelegramProblem(string Message, DateTimeOffset At, DateTimeOffset PausedUntil, string AccountRevision);
+public sealed record TelegramProblem(string Message, DateTimeOffset At, DateTimeOffset PausedUntil, string AccountRevision, bool IsWait);
 
 /// <summary>
 /// The one connection to Telegram, shared by the sync and all downloads: opened when it is needed, closed after
@@ -90,7 +90,7 @@ public sealed class TelegramConnection(Db db, ITelegramGateway gateway, Integrat
     {
         var now = clock.GetUtcNow();
         var pause = ex.SignedOut ? TimeSpan.FromHours(6) : ex.RetryAfter ?? TimeSpan.FromMinutes(5);
-        _problem = new TelegramProblem(ex.Message, now, now + pause, revision);
+        _problem = new TelegramProblem(ex.Message, now, now + pause, revision, ex.RetryAfter is not null);
         log.LogWarning("Telegram is paused until {Until:o}: {Code}", now + pause, ex.Code);
     }
 

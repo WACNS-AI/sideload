@@ -14,6 +14,7 @@ public partial class AdminContractParityTests
         Assert.Equal(TelegramSignInSteps.All, JsList("telegramSignInSteps"));
         Assert.Equal(TelegramJoinResults.All, JsList("telegramJoinResults"));
         Assert.Equal(TelegramFileStates.All, JsList("telegramFileStates"));
+        Assert.Equal(TelegramPaces.All, JsList("telegramPaces"));
         Assert.Equal(TelegramStorageModes.All, JsList("telegramStorageModes"));
         Assert.Equal(SettingDefinitions.KeyOf(TelegramOptions.Section, (TelegramOptions o) => o.Storage), JsString("telegramStorageSetting"));
         Assert.Equal(TelegramLimits.SecretMax, JsInt("telegramSecretMaxLength"));

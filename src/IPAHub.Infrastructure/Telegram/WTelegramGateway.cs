@@ -7,6 +7,8 @@ namespace IPAHub.Infrastructure.Telegram;
 /// <summary><see cref="ITelegramGateway"/> over WTelegramClient. Its log is switched off: it prints what is sent and received.</summary>
 public sealed class WTelegramGateway : ITelegramGateway
 {
+    /// <summary>Waits up to this many seconds are kept without an error.</summary>
+    private const int ShortWait = 20;
     private static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);
 
     static WTelegramGateway() => Helpers.Log = (_, _) => { };
@@ -48,14 +50,25 @@ public sealed class WTelegramGateway : ITelegramGateway
         "api_hash" => apiHash,
         "device_model" => "Sideload",
         _ => null,
-    }, session.Bytes, session.Save) { FloodRetryThreshold = 20, MaxCodePwdAttempts = 5 };
+    }, session.Bytes, session.Save) { FloodRetryThreshold = ShortWait, MaxCodePwdAttempts = 5 };
 
     /// <summary>Runs one call with a time limit and turns Telegram's errors into <see cref="TelegramException"/>.</summary>
-    private static async Task<T> CallAsync<T>(Func<Task<T>> call, CancellationToken ct)
+    private static async Task<T> CallAsync<T>(Func<Task<T>> call, CancellationToken ct, Action? onWait = null)
     {
         try
         {
-            return await call().WaitAsync(CallTimeout, ct);
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await call().WaitAsync(CallTimeout, ct);
+                }
+                catch (RpcException ex) when (onWait is not null && ex is { Code: 420, X: <= ShortWait } && attempt < 5)
+                {
+                    onWait();
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(ex.X, 1)), ct);
+                }
+            }
         }
         catch (RpcException ex)
         {
@@ -113,6 +126,12 @@ public sealed class WTelegramGateway : ITelegramGateway
 
     private sealed class Reader(Client client, SessionHolder session, User self) : ITelegramReader
     {
+        private int _waits;
+        public int Waits => Volatile.Read(ref _waits);
+
+        /// <summary>Short waits are kept here, not in the library, which would not tell about them.</summary>
+        private Task<T> CallAsync<T>(Func<Task<T>> call, CancellationToken ct) => WTelegramGateway.CallAsync(call, ct, () => Interlocked.Increment(ref _waits));
+
         public Client Client => client;
         public byte[] Session => session.Bytes!;
         public string? Phone => self.phone;

@@ -58,6 +58,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddOptions<TelegramOptions>().Bind(config.GetSection(TelegramOptions.Section));
         services.AddSingleton<IntegrationSecretStore>();
         services.AddSingleton<TelegramStore>();
+        services.AddSingleton<TelegramPace>();
         services.AddSingleton<TelegramSyncService>();
         services.TryAddSingleton<ITelegramGateway, WTelegramGateway>();
         services.TryAddSingleton<IFileStorage>(sp => new R2FileStorage(sp.GetRequiredService<ISafeFetcher>()));

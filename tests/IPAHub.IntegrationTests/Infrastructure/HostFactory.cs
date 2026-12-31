@@ -25,7 +25,7 @@ public sealed class HostFactory(MySqlFixture db) : WebApplicationFactory<Program
         builder.UseSetting("Database:MigrateOnStart", "false");
         builder.UseSetting("Storage:Root", StorageRoot);
         builder.UseSetting("Worker:Enabled", "false");
-        builder.UseSetting("Telegram:CopyPauseSeconds", "0");
+        builder.UseSetting("Telegram:Pace", "Rapid");
         builder.UseSetting("Publication:BaseUrl", "https://hub.test");
         builder.UseSetting("Admin:InitialPassword", "Test-Owner-Password-123!");
         // Tests read a count straight after the write that changed it: never serve the previous per-source counts.
