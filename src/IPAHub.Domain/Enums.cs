@@ -55,6 +55,7 @@ public enum SourceFormat
     ESign,
     Scarlet,
     GitHubReleases,
+    GitLabReleases,
 }
 
 public enum ModificationType

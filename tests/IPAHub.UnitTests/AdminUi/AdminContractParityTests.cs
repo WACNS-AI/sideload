@@ -99,7 +99,7 @@ public partial class AdminContractParityTests
         Assert.Equal(SettingValues.Hidden, JsString("hiddenSettingValue"));
         Assert.Equal(ReportStates.Open, JsString("reportOpenState"));
         Assert.Equal(IncidentStates.Open, JsString("incidentOpenState"));
-        Assert.Equal(nameof(SourceFormat.GitHubReleases), JsString("sourceSettingsFormat"));
+        Assert.Equal([nameof(SourceFormat.GitHubReleases), nameof(SourceFormat.GitLabReleases)], JsList("sourceSettingsFormats"));
         Assert.Equal(Enum.GetNames<Role>().Order(), JsList("roles").Order());
     }
 

@@ -309,11 +309,11 @@ public sealed class IngestionService(
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{format}\n{adapterVersion}\n{settingsJson ?? ""}{(visibility == SourceVisibility.Listed ? "" : "\nvisibility=" + visibility)}")));
 
-    /// <summary>GitHub releases state no icon: unless the source's settings do, it is read from the newest app file. An
+    /// <summary>GitHub and GitLab releases state no icon: unless the source's settings do, it is read from the newest app file. An
     /// icon is an extra, so failing to get one never fails the fetch. True: ask again at the next fetch.</summary>
     private async Task<(ParsedSource Parsed, bool Pending)> WithIconAsync(SourceRecord source, ParsedSource parsed, CancellationToken ct)
     {
-        if (icons is null || parsed.Format != SourceFormat.GitHubReleases || parsed.Meta.IconUrl is not null) return (parsed, false);
+        if (icons is null || parsed.Format is not (SourceFormat.GitHubReleases or SourceFormat.GitLabReleases) || parsed.Meta.IconUrl is not null) return (parsed, false);
         if (parsed.Entries.SelectMany(e => e.Versions).FirstOrDefault() is not { } newest) return (parsed, false);
         try
         {

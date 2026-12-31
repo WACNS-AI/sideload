@@ -4,7 +4,7 @@ using IPAHub.Domain;
 namespace IPAHub.Application.Sources;
 
 /// <summary>
-/// Per-source settings an adapter may need when the upstream document does not carry them (GitHub release lists have
+/// Per-source settings an adapter may need when the upstream document does not carry them (GitHub and GitLab release lists have
 /// no bundle ID or app name). Built from the source's <c>SettingsJson</c> column plus the source's own name and URL.
 /// Every value is optional; adapters that need one fail with <see cref="SourceFormatException"/> when it is missing.
 /// </summary>
