@@ -107,9 +107,9 @@ public sealed partial class StaticSiteTests
         Assert.Matches(@"class=""[^""]*\bresult-summary\b", SourcesPage_Tag(html, "result-summary"));
         Assert.Contains(@"<p id=""add-note""", html, StringComparison.Ordinal);
         // One note for the page. It is static, so it holds with and without a remembered installer: it names the
-        // direct links ("Add to …"), says that opening an installer from them was not tested on a device, and names
-        // both buttons that lead to the feed URL ("More" beside a direct link, "Add feed" where a row has none).
-        Assert.Contains(">“Add to …” buttons open your installer with a feed. This has not been tested on an iPhone. If nothing opens, use More or Add feed to copy the feed URL.</p>", html, StringComparison.Ordinal);
+        // direct links ("Add to …") and
+        // names both buttons that lead to the feed URL ("More" beside a direct link, "Add feed" where a row has none).
+        Assert.Contains(">“Add to …” buttons open your installer with a feed. If nothing opens, use More or Add feed to copy the feed URL.</p>", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Add buttons add a feed", html, StringComparison.Ordinal);
         Assert.Contains(@"aria-busy=""true""", SourcesPage_Tag(html, "source-list"), StringComparison.Ordinal);
         var more = SourcesPage_Tag(html, "load-more");

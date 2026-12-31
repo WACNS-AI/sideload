@@ -273,11 +273,10 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void Install_page_covers_every_installer_and_says_untested()
+    public void Install_page_covers_every_installer()
     {
         var html = Page("install");
         foreach (var key in InstallerKeys.All) Assert.Contains($@"data-installer=""{key}""", html, StringComparison.Ordinal);
-        Assert.Contains("Not yet tested on real devices", html, StringComparison.Ordinal);
     }
 
     [Fact]

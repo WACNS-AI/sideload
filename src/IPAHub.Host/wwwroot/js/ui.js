@@ -720,12 +720,11 @@
   var INSTALLER_EVENT = 'ih:installer';
 
   function installerEntry(key, label, scheme, pathBased) {
-    return Object.freeze({ key: key, label: label, scheme: scheme, pathBased: pathBased, handoff: 'untested' });
+    return Object.freeze({ key: key, label: label, scheme: scheme, pathBased: pathBased });
   }
 
   // In InstallerKeys.All order. scheme: the installer's "add source" link prefix, null when it has none. pathBased: the
-  // raw https URL follows the prefix (Feather, KSign); the others take it percent-encoded after "?url=". handoff: whether
-  // opening the installer from such a link was tried on a device. None has been, so every entry says 'untested'.
+  // raw https URL follows the prefix (Feather, KSign); the others take it percent-encoded after "?url=".
   var INSTALLERS = Object.freeze([
     installerEntry('altstore', 'AltStore', 'altstore://source?url=', false),
     installerEntry('sidestore', 'SideStore', 'sidestore://source?url=', false),
@@ -1283,10 +1282,6 @@
     var copyBtn = copyButton(input, 'feed URL', 'btn btn-outline-primary');
     copyBtn.setAttribute('data-feed-copy', '');
     var count = opts.count === false ? null : el('p', { cls: 'feed-count d-none', attrs: { 'data-feed-count': true, role: 'status', 'aria-live': 'polite' } });
-    var untested = el('p', {
-      cls: 'feed-untested',
-      text: 'Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone.'
-    });
     var json = el('a', { attrs: { target: '_blank', rel: 'noopener noreferrer nofollow', 'data-feed-json': true } },
       ['Open feed JSON', ' ', icon('external-link', 'icon-inline'), srOnly('(opens in a new tab)')]);
     var builder = opts.builderLink === false ? null : el('a', { attrs: { 'data-feed-builder': true }, text: 'Customize in builder' });
@@ -1301,7 +1296,6 @@
         el('div', { cls: 'feed-url' }, [input, copyBtn])
       ]),
       count,
-      untested,
       el('p', { cls: 'feed-links' }, [json, builder])
     ]);
 
@@ -1364,7 +1358,6 @@
       var steps = el('a', { text: 'Steps for ' + entry.label });
       steps.setAttribute('href', '/install#install-' + entry.key);
       help.appendChild(steps);
-      untested.classList.toggle('d-none', !addLink);
 
       input.value = url;
       copyBtn.disabled = !url;
