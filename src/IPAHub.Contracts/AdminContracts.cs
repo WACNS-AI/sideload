@@ -542,7 +542,7 @@ public static class ListingEligibilities
 
 /// <summary>Keys accepted in a source's SettingsJson (docs/formats/source-formats.md): exactly the settings the
 /// adapters read (<c>AdapterContext.FromSettings</c>), under their canonical names. bundleId is required by the
-/// GitHubReleases adapter; includePrereleases is a boolean, every other value a non-empty string. <see cref="All"/> is
+/// GitHubReleases and GitLabReleases adapters; includePrereleases is a boolean, every other value a non-empty string. <see cref="All"/> is
 /// also the order of the stored form.</summary>
 public static class SourceSettingsKeys
 {

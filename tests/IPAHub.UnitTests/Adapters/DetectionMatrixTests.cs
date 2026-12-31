@@ -14,6 +14,7 @@ public class DetectionMatrixTests
         { "esign", "basic.json", SourceFormat.ESign },
         { "scarlet", "basic.json", SourceFormat.Scarlet },
         { "github", "releases.json", SourceFormat.GitHubReleases },
+        { "gitlab", "releases.json", SourceFormat.GitLabReleases },
     };
 
     [Theory]
@@ -160,6 +161,6 @@ public class DetectionMatrixTests
         services.AddSingleton<AdapterRegistry>();
         using var sp = services.BuildServiceProvider();
         var reg = sp.GetRequiredService<AdapterRegistry>();
-        Assert.Equal([SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases], reg.All.Select(a => a.Format));
+        Assert.Equal([SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases, SourceFormat.GitLabReleases], reg.All.Select(a => a.Format));
     }
 }

@@ -504,7 +504,7 @@ string. The admin API accepts only:
 
 The stored form is normalized (keys in the order above, canonical enum spellings, canonical icon URL) and audited with
 the icon URL redacted. `null` leaves the settings unchanged; `""` or `{}` clears them. The server does not require any
-key; the admin UI requires `bundleId` and `name` when the format is `GitHubReleases`, because that adapter needs them.
+key; the admin UI requires `bundleId` and `name` when the format is `GitHubReleases` or `GitLabReleases`, because those adapters need them.
 
 ### AdminCatalogAppDto (GET /admin/catalog/apps/{id})
 

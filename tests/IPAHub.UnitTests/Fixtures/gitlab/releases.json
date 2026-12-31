@@ -1,0 +1,36 @@
+[
+  {
+    "tag_name": "v3.0.0", "name": "Planned", "description": "Later", "released_at": "2099-01-01T00:00:00Z", "upcoming_release": true,
+    "assets": { "count": 1, "sources": [], "links": [ { "name": "App.ipa", "url": "https://gitlab.com/api/v4/projects/1/packages/generic/app/v3/App.ipa" } ] },
+    "_links": { "self": "https://gitlab.com/example-org/app/-/releases/v3.0.0" }
+  },
+  {
+    "tag_name": "v2.0.0", "name": "Two", "description": "## Changes\n- Rewrote sync.",
+    "created_at": "2026-11-02T09:00:00.000Z", "released_at": "2026-11-01T12:00:00.000Z", "upcoming_release": false,
+    "assets": {
+      "count": 5, "sources": [ { "format": "zip", "url": "https://gitlab.com/example-org/app/-/archive/v2.0.0/app-v2.0.0.zip" } ],
+      "links": [
+        { "id": 3, "name": "App.ipa.sha256", "url": "https://gitlab.com/api/v4/projects/1/packages/generic/app/v2/App.ipa.sha256" },
+        { "id": 2, "name": "iOS build", "url": "https://gitlab.com/api/v4/projects/1/packages/generic/app/v2/App.IPA", "direct_asset_url": "https://gitlab.com/example-org/app/-/releases/v2.0.0/downloads/ios" },
+        { "id": 1, "name": "App-NoExtensions.ipa", "url": "https://gitlab.com/example-org/app/-/jobs/9/artifacts/file/App-NoExtensions.ipa" }
+      ]
+    },
+    "_links": { "self": "https://gitlab.com/example-org/app/-/releases/v2.0.0" }
+  },
+  {
+    "tag_name": "v1.1.0", "description": "Get [another app](https://files.example.net/uploads/1/Other.ipa) or [App.ipa](/uploads/0123abcd/App.ipa)",
+    "created_at": "2026-10-01T08:00:00Z", "released_at": null, "upcoming_release": false,
+    "assets": { "count": 0, "sources": [], "links": [] },
+    "_links": { "self": "https://gitlab.com/example-org/app/-/releases/v1.1.0" }
+  },
+  {
+    "tag_name": "v1.0.0", "description": "[App.ipa](https://gitlab.com/-/project/1/uploads/0123abcd/App-1.0.ipa)",
+    "released_at": "2026-09-01T08:00:00Z", "upcoming_release": false,
+    "assets": { "count": 0, "sources": [], "links": [ { "name": "App.ipa", "url": "http://insecure.example.org/App.ipa" } ] },
+    "_links": { "self": "https://gitlab.com/example-org/app/-/releases/v1.0.0" }
+  },
+  {
+    "tag_name": "v0.9.0", "description": "Source only", "released_at": "2026-08-01T08:00:00Z",
+    "assets": { "count": 0, "sources": [], "links": [ { "name": "App.apk", "url": "https://gitlab.com/example-org/app/-/releases/v0.9.0/downloads/App.apk" } ] }
+  }
+]
