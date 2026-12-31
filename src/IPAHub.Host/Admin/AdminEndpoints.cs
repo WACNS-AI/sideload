@@ -80,8 +80,8 @@ public static class AdminEndpoints
             .RequireAuthorization(Policies.Operate)
             .Doc<AdminSourceDto>("Revoke the private feed token. The old address stops working at once.", problems: [400, 404, 409]);
 
-        g.MapGet("/app-files", async (string? state, long? source, string? cursor, int? limit, AdminAppFileService svc, CancellationToken ct) =>
-            AdminHttp.ToHttp(await svc.ListAsync(state, source, cursor, limit, ct)))
+        g.MapGet("/app-files", async (string? state, long? source, bool? signs, string? cursor, int? limit, AdminAppFileService svc, CancellationToken ct) =>
+            AdminHttp.ToHttp(await svc.ListAsync(state, source, signs, cursor, limit, ct)))
             .Doc<Page<AppFileDto>>("Every app file found in the releases of GitHub and GitLab sources, newest first, listed or not, with the reason.", problems: [400]);
 
         g.MapPost("/app-files/{id:long}/decision", async (long id, DecideAppFileRequest body, HttpContext ctx, AdminAppFileService svc, CancellationToken ct) =>

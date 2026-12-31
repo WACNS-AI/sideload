@@ -382,4 +382,38 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         Assert.Equal(["App.ipa", "Known.ipa"], await Links(id));
         Assert.Equal("Quarantined", (await Records(id))["v1/Copied.ipa"].State);
     }
+
+    [MySqlFact]
+    public async Task A_sign_of_added_code_holds_a_new_app_and_is_shown_on_the_own_app()
+    {
+        const string added = "Payload/A.app/Frameworks/SatellaJailed.dylib";
+        var id = await AddSource("/latest", _vendor + ".app", "My App", "App.ipa");
+        Serve("/latest", Release("v1", ("App.ipa", Ipa(_vendor + ".app", "App", added)), ("New.ipa", Ipa(_vendor + ".new", "New", added)),
+            ("Fine.ipa", Ipa(_vendor + ".fine", "Fine"))));
+        await Fetch(id);
+        Assert.Equal(["Fine v1 Fine.ipa", "My App v1 App.ipa"], await Listed(id));
+
+        using var factory = new HostFactory(db);
+        using var admin = AdminTestData.Client(factory, "op", "Operator");
+        var signs = (await admin.GetFromJsonAsync<Page<AppFileDto>>($"{AdminTestData.Base}/app-files?signs=true&source={id}"))!.Items;
+        Assert.Equal(["App.ipa Listed", "New.ipa Quarantined"], signs.Select(f => $"{f.FileName} {f.State}").Order(StringComparer.Ordinal));
+        Assert.All(signs, f => Assert.Contains("SatellaJailed.dylib", f.Sign));
+        Assert.Null(Assert.Single((await admin.GetFromJsonAsync<Page<AppFileDto>>($"{AdminTestData.Base}/app-files?signs=false&source={id}"))!.Items).Sign);
+    }
+
+    [MySqlFact]
+    public async Task A_file_that_cannot_be_opened_again_keeps_what_was_read()
+    {
+        var id = await AddSource("/latest", _vendor + ".app", "My App", "App.ipa");
+        Serve("/latest", Release("v1", ("App.ipa", Ipa(_vendor + ".app", "App")), ("Fine.ipa", Ipa(_vendor + ".fine", "Fine"))));
+        await Fetch(id);
+        await using (var c = await db.Db.OpenAsync(CancellationToken.None))
+        {
+            await c.ExecuteAsync("UPDATE SourceAppFiles SET ReadDone = 0, Attempts = 0 WHERE SourceId = @id; DELETE FROM SourceParseState WHERE SourceId = @id", new { id });
+        }
+
+        _web.Pages.Remove(Url("v1", "Fine.ipa"), out _);
+        await Fetch(id);
+        Assert.Equal(["Fine v1 Fine.ipa", "My App v1 App.ipa"], await Listed(id));
+    }
 }

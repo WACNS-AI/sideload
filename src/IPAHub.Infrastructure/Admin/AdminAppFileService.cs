@@ -31,6 +31,7 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
         public string? AppVersion { get; set; }
         public string State { get; set; } = "";
         public string? Reason { get; set; }
+        public string? Sign { get; set; }
         public bool InList { get; set; }
         public DateTime FirstSeenAt { get; set; }
         public DateTime UpdatedAt { get; set; }
@@ -41,15 +42,15 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
 
     private const string Columns = """
         SELECT f.Id, f.SourceId, s.Name AS SourceName, s.SettingsJson, f.FileName, f.Url, f.ReleaseTag, f.SizeBytes, f.PublishedAt, f.BundleId, f.AppKey, f.AppName,
-               f.AppVersion, f.State, f.Reason, f.InList, f.FirstSeenAt, f.UpdatedAt
+               f.AppVersion, f.State, f.Reason, IF(f.BundleId IS NULL, NULL, f.Doubt) AS Sign, f.InList, f.FirstSeenAt, f.UpdatedAt
         FROM SourceAppFiles f JOIN Sources s ON s.Id = f.SourceId
         """;
 
     private static AppFileDto ToDto(Row r) => new(r.Id, r.SourceId, r.SourceName, r.FileName, UrlCanonicalizer.Redact(r.Url), r.ReleaseTag, r.SizeBytes,
         AdminSupport.Utc(r.PublishedAt), r.BundleId, r.AppName, r.AppVersion, r.State, r.Reason, r.InList, r.OwnApp, AdminSupport.Utc(r.FirstSeenAt),
-        AdminSupport.Utc(r.UpdatedAt));
+        AdminSupport.Utc(r.UpdatedAt), r.Sign);
 
-    public async Task<AdminResult<Page<AppFileDto>>> ListAsync(string? state, long? source, string? cursor, int? limit, CancellationToken ct)
+    public async Task<AdminResult<Page<AppFileDto>>> ListAsync(string? state, long? source, bool? signs, string? cursor, int? limit, CancellationToken ct)
     {
         if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<AppFileDto>>.Invalid(pageError);
         if (!AdminValidation.TryParseFilter<AppFileState>(state, out var st)) return AdminResult<Page<AppFileDto>>.Invalid("Unknown file state.");
@@ -57,8 +58,9 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
         var rows = (await c.QueryAsync<Row>(new CommandDefinition(Columns + """
 
             WHERE (@before IS NULL OR f.Id < @before) AND (@st IS NULL OR f.State = @st) AND (@source IS NULL OR f.SourceId = @source)
+              AND (@signs IS NULL OR (f.BundleId IS NOT NULL AND f.Doubt IS NOT NULL) = @signs)
             ORDER BY f.Id DESC LIMIT @take
-            """, new { before = page.BeforeId, st = st?.ToString(), source, take = page.Limit + 1 }, cancellationToken: ct))).ToList();
+            """, new { before = page.BeforeId, st = st?.ToString(), source, signs, take = page.Limit + 1 }, cancellationToken: ct))).ToList();
         var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
         return AdminResult<Page<AppFileDto>>.Ok(new Page<AppFileDto>(items.Select(ToDto).ToList(), next, await AdminSupport.CatalogRevisionAsync(c, ct)));
     }

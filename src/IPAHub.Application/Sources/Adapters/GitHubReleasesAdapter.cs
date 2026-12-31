@@ -16,7 +16,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class GitHubReleasesAdapter : ReleaseListAdapter
 {
     public override SourceFormat Format => SourceFormat.GitHubReleases;
-    public override string Version => "github-releases/5";
+    public override string Version => "github-releases/6";
 
     protected override string Service => "GitHub";
     protected override string Kind => "github-releases";

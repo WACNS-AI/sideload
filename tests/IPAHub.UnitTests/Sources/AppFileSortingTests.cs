@@ -110,6 +110,17 @@ public class AppFileSortingTests
     [InlineData("Payload/A.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", true)]
     [InlineData("Payload/A.app/Frameworks/libMoltenVK.dylib", false)]
     [InlineData("Payload/A.app/iTunesMetadata.plist", false)]
+    [InlineData("Payload/A.app/Frameworks/blatantsPatch.dylib", true)]
+    [InlineData("Payload/A.app/zxPluginsInject.dylib", true)]
+    [InlineData("Payload/A.app/SignedByEsign", true)]
+    [InlineData("Payload/A.app/cyan.entitlements", true)]
+    [InlineData("Payload/A.app/games/one.nes", true)]
+    [InlineData("Payload/A.app/game.ios", true)]
+    [InlineData("Payload/A.app/Frameworks/libdispatch.dylib", false)]
+    [InlineData("Payload/A.app/gl/libMoltenVK_patched.dylib", false)]
+    [InlineData("Payload/A.app/Frameworks/TweakLoader.dylib", false)]
+    [InlineData("Payload/A.app/__preview.dylib", false)]
+    [InlineData("Payload/A.app/iso.png", false)]
     public void Signs_of_a_copied_or_modified_file(string entry, bool doubtful) => Assert.Equal(doubtful, AppDoubts.InFile([entry]) is not null);
 
     [Theory]

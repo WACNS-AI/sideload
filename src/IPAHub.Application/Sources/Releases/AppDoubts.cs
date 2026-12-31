@@ -15,6 +15,21 @@ public static partial class AppDoubts
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Hook();
 
+    // Added libraries that unlock paid parts of an app, or make a copy of it run under another signature. Names a developer uses for
+    // work of their own ("TweakLoader", "libMoltenVK_patched", "FilePickerFix") are left out.
+    [GeneratedRegex(@"(^|/)[^/]*((?<!dis)patch(?!ed)|bypass|zxplugin|popuprifty|chocorc|keychainfix|revenuecatfix|autorevenuecat|autorc|satella|unlock|crack|stopreview|fixipa|iosgods|blatant|sa1y0miii|破解|解锁)[^/]*\.dylib$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Injected();
+
+    // What the Cyan injector and the ESign signer leave behind.
+    [GeneratedRegex(@"(^|/)(cyan\.entitlements|\.cyan|SignedByEsign)(/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Repacked();
+
+    // Console games and disc images, and the data of GameMaker and Ren'Py games.
+    [GeneratedRegex(@"(\.(xex|xbe|iso|z64|n64|v64|nds|3ds|cia|gba|gbc?|nes|sfc|smc|wbfs|rvz|gcm|rpa)|(^|/)(data\.win|game\.(ios|unx)))$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex GameData();
+
     [GeneratedRegex(@"\b(cracked|modded|premium unlocked|unlocked premium|hacked|cheats?|mod menu)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Modified();
 
@@ -30,10 +45,15 @@ public static partial class AppDoubts
         {
             if (StoreFile().IsMatch(name)) return "The file is a copy of an App Store download.";
             if (Hook().IsMatch(name)) return "The file contains code that changes another app (a tweak).";
+            if (Injected().IsMatch(name)) return $"The file contains an added library that is typical of modified apps: {FileName(name)}.";
+            if (Repacked().IsMatch(name)) return "The file was repacked with a tool that adds code to apps or signs them again.";
+            if (GameData().IsMatch(name)) return $"The file contains a game's data, which may be someone else's: {FileName(name)}.";
         }
 
         return null;
     }
+
+    private static string FileName(string entry) => entry[(entry.LastIndexOf('/') + 1)..] is var n && n.Length > 100 ? n[..100] : n;
 
     /// <summary>Why an app cannot run on an iPhone or iPad, by the platforms its Info.plist states (none stated: not known), or null.</summary>
     public static string? InPlatforms(IEnumerable<string>? platforms)

@@ -191,6 +191,9 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
             row.ReadDone = permanent || row.Attempts >= MaxAttempts;
             // On a file without an app ID this is the reason it is unreadable, not a doubt about an app.
             row.Doubt = why;
+            if (before?.BundleId is null) return;
+            // Opened before and now again for a new check: what it said then still holds.
+            (row.BundleId, row.AppName, row.AppVersion, row.IconHash, row.Doubt) = (before.BundleId, before.AppName, before.AppVersion, before.IconHash, before.Doubt);
         }
     }
 
