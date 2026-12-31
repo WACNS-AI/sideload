@@ -15,6 +15,8 @@ public static class IncidentKinds
     public const string DiskUsage = "disk_usage";
     public const string DeadJobs = "dead_jobs";
     public const string BackupStale = "backup_stale";
+    /// <summary>Telegram asked for several waits in a short time, so reading and copying rests (TelegramPace).</summary>
+    public const string TelegramRest = "telegram_rest";
     /// <summary>MySQL unreachable. Detected and notified outside the database (<see cref="DatabaseOutageTracker"/>); recorded
     /// as an already resolved incident once the database is back.</summary>
     public const string DatabaseUnavailable = "database_unavailable";

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Dapper;
 using IPAHub.Infrastructure.Persistence;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -50,7 +51,8 @@ public sealed class HealthMonitor(
     IOptions<HealthOptions> options,
     TimeProvider clock,
     ILogger<HealthMonitor> log,
-    IOptions<SourceFailureAggregationOptions>? aggregation = null)
+    IOptions<SourceFailureAggregationOptions>? aggregation = null,
+    IOptionsMonitor<TelegramOptions>? telegram = null)
 {
     /// <summary>Dedup key of the aggregate incident for many failing sources (kind <see cref="IncidentKinds.SourceFailing"/>).</summary>
     public const string ManySourcesFailingKey = IncidentKinds.SourceFailing + ":many";
@@ -99,6 +101,10 @@ public sealed class HealthMonitor(
         await Check(IncidentKinds.BackupStale, async () =>
         {
             if (await BackupAsync(now, ct) is { } c) active.Add(c);
+        });
+        await Check(IncidentKinds.TelegramRest, async () =>
+        {
+            if (await TelegramRestAsync(now, ct) is { } c) active.Add(c);
         });
 
         return new HealthEvaluation(active, evaluated, diskSample);
@@ -277,6 +283,17 @@ public sealed class HealthMonitor(
         return new IncidentCondition(IncidentKinds.BackupStale, IncidentKinds.BackupStale, IncidentSeverity.Major,
             age is { } known ? Inv($"Last successful backup is {Hours(known)} old") : "No successful backup recorded",
             Json(new { lastSuccessAt = last?.ToString("O", CultureInfo.InvariantCulture), backupsRecorded = total }));
+    }
+
+    private async Task<IncidentCondition?> TelegramRestAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        if (telegram?.CurrentValue is not { AlertOnRest: true, RestAfterWaits: > 0 }) return null;
+        await using var c = await db.OpenAsync(ct);
+        var until = SourceRepository.Utc(await c.ExecuteScalarAsync<DateTime?>(new CommandDefinition("SELECT RestUntil FROM TelegramPace WHERE Id = 1", cancellationToken: ct)));
+        return until > now
+            ? new IncidentCondition(IncidentKinds.TelegramRest, IncidentKinds.TelegramRest, IncidentSeverity.Major,
+                Inv($"Telegram asked for several waits, so reading and copying rests until {until:yyyy-MM-dd HH:mm} UTC"), Json(new { restUntil = until }))
+            : null;
     }
 
     private static string Key(string kind, long id) => string.Create(CultureInfo.InvariantCulture, $"{kind}:{id}");

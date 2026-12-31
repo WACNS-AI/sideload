@@ -137,14 +137,22 @@
             IH.button(a ? 'Sign in again…' : 'Sign in…', { icon: 'LogIn', onClick: signIn }),
             a ? IH.button('Sign out…', { icon: 'LogOut', variant: 'btn-outline-danger', onClick: signOut }) : null) : null);
 
+        IH.replace(IH.byId('telegram-rest'), r.restUntil ? h('div', { 'class': 'alert alert-warning', role: 'status' },
+          h('p', { 'class': 'mb-2' }, h('strong', { text: 'Resting to protect the account. ' }), 'Telegram asked for several waits in a short time. Reading and copying go on by themselves at ',
+            IH.fmtDate(r.restUntil), '. Downloads work as usual.'),
+          isOwner ? IH.button('Continue now\u2026', { icon: 'Play', onClick: resume }) : null) : null);
+
         var cloud = r.cloud;
+        function ofMost(n, most) { return n.toLocaleString('en-US') + (most > 0 ? ' of at most ' + most.toLocaleString('en-US') : ''); }
         function amount(n, bytes) { return [n + (n === 1 ? ' file, ' : ' files, '), IH.fmtBytes(bytes)]; }
         IH.replace(IH.byId('telegram-storage'),
           h('p', { 'class': 'mb-1' }, h('strong', { text: 'All channels: ' + places[r.storage][0] + '. ' }), places[r.storage][1]),
           r.storage !== 'Telegram' && !(cloud && cloud.readable) ? h('p', { 'class': 'mb-1 text-danger', text: 'Cloudflare is not set up, so files are kept in Telegram.' }) : null,
           h('p', { 'class': 'mb-1' }, 'In Telegram: ', amount(r.telegramFiles, r.telegramBytes), '. Downloads now: ' + r.activeDownloads + ' of at most ' + r.maxDownloads + '.'),
-          h('p', { 'class': 'mb-1' }, 'Speed: ' + r.pace + ', ' + (r.pauseSeconds > 0 ? 'now ' + Math.round(r.pauseSeconds * 10) / 10 + ' s between two steps' : 'no pause') + '. Waits Telegram asked for in the last 24 hours: ' + r.waits + '. ',
+          h('p', { 'class': 'mb-1' }, 'Speed: ' + r.pace + ', ' + (r.pauseSeconds > 0 ? 'now ' + Math.round(r.pauseSeconds * 10) / 10 + ' s between two steps' : 'no pause') + '. Waits Telegram asked for in the last 24 hours: ' + r.waits + '. '
+            + (r.safePauseSeconds ? 'Smart stays at ' + Math.round(r.safePauseSeconds * 10) / 10 + ' s or more, because Telegram asked to wait at a shorter pause. ' : ''),
             h('a', { href: '/admin/settings.html', text: 'Change in Settings' })),
+          h('p', { 'class': 'mb-1', text: 'Today: ' + ofMost(r.readsToday, r.maxReadsPerDay) + ' reading steps, ' + ofMost(r.copiesToday, r.maxCopiesPerDay) + ' files copied. A new day starts at midnight UTC.' }),
           h('p', { 'class': 'mb-1' }, 'In Cloudflare: ',
             !cloud ? 'not set up.' : !cloud.readable ? [statusBadge('danger', 'Not readable'), ' Enter the keys again.']
               : [amount(r.cloudFiles, r.cloudBytes), ' of at most ', IH.fmtBytes(r.maxCloudBytes), '. Bucket ', h('code', { text: cloud.bucket }), ' at ', h('code', { text: cloud.publicBaseUrl }), '.']),
@@ -206,6 +214,16 @@
           if (r) nextStep(r.next, step);
           else IH.api('DELETE', path + '/sign-in').catch(function () { /* It also ends by itself. */ });
         });
+      }
+
+      function resume() {
+        IH.confirmAction({
+          title: 'Continue now',
+          what: 'Sideload ends the rest and goes on reading and copying.',
+          consequence: 'If Telegram still minds, it can limit the account for longer.',
+          confirmLabel: 'Continue',
+          onConfirm: function (v) { return IH.api('POST', path + '/resume', { body: { reason: v.reason } }).then(function () { return true; }); }
+        }).then(function (r) { if (r) { IH.flash('Sideload goes on.'); channels.reload(); } });
       }
 
       function signOut() {

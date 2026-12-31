@@ -48,7 +48,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
     private async Task CleanAsync()
     {
         await using var c = await db.Db.OpenAsync(CancellationToken.None);
-        await c.ExecuteAsync("DELETE FROM ModerationActions; DELETE FROM TelegramFiles; DELETE FROM IntegrationSecrets; DELETE FROM Sources WHERE Format = 'Telegram'");
+        await c.ExecuteAsync("DELETE FROM ModerationActions; DELETE FROM TelegramFiles; DELETE FROM IntegrationSecrets; DELETE FROM TelegramPace; DELETE FROM Sources WHERE Format = 'Telegram'");
     }
 
     public async Task DisposeAsync()
@@ -167,8 +167,20 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
             return Task.FromResult<IReadOnlyList<TelegramPost>>(Channel.Where(p => (before == 0 || p.Id < before) && p.Id > after).OrderByDescending(p => p.Id).Take(100).Select(Convert).ToList());
         }
 
-        public Task<IReadOnlyList<TelegramPost>> PostsAsync(TelegramChannelInfo channel, IReadOnlyCollection<int> ids, CancellationToken ct) =>
-            Fails is not null ? throw Fails : Task.FromResult<IReadOnlyList<TelegramPost>>((channel.Handle == StorageHandle ? Kept.Values : Channel.AsEnumerable()).Where(p => ids.Contains(p.Id)).Select(Convert).ToList());
+        public Task<IReadOnlyList<TelegramPost>> PostsAsync(TelegramChannelInfo channel, IReadOnlyCollection<int> ids, CancellationToken ct)
+        {
+            if (ids.Count > 1 && channel.Handle != StorageHandle)
+            {
+                if (RechecksUntilWait-- == 0) throw new TelegramException("telegram_wait", "Telegram asked to wait 29 seconds.", retryAfter: TimeSpan.FromMilliseconds(1));
+                Rechecked.Add(ids.Min());
+            }
+
+            return Fails is not null ? throw Fails : Task.FromResult<IReadOnlyList<TelegramPost>>((channel.Handle == StorageHandle ? Kept.Values : Channel.AsEnumerable()).Where(p => ids.Contains(p.Id)).Select(Convert).ToList());
+        }
+
+        /// <summary>The first post of each group that was looked up again.</summary>
+        public List<int> Rechecked { get; } = [];
+        public int RechecksUntilWait { get; set; } = -1;
 
         public async Task<byte[]> ReadAsync(TelegramChannelInfo channel, TelegramPost post, long offset, int length, CancellationToken ct)
         {
@@ -405,6 +417,110 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         await _host.Services.GetRequiredService<TelegramSyncService>().RunAsync(CancellationToken.None);
         Assert.Equal([0, 151, 51, 1], _telegram.Asked);
         Assert.True((await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("channels").EnumerateArray().Single().GetProperty("complete").GetBoolean());
+    }
+
+    [MySqlFact]
+    public async Task A_big_channel_is_read_to_the_end_first_and_then_looked_up_again_in_parts()
+    {
+        await SetUpAsync();
+        for (var i = 1; i <= 2250; i++) _telegram.Channel.Add(new(i, $"{i}.ipa", BitConverter.GetBytes(i)));
+        var id = await AddAsync();
+        await SyncAsync(id);
+        Assert.Empty(_telegram.Rechecked);
+
+        await SyncAsync(id);
+        Assert.Equal(Enumerable.Range(0, 20).Select(i => i * 100 + 1), _telegram.Rechecked);
+
+        // The next looks go on from there, also after a wait.
+        _telegram.RechecksUntilWait = 1;
+        await SyncAsync(id);
+        await SyncAsync(id);
+        Assert.Equal([2001, 2101, 2201], _telegram.Rechecked.Skip(20));
+
+        // The pass is over: an hour goes by before the next one.
+        await _host.Services.GetRequiredService<TelegramSyncService>().RunAsync(CancellationToken.None);
+        Assert.Equal(23, _telegram.Rechecked.Count);
+    }
+
+    [MySqlFact]
+    public async Task Repeated_waits_lead_to_a_rest_that_alerts_survives_a_restart_and_an_owner_can_end()
+    {
+        await SetUpAsync();
+        for (var i = 1; i <= 450; i++) _telegram.Channel.Add(new(i, null, null, "chat"));
+        var id = await AddAsync();
+        for (var i = 0; i < 3; i++)
+        {
+            _telegram.PagesUntilWait = 0;
+            await SyncAsync(id);
+        }
+
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal((3, JsonValueKind.String), (page.GetProperty("waits").GetInt32(), page.GetProperty("restUntil").ValueKind));
+        await SyncAsync(id);
+        Assert.Empty(_telegram.Asked);
+
+        var health = _host.Services.GetRequiredService<IPAHub.Infrastructure.Operations.HealthMonitor>();
+        Assert.Contains((await health.EvaluateAsync(DateTimeOffset.UtcNow, CancellationToken.None)).Active, c => c.Kind == "telegram_rest");
+        var again = new TelegramPace(TimeProvider.System);
+        await _host.Services.GetRequiredService<TelegramStore>().LoadPaceAsync(again, CancellationToken.None);
+        Assert.False(again.MayRead(new TelegramOptions()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await _owner.PostJson("/telegram/resume", new { reason = "" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await _owner.PostJson("/telegram/resume", new { reason = "Checked the account" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _owner.PostJson("/telegram/resume", new { reason = "Checked the account" })).StatusCode);
+        Assert.DoesNotContain((await health.EvaluateAsync(DateTimeOffset.UtcNow, CancellationToken.None)).Active, c => c.Kind == "telegram_rest");
+        await SyncAsync(id);
+        Assert.NotEmpty(_telegram.Asked);
+    }
+
+    [MySqlFact]
+    public async Task A_day_s_limits_stop_reading_and_copying()
+    {
+        await SetUpAsync();
+        var options = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue;
+        options.MaxCopiesPerDay = 1;
+        _telegram.Channel.Add(new(1, "a.ipa", Ipa("com.example.a", "A", "1.0")));
+        _telegram.Channel.Add(new(2, "b.ipa", Ipa("com.example.b", "B", "1.0")));
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        Assert.Single(_telegram.CopiedAt);
+
+        options.MaxReadsPerDay = 1;
+        _telegram.Asked.Clear();
+        await SyncAsync(id);
+        Assert.Empty(_telegram.Asked);
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal((1, 1), (page.GetProperty("copiesToday").GetInt32(), page.GetProperty("maxCopiesPerDay").GetInt32()));
+    }
+
+    [MySqlFact]
+    public async Task A_limit_in_the_middle_of_many_new_posts_loses_none()
+    {
+        await SetUpAsync();
+        var options = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue;
+        for (var i = 1; i <= 10; i++) _telegram.Channel.Add(new(i, null, null, "chat"));
+        var id = await AddAsync();
+        await SyncAsync(id);
+        for (var i = 11; i <= 460; i++) _telegram.Channel.Add(i is 100 or 300 or 460 ? new(i, $"{i}.ipa", [1, 2, 3]) : new(i, null, null, "chat"));
+
+        _telegram.Asked.Clear();
+        options.MaxReadsPerDay = _host.Services.GetRequiredService<TelegramPace>().Today.Reads + 2;
+        await SyncAsync(id);
+        Assert.Equal([0, 361], _telegram.Asked);
+
+        // The rest of them, and then whatever was posted in the meantime.
+        _telegram.Channel.Add(new(461, "461.ipa", [1, 2, 3]));
+        _telegram.Asked.Clear();
+        options.MaxReadsPerDay = 0;
+        await SyncAsync(id);
+        Assert.Equal([261, 161, 61, 11, 0, 461], _telegram.Asked);
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(4, page.GetProperty("channels").EnumerateArray().Single().GetProperty("files").GetInt32());
+
+        _telegram.Asked.Clear();
+        await SyncAsync(id);
+        Assert.Equal([0], _telegram.Asked);
     }
 
     [MySqlFact]
