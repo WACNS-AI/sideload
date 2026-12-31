@@ -7,8 +7,9 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Telegram;
 
-/// <summary>The signed-in Telegram account. <see cref="Session"/> gives full access to it.</summary>
-public sealed record TelegramAccount(int ApiId, string ApiHash, long UserId, string DisplayName, byte[] Session)
+/// <summary>The signed-in Telegram account. <see cref="Session"/> gives full access to it. <see cref="Phone"/> is null for an
+/// account stored before Sideload kept it, until the next connection.</summary>
+public sealed record TelegramAccount(int ApiId, string ApiHash, long UserId, string DisplayName, byte[] Session, string? Phone = null)
 {
     /// <summary>Never prints the secrets.</summary>
     public override string ToString() => "TelegramAccount";

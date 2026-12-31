@@ -17,12 +17,13 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
 {
     private const string TargetType = "Telegram";
     private static readonly TimeSpan SignInLimit = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan PhoneLimit = TimeSpan.FromSeconds(15);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private (ITelegramSignIn SignIn, string Step, string Reason, DateTimeOffset StartedAt)? _open;
 
     public async Task<TelegramPageDto> GetAsync(CancellationToken ct)
     {
-        var account = await secrets.GetAsync<TelegramAccount>(IntegrationSecretStore.Telegram, ct);
+        var account = await AccountAsync(ct);
         var cloud = await secrets.GetAsync<FileStorageSettings>(IntegrationSecretStore.Cloud, ct);
         var problem = connection.ProblemOf(account?.Revision);
         var files = await store.FilesAsync(null, ct);
@@ -31,10 +32,37 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
             bySource[c.SourceId].Count(f => f.RemovedAt is null), bySource[c.SourceId].Count(f => f.InTelegram || f.InCloud), c.Storage, c.Complete,
             AdminSupport.Utc(c.ScannedAt), c.ErrorMessage)).ToList();
         return new TelegramPageDto(
-            account is null ? null : new TelegramAccountDto(account.Value?.DisplayName ?? "", account.Value is not null, account.UpdatedAt, problem?.Message, problem?.PausedUntil),
+            account is null ? null : new TelegramAccountDto(account.Value?.DisplayName ?? "", Hint(account.Value?.Phone), account.Value is not null, account.UpdatedAt, problem?.Message, problem?.PausedUntil),
             options.CurrentValue.Storage, files.Count(f => f.InTelegram), files.Where(f => f.InTelegram).Sum(f => f.SizeBytes ?? 0), downloads.Active, options.CurrentValue.MaxDownloads,
             cloud is null ? null : Dto(cloud.Value, cloud.UpdatedAt), files.Count(f => f.InCloud), CloudBytes(files), MaxCloudBytes, channels);
     }
+
+    /// <summary>The stored account. One stored without its number gets it from Telegram once; when that fails, the page works without.</summary>
+    private async Task<StoredSecret<TelegramAccount>?> AccountAsync(CancellationToken ct)
+    {
+        var account = await secrets.GetAsync<TelegramAccount>(IntegrationSecretStore.Telegram, ct);
+        if (account?.Value is not { Phone: null }) return account;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(PhoneLimit);
+        try
+        {
+            await using var lease = await connection.UseAsync(limit.Token);
+        }
+        catch (Exception ex) when (ex is TelegramException || (ex is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return account;
+        }
+
+        return await secrets.GetAsync<TelegramAccount>(IntegrationSecretStore.Telegram, ct);
+    }
+
+    /// <summary>The first three and the last two digits: enough to recognise the account in a screenshot-safe way.</summary>
+    internal static string? Hint(string? phone) => phone is { Length: >= 7 } ? $"+{phone[..3]} •••• {phone[^2..]}" : null;
+
+    public async Task<AdminResult<TelegramPhoneDto>> PhoneAsync(CancellationToken ct) =>
+        (await AccountAsync(ct))?.Value?.Phone is { Length: > 0 } phone
+            ? AdminResult<TelegramPhoneDto>.Ok(new TelegramPhoneDto("+" + phone))
+            : AdminResult<TelegramPhoneDto>.NotFound("The number is not known. Try again when Telegram can be reached.");
 
     private long MaxCloudBytes => options.CurrentValue.MaxCloudGigabytes * 1024L * 1024 * 1024;
     private static long CloudBytes(IEnumerable<TelegramFileRow> files) => files.Where(f => f.CloudState != TelegramCloudStates.None).Sum(f => f.SizeBytes ?? 0);

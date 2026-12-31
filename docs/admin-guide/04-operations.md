@@ -649,5 +649,6 @@ The files move at the next look at the channels. An old copy is deleted only aft
 - The limits are in Settings, group Telegram. **Most space in Cloudflare** also caps the bill.
 - The bucket can be changed or removed only while no file is kept in it. To empty it, set every channel to Telegram and wait until **In Cloudflare** shows 0 files.
 - If Telegram ends the sign-in, a **Problem** shows here. Then streamed downloads and updates stop until you sign in again; downloads from Cloudflare go on.
+- The account's phone number is partly hidden, so the page can be shared in a screenshot. An owner can choose **Show**.
 - Signing in with another account starts a new storage channel, and the files are copied again.
 - Cloudflare may limit a site that streams many large files. Keep busy channels in Cloudflare.

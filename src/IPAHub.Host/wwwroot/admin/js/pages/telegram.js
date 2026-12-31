@@ -126,6 +126,7 @@
           a ? h('div', null,
             h('p', { 'class': 'mb-1' }, statusBadge(a.readable && !a.problem ? 'success' : 'danger', a.readable ? (a.problem ? 'Problem' : 'Signed in') : 'Not readable'),
               a.readable ? ' ' + a.displayName + ', since ' : ' Sign in again. Stored ', IH.fmtDate(a.signedInAt)),
+            a.phoneHint ? phoneLine(a.phoneHint) : null,
             a.problem ? h('p', { 'class': 'mb-1 text-danger' }, a.problem + ' Next try: ', IH.fmtDate(a.pausedUntil)) : null)
             : h('p', { 'class': 'mb-1', text: 'No account. Channels are not read until one is signed in.' }),
           isOwner ? h('div', { 'class': 'ih-row-actions' },
@@ -149,10 +150,28 @@
 
       // ------------------------------------------------ account
 
+      /** The number stays partly hidden, also in screenshots, until an owner asks for it; a reload hides it again. */
+      function phoneLine(hint) {
+        var number = h('span', { 'class': 'ih-num', text: hint });
+        var shown = false;
+        var toggle = isOwner ? IH.button('Show', { ariaLabel: 'Show the full phone number', onClick: function () {
+          if (shown) { set(hint, false); return; }
+          IH.api('GET', path + '/account/phone').then(function (r) { set(r.phone, true); },
+            function (err) { IH.flash(err.message || 'The number could not be read.', 'danger'); });
+        } }) : null;
+        function set(text, full) {
+          shown = full;
+          number.textContent = text;
+          toggle.textContent = full ? 'Hide' : 'Show';
+          toggle.setAttribute('aria-label', full ? 'Hide the phone number' : 'Show the full phone number');
+        }
+        return h('p', { 'class': 'mb-1' }, 'Phone number: ', number, ' ', toggle);
+      }
+
       function signIn() {
         IH.formDialog({
           title: 'Sign in to Telegram',
-          intro: 'Use a separate account. The values are sent only to Telegram and stored encrypted; the phone number is not stored.',
+          intro: 'Use a separate account. The values are sent only to Telegram and stored encrypted, and only owners can see the full phone number.',
           fields: [
             { name: 'apiId', label: 'API ID', required: true, inputMode: 'numeric', maxLength: 10, validate: matches('^[1-9][0-9]{0,9}$', 'Enter the number shown at my.telegram.org.') },
             secretField('apiHash', 'API hash', { validate: matches(C.telegramApiHashPattern, 'The API hash has 32 characters, 0 to 9 and a to f.') }),

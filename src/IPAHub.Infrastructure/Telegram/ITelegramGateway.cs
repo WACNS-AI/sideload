@@ -58,4 +58,6 @@ public interface ITelegramReader : IAsyncDisposable
     Task DeleteAsync(TelegramStorage storage, int postId, CancellationToken ct);
     /// <summary>The session after use; Telegram may have changed it.</summary>
     byte[] Session { get; }
+    /// <summary>The account's phone number as Telegram knows it: digits with the country code.</summary>
+    string? Phone { get; }
 }

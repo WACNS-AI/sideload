@@ -35,6 +35,8 @@ internal static class AdminTelegramEndpoints
                 return Results.NoContent();
             })
             .DocNoContent("Give up an unfinished sign-in.");
+        owner.MapGet("/account/phone", async (AdminTelegramService svc, CancellationToken ct) => AdminHttp.ToHttp(await svc.PhoneAsync(ct)))
+            .Doc<TelegramPhoneDto>("The full phone number of the signed-in account.", problems: [404]);
         owner.MapDelete("/account", async (string? reason, AdminTelegramService svc, HttpContext ctx, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.SignOutAsync(reason, AdminHttp.Actor(ctx), ct)))
             .Doc<TelegramSignedOutDto>("Sign out of the Telegram account and forget it.", problems: [400, 404]);

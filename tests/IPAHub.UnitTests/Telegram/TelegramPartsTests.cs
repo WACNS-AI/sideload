@@ -1,3 +1,4 @@
+using IPAHub.Contracts.Admin;
 using System.Text.Json;
 using IPAHub.Application.Icons;
 using IPAHub.Application.Sources;
@@ -66,6 +67,7 @@ public sealed class TelegramPartsTests
     public void Secrets_are_never_printed()
     {
         Assert.DoesNotContain("hash-value", new TelegramAccount(1, "hash-value", 5, "x", [1]).ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("97312345678", new TelegramPhoneDto("97312345678").ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("secret-value", new FileStorageSettings("a", "b", "key", "secret-value", "https://x").ToString(), StringComparison.Ordinal);
     }
 
