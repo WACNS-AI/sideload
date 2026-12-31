@@ -110,8 +110,6 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
 
     // ------------------------------------------------------------------ channels
 
-    private static bool IsAccountProblem(TelegramException ex) => ex.SignedOut || ex.RetryAfter is not null || ex.Code == "telegram_unreachable";
-
     private async Task<TelegramChannelInfo> ResolveAsync(ITelegramReader reader, TelegramChannelRow channel, Dictionary<long, TelegramChannelInfo> known, CancellationToken ct)
     {
         if (known.TryGetValue(channel.SourceId, out var info)) return info;
@@ -175,7 +173,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
         {
             await SaveChannelAsync("UPDATE TelegramChannels SET ErrorCode = @Code, ErrorMessage = @message WHERE SourceId = @SourceId",
                 new { ex.Code, message = Cap(ex.Message, 500), channel.SourceId }, ct);
-            if (IsAccountProblem(ex)) throw;
+            if (ex.ConcernsAccount) throw;
         }
     }
 
@@ -295,7 +293,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
                 """, new { file.Id, app.BundleId, app.Name, version = Cap(app.Version, 100), build = Cap(app.Build, 100), min = Cap(app.MinOS, 32), icon, size }, ct);
             changed.Add(file.SourceId);
         }
-        catch (TelegramException ex) when (IsAccountProblem(ex))
+        catch (TelegramException ex) when (ex.ConcernsAccount)
         {
             throw;
         }
@@ -390,8 +388,8 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     private async Task CopyAsync(TelegramConnection.Lease lease, Dictionary<long, TelegramChannelInfo> known, HashSet<long> changed, Stopwatch watch, CancellationToken ct)
     {
         TelegramStorage? storage = null;
-        // After another account signed in, the old storage channel is out of reach.
-        if (await connection.StorageAsync(ct) is { } old && old.UserId != lease.Account.UserId && (await store.FilesAsync(null, ct)).Any(f => f.InTelegram))
+        // The storage channel can have been deleted, or belong to an account that was signed in before: its files are copied again.
+        if ((await store.FilesAsync(null, ct)).Any(f => f.InTelegram))
             storage = await StorageAsync();
 
         var tried = new HashSet<(long, bool)>();
@@ -424,7 +422,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
 
                 changed.Add(file.SourceId);
             }
-            catch (Exception ex) when (ex is TelegramException t ? !IsAccountProblem(t) : ex is IOException or InvalidDataException || (R2FileStorage.IsStorageError(ex) && !ct.IsCancellationRequested))
+            catch (Exception ex) when (ex is TelegramException t ? !t.ConcernsAccount : ex is IOException or InvalidDataException || (R2FileStorage.IsStorageError(ex) && !ct.IsCancellationRequested))
             {
                 var message = R2FileStorage.IsStorageError(ex) ? "Cloudflare did not accept the file: " + R2FileStorage.Explain(ex) : ex.Message;
                 log.LogWarning("Telegram file {FileId} was not copied: {Error}", file.Id, message);
@@ -535,7 +533,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
                 // A channel of another account is out of reach: only its owner can delete there.
                 if (storage is not null && storage.UserId == lease.Account.UserId) await lease.Reader.DeleteAsync(storage, file.StorageMessageId!.Value, ct);
             }
-            catch (TelegramException ex) when (!IsAccountProblem(ex) && !ex.Permanent)
+            catch (TelegramException ex) when (!ex.ConcernsAccount && !ex.Permanent)
             {
                 log.LogWarning("The copy of Telegram file {FileId} was not deleted and is tried again: {Error}", file.Id, ex.Message);
                 await UpdateFileAsync("Error = @error", new { file.Id, error = Cap("The copy could not be deleted: " + ex.Message, 300) }, ct);

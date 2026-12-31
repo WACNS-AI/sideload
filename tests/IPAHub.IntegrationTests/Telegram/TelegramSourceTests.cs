@@ -96,6 +96,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         /// <summary>The private storage channel.</summary>
         public ConcurrentDictionary<int, Post> Kept { get; } = [];
         public int StorageChannels { get; private set; }
+        public bool StorageDeleted { get; set; }
         public long User { get; set; } = 5;
         public bool CloudReachable { get; set; } = true;
         /// <summary>Holds reads back, so that a download stays open.</summary>
@@ -133,7 +134,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
             Task.FromResult<IReadOnlyList<TelegramPost>>(Channel.Where(p => (before == 0 || p.Id < before) && p.Id > after).OrderByDescending(p => p.Id).Take(100).Select(Convert).ToList());
 
         public Task<IReadOnlyList<TelegramPost>> PostsAsync(TelegramChannelInfo channel, IReadOnlyCollection<int> ids, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<TelegramPost>>((channel.Handle == StorageHandle ? Kept.Values : Channel.AsEnumerable()).Where(p => ids.Contains(p.Id)).Select(Convert).ToList());
+            Fails is not null ? throw Fails : Task.FromResult<IReadOnlyList<TelegramPost>>((channel.Handle == StorageHandle ? Kept.Values : Channel.AsEnumerable()).Where(p => ids.Contains(p.Id)).Select(Convert).ToList());
 
         public async Task<byte[]> ReadAsync(TelegramChannelInfo channel, TelegramPost post, long offset, int length, CancellationToken ct)
         {
@@ -146,10 +147,11 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         public Task<TelegramStorage> CreateStorageAsync(CancellationToken ct)
         {
             Kept.Clear();
+            StorageDeleted = false;
             return Task.FromResult(new TelegramStorage(User, ++StorageChannels, 1));
         }
 
-        public Task<bool> StorageExistsAsync(TelegramStorage storage, CancellationToken ct) => Task.FromResult(storage.ChannelId == StorageChannels);
+        public Task<bool> StorageExistsAsync(TelegramStorage storage, CancellationToken ct) => Task.FromResult(storage.ChannelId == StorageChannels && !StorageDeleted);
         public TelegramChannelInfo StorageChannel(TelegramStorage storage) => new(storage.ChannelId, "", "Sideload storage", null, false, StorageHandle);
 
         public Task<int> CopyAsync(TelegramChannelInfo from, TelegramPost post, TelegramStorage storage, CancellationToken ct)
@@ -470,6 +472,31 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Equal(2, _telegram.StorageChannels);
         Assert.Equal(["x.ipa"], InTelegram());
         Assert.Equal(path, await PathAsync("com.example.x"));
+
+        // The same when the channel was deleted, although no new file needs a copy.
+        _telegram.StorageDeleted = true;
+        await SyncAsync(id);
+        Assert.Equal(3, _telegram.StorageChannels);
+        Assert.Equal(["x.ipa"], InTelegram());
+        Assert.Equal(path, await PathAsync("com.example.x"));
+    }
+
+    [MySqlFact]
+    public async Task A_download_that_Telegram_refuses_pauses_the_account()
+    {
+        await SetUpAsync();
+        _telegram.Channel.Add(new(1, "w.ipa", Ipa("com.example.w", "W", "1.0")));
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        var path = await PathAsync("com.example.w");
+        using var visitor = Visitor();
+        _telegram.Fails = new TelegramException("telegram_wait", "Telegram asked to wait 900 seconds.", retryAfter: TimeSpan.FromSeconds(900));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await visitor.GetAsync(path)).StatusCode);
+        // Telegram would answer again, but it is left alone for as long as it asked.
+        _telegram.Fails = null;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await visitor.GetAsync(path)).StatusCode);
+        Assert.Contains("900", (await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("account").GetProperty("problem").GetString(), StringComparison.Ordinal);
     }
 
     [MySqlFact]

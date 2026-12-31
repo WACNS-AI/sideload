@@ -93,16 +93,32 @@ public sealed class TelegramDownloads(Db db, TelegramStore store, TelegramConnec
             }
 
             var used = lease;
-            return new TelegramFileStream(file.Size, (offset, length, token) => used.Reader.ReadAsync(channel, post, offset, length, token), async () =>
+            return new TelegramFileStream(file.Size, async (offset, length, token) =>
+            {
+                try
+                {
+                    return await used.Reader.ReadAsync(channel, post, offset, length, token);
+                }
+                catch (TelegramException ex) when (ex.ConcernsAccount)
+                {
+                    await used.ReportAsync(ex);
+                    throw;
+                }
+            }, async () =>
             {
                 Leave(client);
                 await used.DisposeAsync();
             });
         }
-        catch
+        catch (Exception ex)
         {
             Leave(client);
-            if (lease is not null) await lease.DisposeAsync();
+            if (lease is not null)
+            {
+                if (ex is TelegramException { ConcernsAccount: true } problem) await lease.ReportAsync(problem);
+                await lease.DisposeAsync();
+            }
+
             throw;
         }
     }

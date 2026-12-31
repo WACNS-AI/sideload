@@ -16,6 +16,8 @@ public sealed class TelegramException(string code, string message, bool permanen
     public bool Permanent { get; } = permanent;
     public TimeSpan? RetryAfter { get; } = retryAfter;
     public bool SignedOut { get; } = signedOut;
+    /// <summary>It concerns the account or the connection, not one channel or file: nobody should try again before a pause.</summary>
+    public bool ConcernsAccount => SignedOut || RetryAfter is not null || Code == "telegram_unreachable";
 }
 
 /// <summary>The only way to Telegram's client API. It reads public channels without joining them, and

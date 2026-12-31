@@ -153,6 +153,8 @@ public sealed class TelegramConnection(Db db, ITelegramGateway gateway, Integrat
             await _owner._gate.WaitAsync();
             try
             {
+                // Several reads of one connection can fail together.
+                if (_shared.Retired) return;
                 _owner.SetProblem(ex, _shared.Revision);
                 await _owner.RetireAsync(_shared);
             }
