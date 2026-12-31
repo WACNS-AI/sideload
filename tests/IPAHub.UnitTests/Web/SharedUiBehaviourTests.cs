@@ -41,7 +41,7 @@ public sealed class SharedUiBehaviourTests
     /* ---------- feed URLs ---------- */
 
     public sealed record FeedCase(string[]? Categories = null, long[]? Sources = null, int? Limit = null, int? UpdatedWithin = null,
-        double? MinScore = null, bool? Verified = null, string Installer = "altstore")
+        double? MinScore = null, bool? Verified = null, string Installer = "altstore", string? Sort = null)
     {
         public Dictionary<string, StringValues> Query()
         {
@@ -52,13 +52,14 @@ public sealed class SharedUiBehaviourTests
             if (UpdatedWithin is { } u) q["updatedWithin"] = u.ToString(CultureInfo.InvariantCulture);
             if (MinScore is { } m) q["minScore"] = m.ToString("0.#######", CultureInfo.InvariantCulture);
             if (Verified is { } v) q["verified"] = v ? "true" : "false";
+            if (Sort is not null) q["sort"] = Sort;
             return q;
         }
 
         public object Client() => new
         {
             installer = Installer,
-            filters = new { categories = Categories, sources = Sources, limit = Limit, updatedWithin = UpdatedWithin, minScore = MinScore, verified = Verified },
+            filters = new { categories = Categories, sources = Sources, limit = Limit, updatedWithin = UpdatedWithin, minScore = MinScore, verified = Verified, sort = Sort },
         };
 
         public override string ToString() => Installer + "?" + string.Join('&', Query().Select(p => p.Key + "=" + p.Value));
@@ -76,6 +77,7 @@ public sealed class SharedUiBehaviourTests
         new(MinScore: 0), new(MinScore: 60.5), new(MinScore: 100), new(MinScore: 33.3333), new(MinScore: 0.0005), new(MinScore: 0.0015), new(MinScore: 99.9995),
         new(UpdatedWithin: 1), new(UpdatedWithin: 365),
         new(Verified: false), new(Verified: false, Sources: [7]),
+        new(Sort: "name"), new(Sort: "score"), new(Sort: "updated"), new(Sort: "Name", Sources: [7], MinScore: 60, Limit: 25),
         new(Sources: Enumerable.Range(1, CustomRepoQuery.MaxSources).Select(i => (long)i).ToArray()),
         new(Sources: [9], Installer: "livecontainer"), new(Sources: [9], Installer: "feather"), new(Sources: [9], Installer: "esign"),
         new(Sources: [9], Installer: "ksign"), new(Sources: [9], Installer: "scarlet"),
@@ -85,7 +87,7 @@ public sealed class SharedUiBehaviourTests
     [
         new(Sources: Enumerable.Range(1, CustomRepoQuery.MaxSources + 1).Select(i => (long)i).ToArray()),
         new(Limit: 0), new(Limit: 1001), new(Categories: ["games", "bogus"]), new(Sources: [3, 0]), new(Sources: [-4]),
-        new(UpdatedWithin: 0), new(UpdatedWithin: 366), new(MinScore: 100.5),
+        new(UpdatedWithin: 0), new(UpdatedWithin: 366), new(MinScore: 100.5), new(Sort: "created"),
         new(Installer: "nope"), new(Installer: "nope", Sources: [3]), new(Installer: "AltStore "),
     ];
 
@@ -183,10 +185,10 @@ public sealed class SharedUiBehaviourTests
         var manySources = string.Join(',', Enumerable.Range(1, 60));
         var queries = new[]
         {
-            "installer=sidestore&categories=games,apps&sources=15,3&limit=25&updatedWithin=30&minScore=60.5&verified=true",
+            "installer=sidestore&categories=games,apps&sources=15,3&limit=25&updatedWithin=30&minScore=60.5&verified=true&sort=name",
             "",
-            "installer=nope&categories=games,bogus&sources=3,x,0&limit=0&updatedWithin=999&minScore=abc&verified=maybe",
-            "installer=SideStore&limit=1000&verified=1&categories=GAMES",
+            "installer=nope&categories=games,bogus&sources=3,x,0&limit=0&updatedWithin=999&minScore=abc&verified=maybe&sort=shoes",
+            "installer=SideStore&limit=1000&verified=1&categories=GAMES&sort=updated",
             "sources=" + manySources,
             "limit=1001",
             "verified=false&minScore=0&limit=&sources=",
@@ -203,6 +205,7 @@ public sealed class SharedUiBehaviourTests
         Assert.Equal(30, Int(full["filters"]!["updatedWithin"]));
         Assert.Equal(60.5, full["filters"]!["minScore"]!.GetValue<double>());
         Assert.True(Bool(full["filters"]!["verified"]));
+        Assert.Equal("name", Str(full["filters"]!["sort"]));
         Assert.True(Bool(full["filters"]!["valid"]));
         Assert.Empty(full["dropped"]!.AsArray());
 
@@ -225,12 +228,14 @@ public sealed class SharedUiBehaviourTests
         Assert.Null(bad["filters"]!["updatedWithin"]);
         Assert.Null(bad["filters"]!["minScore"]);
         Assert.False(Bool(bad["filters"]!["verified"]));
+        Assert.Null(bad["filters"]!["sort"]);
         Assert.True(Bool(bad["filters"]!["valid"]));
-        Assert.Equal(["installer", "categories", "sources", "limit", "updatedWithin", "minScore", "verified"], Strings(bad["dropped"]));
+        Assert.Equal(["installer", "categories", "sources", "limit", "updatedWithin", "minScore", "verified", "sort"], Strings(bad["dropped"]));
 
         // Case does not matter; the default limit reads as "not set".
         Assert.Equal("sidestore", Str(parsed[3]!["installer"]));
         Assert.Null(parsed[3]!["filters"]!["limit"]);
+        Assert.Null(parsed[3]!["filters"]!["sort"]);
         Assert.True(Bool(parsed[3]!["filters"]!["verified"]));
         Assert.Equal(["games"], Strings(parsed[3]!["filters"]!["categories"]));
         Assert.Empty(parsed[3]!["dropped"]!.AsArray());
@@ -261,19 +266,19 @@ public sealed class SharedUiBehaviourTests
             new { installer = "sidestore", filters = new { sources = new[] { 15, 12 }, categories = new[] { "games" } } },
             new { installer = (string?)null, filters = new { } },
             new { installer = "altstore", filters = new { } },
-            new { installer = "ksign", filters = new { categories = new[] { "utilities", "apps" }, sources = new[] { 9, 2 }, limit = 25, updatedWithin = 90, minScore = 0, verified = true } },
-            new { installer = "nope", filters = new { limit = 1000, minScore = 60.5, verified = false } },
+            new { installer = "ksign", filters = new { categories = new[] { "utilities", "apps" }, sources = new[] { 9, 2 }, limit = 25, updatedWithin = 90, minScore = 0, verified = true, sort = "score" } },
+            new { installer = "nope", filters = new { limit = 1000, minScore = 60.5, verified = false, sort = "updated" } },
         };
         var trips = SiteScripts.Run("feedParams", new { queries = Array.Empty<string>(), states })["trips"]!.AsArray();
 
         Assert.Equal("/builder?installer=sidestore&categories=games&sources=12,15", Str(trips[0]!["href"]));
         Assert.Equal("/builder", Str(trips[1]!["href"]));
         Assert.Equal("/builder?installer=altstore", Str(trips[2]!["href"]));
-        Assert.Equal("/builder?installer=ksign&categories=apps,utilities&sources=2,9&limit=25&updatedWithin=90&minScore=0&verified=true", Str(trips[3]!["href"]));
-        Assert.Equal("/builder?minScore=60.5", Str(trips[4]!["href"])); // unknown installer, default limit and verified=false are left out
+        Assert.Equal("/builder?installer=ksign&categories=apps,utilities&sources=2,9&limit=25&updatedWithin=90&minScore=0&verified=true&sort=score", Str(trips[3]!["href"]));
+        Assert.Equal("/builder?minScore=60.5", Str(trips[4]!["href"])); // unknown installer, default limit, default sort and verified=false are left out
 
-        // Plain strings, in the order installer, categories, sources, limit, updatedWithin, minScore, verified.
-        Assert.Equal("""{"installer":"ksign","categories":"apps,utilities","sources":"2,9","limit":"25","updatedWithin":"90","minScore":"0","verified":"true"}""",
+        // Plain strings, in the order installer, categories, sources, limit, updatedWithin, minScore, verified, sort.
+        Assert.Equal("""{"installer":"ksign","categories":"apps,utilities","sources":"2,9","limit":"25","updatedWithin":"90","minScore":"0","verified":"true","sort":"score"}""",
             trips[3]!["params"]!.ToJsonString());
         Assert.Equal("{}", trips[1]!["params"]!.ToJsonString());
 
@@ -285,7 +290,7 @@ public sealed class SharedUiBehaviourTests
 
         var back = trips[3]!["back"]!;
         Assert.Equal("ksign", Str(back["installer"]));
-        Assert.Equal("""{"categories":["apps","utilities"],"sources":[2,9],"limit":25,"updatedWithin":90,"minScore":0,"verified":true,"valid":true}""",
+        Assert.Equal("""{"categories":["apps","utilities"],"sources":[2,9],"limit":25,"updatedWithin":90,"minScore":0,"verified":true,"sort":"score","valid":true}""",
             back["filters"]!.ToJsonString());
     }
 

@@ -8,6 +8,16 @@
   "unlockURL": "",
   "apps": [
     {
+      "name": "YouTube (uYou+)",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "version": "19.45.4",
+      "versionDate": "2026-11-25",
+      "versionDescription": "Updated to 19.45.4.",
+      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+      "iconURL": "https://cdn.example.com/uyou.png",
+      "size": "98000000"
+    },
+    {
       "name": "Delta",
       "bundleIdentifier": "com.example.Delta",
       "version": "1.6.2",
@@ -20,10 +30,12 @@
       "size": "52428800"
     },
     {
-      "name": "No Icon Tool",
-      "bundleIdentifier": "com.example.noicon",
-      "version": "0.9",
-      "downloadURL": "https://dl.example.com/noicon.ipa"
+      "name": "YouTube",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "version": "19.45.4",
+      "versionDate": "2026-11-10",
+      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
+      "iconURL": "https://cdn.example.com/yt.png"
     },
     {
       "name": "Pixel Quest",
@@ -34,22 +46,10 @@
       "size": "1234"
     },
     {
-      "name": "YouTube",
-      "bundleIdentifier": "com.google.ios.youtube",
-      "version": "19.45.4",
-      "versionDate": "2026-11-10",
-      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
-      "iconURL": "https://cdn.example.com/yt.png"
-    },
-    {
-      "name": "YouTube (uYou+)",
-      "bundleIdentifier": "com.google.ios.youtube",
-      "version": "19.45.4",
-      "versionDate": "2026-11-25",
-      "versionDescription": "Updated to 19.45.4.",
-      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
-      "iconURL": "https://cdn.example.com/uyou.png",
-      "size": "98000000"
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
+      "version": "0.9",
+      "downloadURL": "https://dl.example.com/noicon.ipa"
     }
   ]
 }

@@ -166,7 +166,7 @@ public class InstallerExporterTests
         var youtube = root.GetProperty("apps").EnumerateArray()
             .Where(a => a.GetProperty("bundleIdentifier").GetString() == "com.google.ios.youtube")
             .Select(a => a.GetProperty("name").GetString()).ToList();
-        Assert.Equal(["YouTube", "YouTube (uYou+)"], youtube);
+        Assert.Equal(["YouTube (uYou+)", "YouTube"], youtube);
     }
 
     [Fact]
@@ -331,7 +331,7 @@ public class InstallerExporterTests
         Assert.Equal(["Pixel Quest"], Names(root, "Games"));
         Assert.Equal(["Delta"], Names(root, "Emulators"));
         Assert.Equal(["YouTube (uYou+)"], Names(root, "Tweaked"));
-        Assert.Equal(["No Icon Tool", "YouTube"], Names(root, "Other"));
+        Assert.Equal(["YouTube", "No Icon Tool"], Names(root, "Other"));
         Assert.All(ScarletExporter.Sections, s => Assert.Contains(s, new[] { "Games", "Emulators", "Tweaked", "Other" }));
     }
 

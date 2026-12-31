@@ -26,6 +26,9 @@ public sealed record ExportFilter
     public IReadOnlySet<long>? SourceIds { get; init; }
     /// <summary>Maximum listings (most recently updated first, by <see cref="Recency"/>). Null means no cap.</summary>
     public int? Limit { get; init; }
+    /// <summary>The order of the output. It never changes which listings <see cref="Limit"/> keeps: those are the most
+    /// recently updated ones whatever the order.</summary>
+    public ExportSort Sort { get; init; } = ExportSort.Updated;
     /// <summary>Maximum versions per listing in the output, newest first. Null keeps all. Versions with a known date
     /// (<see cref="ExportVersion.KnownDate"/>) fill the slots first, so a format that requires dates does not lose a
     /// listing whose newest builds are undated while older dated ones exist; undated ones fill any slots left.</summary>
@@ -62,14 +65,14 @@ public sealed record ExportFilter
         if (MinScore is { } min) q = q.Where(a => a.QualityScore is { } s && s >= min);
 
         // Unknown recency (a trimmed listing whose remaining builds have no known date) sorts last.
-        q = q.OrderByDescending(a => RecencyOf(a) ?? DateTimeOffset.MinValue).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId);
+        q = ExportOrder.MostRecentFirst(q, RecencyOf);
         if (Limit is { } limit) q = q.Take(limit);
-        var list = q.ToList();
+        // Deterministic order for output (spec §11): the chosen sort, then recency, then ids.
+        var list = ExportOrder.Arrange(q, Sort).ToList();
         if (MaxVersionsPerApp is { } maxV)
             list = list.Select(a => a.Versions.Count <= maxV ? a : a with { Versions = TakeVersions(a.Versions, maxV) }).ToList();
 
-        // Deterministic order for output (spec §11): by name, then id.
-        return list.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).ToList();
+        return list;
     }
 
     /// <summary>

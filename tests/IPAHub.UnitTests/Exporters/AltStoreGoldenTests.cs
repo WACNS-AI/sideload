@@ -21,5 +21,5 @@ public class AltStoreGoldenTests
         Assert.True(AltStoreSha == sha, $"The AltStore serialization changed; new SHA-256: {sha}");
     }
 
-    internal const string AltStoreSha = "e0fefd7acbe76ce67787e18231626515cc2c61be05e9177cf9f07e03f1885c8f";
+    internal const string AltStoreSha = "3c55d43fdd23e6e35185d6a6cf2c504ed5657c6d00a4d3462872b731902e11c2";
 }

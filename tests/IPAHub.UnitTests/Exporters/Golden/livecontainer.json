@@ -9,6 +9,30 @@
   "sourceURL": "https://hub.example.com/repo.livecontainer.json",
   "apps": [
     {
+      "name": "YouTube (uYou+)",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "developerName": "qnblackcat",
+      "localizedDescription": "YouTube",
+      "iconURL": "https://cdn.example.com/uyou.png",
+      "category": "other",
+      "versions": [
+        {
+          "version": "19.45.4",
+          "buildVersion": "3.0.1",
+          "buildNumber": "3.0.1",
+          "date": "2026-11-25T08:30:00Z",
+          "localizedDescription": "Updated to 19.45.4.",
+          "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+          "size": 98000000
+        }
+      ],
+      "version": "19.45.4",
+      "versionDate": "2026-11-25T08:30:00Z",
+      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+      "size": 98000000,
+      "appPermissions": {}
+    },
+    {
       "name": "Delta",
       "bundleIdentifier": "com.example.Delta",
       "developerName": "Riley",
@@ -53,19 +77,23 @@
       "appPermissions": {}
     },
     {
-      "name": "No Icon Tool",
-      "bundleIdentifier": "com.example.noicon",
+      "name": "YouTube",
+      "bundleIdentifier": "com.google.ios.youtube",
       "developerName": "Unknown",
-      "localizedDescription": "No Icon Tool",
-      "category": "utilities",
+      "localizedDescription": "YouTube",
+      "iconURL": "https://cdn.example.com/yt.png",
+      "category": "other",
       "versions": [
         {
-          "version": "0.9",
-          "downloadURL": "https://dl.example.com/noicon.ipa"
+          "version": "19.45.4",
+          "date": "2026-11-10T08:30:00Z",
+          "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
+          "minOSVersion": "16.0"
         }
       ],
-      "version": "0.9",
-      "downloadURL": "https://dl.example.com/noicon.ipa",
+      "version": "19.45.4",
+      "versionDate": "2026-11-10T08:30:00Z",
+      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
       "appPermissions": {}
     },
     {
@@ -92,47 +120,19 @@
       "appPermissions": {}
     },
     {
-      "name": "YouTube",
-      "bundleIdentifier": "com.google.ios.youtube",
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
       "developerName": "Unknown",
-      "localizedDescription": "YouTube",
-      "iconURL": "https://cdn.example.com/yt.png",
-      "category": "other",
+      "localizedDescription": "No Icon Tool",
+      "category": "utilities",
       "versions": [
         {
-          "version": "19.45.4",
-          "date": "2026-11-10T08:30:00Z",
-          "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
-          "minOSVersion": "16.0"
+          "version": "0.9",
+          "downloadURL": "https://dl.example.com/noicon.ipa"
         }
       ],
-      "version": "19.45.4",
-      "versionDate": "2026-11-10T08:30:00Z",
-      "downloadURL": "https://dl.example.com/yt-19.45.4.ipa",
-      "appPermissions": {}
-    },
-    {
-      "name": "YouTube (uYou+)",
-      "bundleIdentifier": "com.google.ios.youtube",
-      "developerName": "qnblackcat",
-      "localizedDescription": "YouTube",
-      "iconURL": "https://cdn.example.com/uyou.png",
-      "category": "other",
-      "versions": [
-        {
-          "version": "19.45.4",
-          "buildVersion": "3.0.1",
-          "buildNumber": "3.0.1",
-          "date": "2026-11-25T08:30:00Z",
-          "localizedDescription": "Updated to 19.45.4.",
-          "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
-          "size": 98000000
-        }
-      ],
-      "version": "19.45.4",
-      "versionDate": "2026-11-25T08:30:00Z",
-      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
-      "size": 98000000,
+      "version": "0.9",
+      "downloadURL": "https://dl.example.com/noicon.ipa",
       "appPermissions": {}
     }
   ],

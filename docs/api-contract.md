@@ -28,7 +28,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /repositories | RepositoryLinkDto[] | every file of the current publication with its URL |
 | POST | /sources/submit | 202 SubmitSourceResponse | policy `submit`; creates a DiscoveryCandidate (never a source). See "Source submissions" |
 | POST | /reports | ReportResponse | policy `submit` |
-| GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sources, verified`; policy `custom-repo`; the same filters in the canonical path form `/custom/{installer}/{filters}.json` (the query form keeps working); GET and HEAD; 200 and 304 answers carry `X-Entries` (app entries written to this output) and `Access-Control-Expose-Headers: X-Entries, X-Generation`. See "Custom repository routes and headers" |
+| GET | /custom/{installer}.json | installer JSON | `categories, limit (≤1000), updatedWithin, minScore, sort (updated\|name\|score), sources, verified`; policy `custom-repo`; the same filters in the canonical path form `/custom/{installer}/{filters}.json` (the query form keeps working); GET and HEAD; 200 and 304 answers carry `X-Entries` (app entries written to this output) and `Access-Control-Expose-Headers: X-Entries, X-Generation`. See "Custom repository routes and headers" |
 
 Only published listings are visible (same eligibility as exports: `PublicationPolicy`).
 
@@ -163,11 +163,12 @@ the detail body.
 
 Two routes serve the same output, both for GET and HEAD and both under the `custom-repo` policy:
 
-- `/custom/{installer}.json?categories=&limit=&updatedWithin=&minScore=&sources=&verified=`: the query form.
+- `/custom/{installer}.json?categories=&limit=&updatedWithin=&minScore=&sort=&sources=&verified=`: the query form.
 - `/custom/{installer}/{filters}.json`: the path form, with the same names, values and rules as `name=value` pairs
   separated by `_`, e.g. `/custom/sidestore/limit=1000_sources=12.json`. A query string on a path-form URL is a 400.
-  The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sources`, `updatedWithin`,
-  `verified`, with `limit` always written and `verified` only when true; it is the URL sent in the
+  The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sort`, `sources`,
+  `updatedWithin`, `verified`, with `limit` always written, `verified` only when true and `sort` only when it is not
+  the default `updated`; it is the URL sent in the
   `Link: <…>; rel="canonical"` header of both forms for every format, and written as `sourceURL` in the formats that
   have that field (all except Scarlet, whose document has no `sourceURL`).
 

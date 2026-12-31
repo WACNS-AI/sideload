@@ -9,6 +9,29 @@
   "sourceURL": "https://hub.example.com/repo.altstore.json",
   "apps": [
     {
+      "name": "YouTube (uYou+)",
+      "bundleIdentifier": "com.google.ios.youtube",
+      "developerName": "qnblackcat",
+      "localizedDescription": "YouTube",
+      "iconURL": "https://cdn.example.com/uyou.png",
+      "category": "other",
+      "versions": [
+        {
+          "version": "19.45.4",
+          "buildVersion": "3.0.1",
+          "date": "2026-11-25T08:30:00Z",
+          "localizedDescription": "Updated to 19.45.4.",
+          "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+          "size": 98000000
+        }
+      ],
+      "version": "19.45.4",
+      "versionDate": "2026-11-25T08:30:00Z",
+      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
+      "size": 98000000,
+      "appPermissions": {}
+    },
+    {
       "name": "Delta",
       "bundleIdentifier": "com.example.Delta",
       "developerName": "Riley",
@@ -47,27 +70,6 @@
       "appPermissions": {}
     },
     {
-      "name": "No Icon Tool",
-      "bundleIdentifier": "com.example.noicon",
-      "developerName": "Unknown",
-      "localizedDescription": "No Icon Tool",
-      "iconURL": "https://hub.example.com/icon.png",
-      "category": "utilities",
-      "versions": [
-        {
-          "version": "0.9",
-          "date": "2026-09-01T08:30:00Z",
-          "downloadURL": "https://dl.example.com/noicon.ipa",
-          "size": 0
-        }
-      ],
-      "version": "0.9",
-      "versionDate": "2026-09-01T08:30:00Z",
-      "downloadURL": "https://dl.example.com/noicon.ipa",
-      "size": 0,
-      "appPermissions": {}
-    },
-    {
       "name": "Pixel Quest",
       "bundleIdentifier": "com.example.pixelquest",
       "developerName": "Pixel Co",
@@ -91,26 +93,24 @@
       "appPermissions": {}
     },
     {
-      "name": "YouTube (uYou+)",
-      "bundleIdentifier": "com.google.ios.youtube",
-      "developerName": "qnblackcat",
-      "localizedDescription": "YouTube",
-      "iconURL": "https://cdn.example.com/uyou.png",
-      "category": "other",
+      "name": "No Icon Tool",
+      "bundleIdentifier": "com.example.noicon",
+      "developerName": "Unknown",
+      "localizedDescription": "No Icon Tool",
+      "iconURL": "https://hub.example.com/icon.png",
+      "category": "utilities",
       "versions": [
         {
-          "version": "19.45.4",
-          "buildVersion": "3.0.1",
-          "date": "2026-11-25T08:30:00Z",
-          "localizedDescription": "Updated to 19.45.4.",
-          "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
-          "size": 98000000
+          "version": "0.9",
+          "date": "2026-09-01T08:30:00Z",
+          "downloadURL": "https://dl.example.com/noicon.ipa",
+          "size": 0
         }
       ],
-      "version": "19.45.4",
-      "versionDate": "2026-11-25T08:30:00Z",
-      "downloadURL": "https://dl.example.com/uyou-3.0.1.ipa",
-      "size": 98000000,
+      "version": "0.9",
+      "versionDate": "2026-09-01T08:30:00Z",
+      "downloadURL": "https://dl.example.com/noicon.ipa",
+      "size": 0,
       "appPermissions": {}
     }
   ],

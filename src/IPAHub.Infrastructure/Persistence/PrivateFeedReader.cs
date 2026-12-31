@@ -309,13 +309,8 @@ public sealed class PrivateFeedReader(Db db, IOptions<CatalogOptions> options) :
             apps.Add(app);
         }
 
-        apps.Sort((x, y) =>
-        {
-            var c1 = StringComparer.OrdinalIgnoreCase.Compare(x.Name, y.Name);
-            if (c1 != 0) return c1;
-            c1 = x.ApplicationId.CompareTo(y.ApplicationId);
-            return c1 != 0 ? c1 : x.VariantId.CompareTo(y.VariantId);
-        });
+        // The order of every public feed.
+        apps = ExportOrder.MostRecentFirst(apps).ToList();
 
         var sources = new List<ExportSource>
         {

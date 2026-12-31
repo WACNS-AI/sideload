@@ -224,7 +224,7 @@ together.
 - Deep links: `/builder?sources=12,15&categories=games&installer=sidestore` preselects everything. Sources and source
   detail link to it. Ids that are no longer listed are removed and a note says how many.
 - The whole form is mirrored into the page URL (`installer`, `categories`, `sources`, `limit`, `updatedWithin`,
-  `minScore`, `verified`) with `replaceState`, so a selection can be shared and survives a reload or a return from an
+  `minScore`, `verified`, `sort`) with `replaceState`, so a selection can be shared and survives a reload or a return from an
   installer. Back leaves the builder in one step.
 - The remembered installer is preselected when the URL names none.
 - Source rows show fetch status, publisher review and published app count. Selected rows are listed first and the text
@@ -489,7 +489,7 @@ IReadOnlyList<long>? VariantIds = null        // variants of this app the source
 |---|---|---|
 | `/sources` | `q` (≤100 chars), `status` (`Active`, `Degraded`, `Offline`), `trust` (`PublisherVerified`, `CommunityReviewed`, `Unreviewed`), `category` (slug), `sort` (absent = name, `AppsDesc`, `AppsAsc`, `ChangedDesc`; legacy `EntriesDesc`→`AppsDesc`, `EntriesAsc`→`AppsAsc`) | push per explicit action and on the first keystroke of a search; replace while typing |
 | `/source/{id}` | `category` (slug), `modification` (`Original`, `OpenSource`, `Modified`, `Unknown`) | push |
-| `/builder` | `installer`, `categories` (comma slugs), `sources` (comma ids, ≤50), `limit` (1-1000), `updatedWithin` (1-365), `minScore` (0-100), `verified` (`true`) | replace only |
+| `/builder` | `installer`, `categories` (comma slugs), `sources` (comma ids, ≤50), `limit` (1-1000), `updatedWithin` (1-365), `minScore` (0-100), `verified` (`true`), `sort` (absent = most recently updated, `name`, `score`) | replace only |
 | `/install` | `installer` (optional: that section first) | none |
 | `/app/{id}` | `variant` (variant id) | push |
 
@@ -537,18 +537,20 @@ ui.installers.ordered()       // all entries, the preferred one first
 ### 4.2 Feeds
 
 `filters` is `{ categories?: string[], sources?: (number|string)[], limit?: number|null, updatedWithin?: number|null,
-minScore?: number|null, verified?: boolean }`.
+minScore?: number|null, verified?: boolean, sort?: string|null }`.
 
 ```js
 ui.feeds.MAX_LIMIT = 1000; ui.feeds.MAX_SOURCES = 50; ui.feeds.MAX_UPDATED_WITHIN = 365;
 ui.feeds.normalize(filters)   // { categories: sorted unique valid slugs, sources: ascending unique positive integers,
                               //   limit: integer 1-999 or null (null also for 1000), updatedWithin: integer or null,
-                              //   minScore: number or null, verified: boolean, valid: boolean }
+                              //   minScore: number or null, verified: boolean,
+                              //   sort: 'name', 'score' or null (null also for 'updated'), valid: boolean }
                               // valid is false for more than 50 sources or any out-of-range value
 ui.feeds.isFiltered(filters)  // true when normalize() leaves anything set
-ui.feeds.canonical(filters)   // 'categories=apps,games_limit=1000_minScore=60_sources=3,12_updatedWithin=30_verified=true'
+ui.feeds.canonical(filters)   // 'categories=apps,games_limit=1000_minScore=60_sort=name_sources=3,12_updatedWithin=30_verified=true'
                               // exactly CustomRepoQuery.CanonicalPath: names in that order, limit always written
-                              // (1000 by default), verified only when true, minScore with at most 3 decimals
+                              // (1000 by default), verified only when true, sort only when not the default,
+                              // minScore with at most 3 decimals
 ui.feeds.url(installer, filters)
                               // absolute URL on window.location.origin, or '' for an unknown installer or invalid filters
                               // not filtered:  {origin}/custom/{installer}.json
@@ -558,7 +560,7 @@ ui.feeds.fromParams(searchParams)
                               // URL parameters; invalid values are dropped and their parameter names listed
 ui.feeds.toParams(installer, filters)
                               // plain object for ui.setParams: installer, categories, sources, limit, updatedWithin,
-                              // minScore, verified ('true'); empty values omitted
+                              // minScore, verified ('true'), sort; empty values omitted
 ui.feeds.builderHref(filters, installer)   // '/builder' + query from toParams
 ui.feeds.addLink(installer, url, opts)
                               // <a> 'Add to {Label}' with the deep-link href, or null (no scheme, not http(s),
@@ -683,7 +685,7 @@ without a total "Showing {loaded} sources." plus " More available." when more ex
 
 `/builder` (existing ids kept): `#builder-form`, `#b-installer`, `#category-options input[name=categories]`,
 `#source-options input[name=sources]`, `#source-filter`, `#clear-sources`, `#source-count`, `#b-limit`, `#b-updated`,
-`#b-score`, `#b-verified`, `#custom-url-slot`, `input#custom-url`, `#custom-url-error`, `#custom-add` (exactly one `a`
+`#b-score`, `#b-sort`, `#b-verified`, `#custom-url-slot`, `input#custom-url`, `#custom-url-error`, `#custom-add` (exactly one `a`
 when the URL is valid and the installer has a scheme, none otherwise), `a#custom-open` (href = the URL),
 `#repositories .repo-card` (one per `/repositories` item). New: `#builder-note`, `#selection-summary`,
 `#custom-count`, `button#custom-preview-btn`, `#custom-preview` with `pre#custom-preview-json`, `button#reset-builder`,

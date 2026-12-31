@@ -1,3 +1,4 @@
+using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.Custom;
 using IPAHub.Domain;
 using Microsoft.Extensions.Primitives;
@@ -36,6 +37,19 @@ public class CustomRepoQueryTests
         Assert.False(q.VerifiedOnly);
         Assert.Equal("limit=1000", q.CanonicalQuery);
         Assert.Equal("feather?limit=1000", q.CacheKey);
+    }
+
+    [Fact]
+    public void Sort_is_canonical_between_minScore_and_sources_and_its_default_is_dropped()
+    {
+        var q = Valid("feather", "sources=3&SORT=Name&minScore=60");
+        Assert.Equal("limit=1000&minScore=60&sort=name&sources=3", q.CanonicalQuery);
+        Assert.Equal(ExportSort.Name, q.ToFilter().Sort);
+        Assert.Equal(ExportSort.Score, Valid("feather", "sort=score").ToFilter().Sort);
+
+        // The default is not written: every feed URL, identifier and cache key from before the parameter stays the same.
+        Assert.Equal("feather?limit=1000", Valid("feather", "sort=updated").CacheKey);
+        Assert.Equal(ExportSort.Updated, Valid("feather", "").ToFilter().Sort);
     }
 
     [Fact]
@@ -104,6 +118,10 @@ public class CustomRepoQueryTests
     [InlineData("sources=0", "sources")]
     [InlineData("sources=1,x", "sources")]
     [InlineData("verified=maybe", "verified")]
+    [InlineData("sort=created", "sort")]
+    [InlineData("sort=1", "sort")]
+    [InlineData("sort=name,score", "sort")]
+    [InlineData("sort=name&sort=score", "sort")]
     [InlineData("categories=games,shoes", "categories")]
     [InlineData("categories=games,,apps", "categories")]
     [InlineData("limit=5&limit=6", "limit")]
@@ -131,6 +149,7 @@ public class CustomRepoQueryTests
     [InlineData("altstore", "categories=games,developer-tools,unknown&limit=25&updatedWithin=30&minScore=72.5&sources=7,3&verified=true")]
     [InlineData("sidestore", "minScore=0.125&categories=apps")]
     [InlineData("scarlet", "sources=10,2,33&limit=1")]
+    [InlineData("livecontainer", "sort=name&minScore=60&sources=4")]
     public void The_canonical_path_parses_back_to_the_same_query(string installer, string query)
     {
         var q = Valid(installer, query);

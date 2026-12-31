@@ -16,7 +16,7 @@ public sealed class SnapshotIndexTests
     [
         "", "limit=1", "limit=2", "limit=3", "categories=games,emulators", "categories=apps&limit=1", "verified=true", "minScore=70",
         "minScore=0", "sources=2", "sources=1,2&limit=2", "updatedWithin=30", "updatedWithin=1", "categories=utilities&minScore=1",
-        "verified=true&sources=2",
+        "verified=true&sources=2", "sort=name", "sort=name&limit=3", "sort=score&limit=4", "sort=score&sources=2",
     ];
 
     /// <summary>The fixture catalog plus listings that tie on date (ranked by application id, then variant id) and one

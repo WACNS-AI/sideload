@@ -13,7 +13,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public sealed class KSignExporter : AltStoreExporter
 {
     public override string Key => "ksign";
-    public override string AdapterVersion => "ksign-export/2";
+    public override string AdapterVersion => "ksign-export/3";
     protected override bool UniqueBundleIds => false;
     protected override bool UnknownSizeAsZero => false;
     protected override bool RequireVersionDates => false;

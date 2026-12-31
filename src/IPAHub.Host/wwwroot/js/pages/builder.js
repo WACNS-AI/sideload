@@ -1,5 +1,6 @@
 /* Repository builder (/builder): composes a feed URL for one installer from the filters the server accepts
-   (categories, sources, limit, updatedWithin, minScore, verified) with the shared feed helpers (ui.feeds), keeps the
+   (categories, sources, limit, updatedWithin, minScore, verified) and the order of its apps (sort) with the shared feed
+   helpers (ui.feeds), keeps the
    choices in this page's address (replaced, never pushed), says how many entries the feed holds, previews it in the
    page, and lists the ready-made repositories of the current publication (/api/v1/repositories).
    The URL field, the Add links and "Open full JSON" are updated synchronously; only the entry count waits.
@@ -86,7 +87,7 @@
     return value === '' || value === null || value === undefined ? null : Number(value);
   }
 
-  /** The form as the filters object of ui.feeds (contract: categories, sources, limit, updatedWithin, minScore, verified). */
+  /** The form as the filters object of ui.feeds (contract: categories, sources, limit, updatedWithin, minScore, verified, sort). */
   function filtersOf(limit, sources) {
     return {
       categories: selectedValues('categories'),
@@ -94,7 +95,8 @@
       limit: numberOrNull(limit.value),
       updatedWithin: numberOrNull(form.elements.updatedWithin.value),
       minScore: numberOrNull(form.elements.minScore.value),
-      verified: form.elements.verified.checked
+      verified: form.elements.verified.checked,
+      sort: form.elements.sort.value
     };
   }
 
@@ -118,7 +120,7 @@
 
   /* ---------- output: summary, chips, add links, fallback line ---------- */
 
-  /** "SideStore feed with apps from 3 sources in Games, Emulators, updated in the last 30 days." */
+  /** "SideStore feed with apps from 3 sources in Games, Emulators, updated in the last 30 days, most recently updated first." */
   function summaryText(label, f) {
     var text = label + ' feed with ' + (f.verified ? 'publisher-verified apps' : 'apps');
     text += f.sources.length ? ' from ' + plural(f.sources.length, 'source', 'sources') : ' from all public sources';
@@ -128,6 +130,7 @@
     if (f.updatedWithin) text += ', updated in the last ' + plural(f.updatedWithin, 'day', 'days');
     if (f.minScore !== null && f.minScore !== undefined) text += ', source quality ' + f.minScore + ' or higher';
     if (f.limit) text += ', at most ' + plural(f.limit, 'app', 'apps');
+    text += f.sort === 'name' ? ', sorted by name' : f.sort === 'score' ? ', best source quality first' : ', most recently updated first';
     return text + '.';
   }
 
@@ -646,6 +649,7 @@
     setSelect(form.elements.updatedWithin, filters.updatedWithin, daysLabel);
     setSelect(form.elements.minScore, filters.minScore, scoreLabel);
     form.elements.verified.checked = filters.verified === true;
+    form.elements.sort.value = filters.sort || '';
     applyLists();
   }
 
@@ -870,6 +874,7 @@
       form.elements.updatedWithin.value = '';
       form.elements.minScore.value = '';
       form.elements.verified.checked = false;
+      form.elements.sort.value = '';
       document.getElementById('source-filter').value = '';
       note = { ignored: [], sources: 0, categories: 0 };
       if (sourceList !== null && pending.sources === null) renderSources([]); // back to the order by name

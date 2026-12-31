@@ -159,7 +159,7 @@ public sealed record PrivateFeedCatalog(SourceRecord Source, CatalogSnapshot Sna
 public interface IPrivateFeedReader
 {
     /// <summary>Null when the source does not exist or <see cref="IPAHub.Domain.PublicationPolicy.SourceMayServePrivateFeed"/>
-    /// is false at read time. <c>Snapshot.Apps</c>: this source's listings only (stated metadata preferred), ordered by
-    /// name then ids; <c>Snapshot.Sources</c>: this source only.</summary>
+    /// is false at read time. <c>Snapshot.Apps</c>: this source's listings only (stated metadata preferred), most recently
+    /// updated first, then ids (<see cref="ExportOrder.MostRecentFirst"/>); <c>Snapshot.Sources</c>: this source only.</summary>
     Task<PrivateFeedCatalog?> LoadAsync(long sourceId, DateTimeOffset now, CancellationToken ct);
 }

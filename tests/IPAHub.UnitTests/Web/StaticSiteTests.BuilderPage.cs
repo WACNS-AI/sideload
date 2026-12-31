@@ -60,6 +60,7 @@ public sealed partial class StaticSiteTests
     [InlineData("b-limit", "input")]
     [InlineData("b-updated", "select")]
     [InlineData("b-score", "select")]
+    [InlineData("b-sort", "select")]
     [InlineData("b-verified", "input")]
     [InlineData("custom-url-slot", "div")]
     [InlineData("custom-url-error", "p")]
@@ -448,6 +449,19 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
+    public void BuilderPage_sort_is_part_of_the_feed_the_link_and_the_summary()
+    {
+        var html = BuilderPage_Html();
+        Assert.Contains("aria-describedby=\"b-sort-help\"", BuilderPage_Tag(html, "b-sort"), StringComparison.Ordinal);
+        Assert.Contains("The limit always keeps the most recently updated apps; this sets the order they are listed in.", html, StringComparison.Ordinal);
+
+        var js = BuilderPage_Js();
+        Assert.Contains("sort: form.elements.sort.value", BuilderPage_Function(js, "filtersOf"), StringComparison.Ordinal);
+        Assert.Contains("form.elements.sort.value = filters.sort || '';", BuilderPage_Function(js, "restore"), StringComparison.Ordinal);
+        Assert.Contains("f.sort === 'name'", BuilderPage_Function(js, "summaryText"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuilderPage_reset_clears_every_field_except_the_installer()
     {
         var js = BuilderPage_Js();
@@ -458,7 +472,7 @@ public sealed partial class StaticSiteTests
                  {
                      "deselect('categories');", "deselect('sources');",
                      "form.elements.limit.value = '';", "form.elements.updatedWithin.value = '';", "form.elements.minScore.value = '';",
-                     "form.elements.verified.checked = false;", "changed();",
+                     "form.elements.verified.checked = false;", "form.elements.sort.value = '';", "changed();",
                  })
             Assert.Contains(line, handler, StringComparison.Ordinal);
         Assert.DoesNotContain("elements.installer", handler, StringComparison.Ordinal);

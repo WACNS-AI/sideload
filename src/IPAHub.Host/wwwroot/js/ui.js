@@ -783,6 +783,8 @@
   /* ---------- custom feeds: filters and URLs (mirror CustomRepoQuery and CustomRepoQueryParser) ---------- */
 
   var FEED_MAX_LIMIT = 1000, FEED_MAX_SOURCES = 50, FEED_MAX_UPDATED_WITHIN = 365;
+  // The orders the server knows besides its default ('updated', most recently updated first), which is never written.
+  var FEED_SORTS = ['name', 'score'];
   var DIGITS = /^\d+$/;
   var UNSIGNED_DECIMAL = /^(\d+\.?\d*|\.\d+)$/;
 
@@ -817,6 +819,13 @@
     return rounded / 1000;
   }
 
+  /** The sort a value names: 'name' or 'score', null for the default 'updated', undefined for anything else. */
+  function feedSort(value) {
+    var text = String(value).trim().toLowerCase();
+    if (text === 'updated') return null;
+    return FEED_SORTS.indexOf(text) >= 0 ? text : undefined;
+  }
+
   /** A score as the server writes it ("0.###"): at most 3 decimals, no trailing zeros. */
   function scoreText(n) {
     return n.toFixed(3).replace(/\.?0+$/, '');
@@ -825,7 +834,8 @@
   /**
    * Filters in one spelling: { categories: sorted unique slugs, sources: ascending unique ids, limit: 1-999 or null
    * (1000 is the default and reads null), updatedWithin: days or null, minScore: number or null, verified: boolean,
-   * valid }. valid is false when the server would reject the request: an unknown category, an id that is not a
+   * sort: 'name', 'score' or null ('updated' is the default and reads null), valid }.
+   * valid is false when the server would reject the request: an unknown category or sort, an id that is not a
    * positive whole number, more than 50 sources, or a number out of range. Such a value is left out of the result,
    * and a result that is not valid stays so when it is normalized again.
    */
@@ -873,6 +883,12 @@
       if (minScore === null) valid = false;
     }
 
+    var sort = null;
+    if (!isUnset(filters.sort)) {
+      sort = feedSort(filters.sort);
+      if (sort === undefined) { sort = null; valid = false; }
+    }
+
     return {
       categories: categories,
       sources: sources,
@@ -880,18 +896,21 @@
       updatedWithin: updatedWithin,
       minScore: minScore,
       verified: filters.verified === true || filters.verified === 'true',
+      sort: sort,
       valid: valid
     };
   }
 
+  /** True when the feed is not the installer's default one: any filter, or an order other than the default. */
   function feedIsFiltered(filters) {
     var n = feedNormalize(filters);
-    return n.categories.length > 0 || n.sources.length > 0 || n.limit !== null || n.updatedWithin !== null || n.minScore !== null || n.verified;
+    return n.categories.length > 0 || n.sources.length > 0 || n.limit !== null || n.updatedWithin !== null || n.minScore !== null || n.verified || n.sort !== null;
   }
 
   /**
    * CustomRepoQuery.CanonicalPath for these filters, e.g. "categories=apps,games_limit=1000_sources=3,12": names in
-   * ordinal order, the limit always written, verified only when true. '' when the filters are not valid.
+   * ordinal order, the limit always written, verified only when true, sort only when it is not the default.
+   * '' when the filters are not valid.
    */
   function feedCanonical(filters) {
     var n = feedNormalize(filters);
@@ -900,6 +919,7 @@
     if (n.categories.length) parts.push('categories=' + n.categories.join(','));
     parts.push('limit=' + (n.limit === null ? FEED_MAX_LIMIT : n.limit));
     if (n.minScore !== null) parts.push('minScore=' + scoreText(n.minScore));
+    if (n.sort !== null) parts.push('sort=' + n.sort);
     if (n.sources.length) parts.push('sources=' + n.sources.join(','));
     if (n.updatedWithin !== null) parts.push('updatedWithin=' + n.updatedWithin);
     if (n.verified) parts.push('verified=true');
@@ -984,9 +1004,15 @@
     if (flag === 'true' || flag === '1') verified = true;
     else if (flag && flag !== 'false' && flag !== '0') dropped.push('verified');
 
+    var sort = null;
+    if (raw('sort')) {
+      sort = feedSort(raw('sort'));
+      if (sort === undefined) { sort = null; dropped.push('sort'); }
+    }
+
     return {
       installer: installer,
-      filters: feedNormalize({ categories: categories, sources: sources, limit: limit, updatedWithin: updatedWithin, minScore: minScore, verified: verified }),
+      filters: feedNormalize({ categories: categories, sources: sources, limit: limit, updatedWithin: updatedWithin, minScore: minScore, verified: verified, sort: sort }),
       dropped: dropped
     };
   }
@@ -1002,6 +1028,7 @@
     if (n.updatedWithin !== null) out.updatedWithin = String(n.updatedWithin);
     if (n.minScore !== null) out.minScore = scoreText(n.minScore);
     if (n.verified) out.verified = 'true';
+    if (n.sort !== null) out.sort = n.sort;
     return out;
   }
 

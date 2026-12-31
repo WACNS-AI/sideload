@@ -15,12 +15,12 @@
   <meta property="og:description" content="Build a custom repository URL for your installer with the categories, sources and filters you want.">
   <meta property="og:url" content="https://sideload.wacns.com/builder">
   <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
-  <script src="/js/theme-init.js?v=20261221"></script>
+  <script src="/js/theme-init.js?v=20261231"></script>
   <link rel="stylesheet" href="/lib/bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="/shared/css/tokens.css">
-  <link rel="stylesheet" href="/css/site.css?v=20261221">
+  <link rel="stylesheet" href="/css/site.css?v=20261231">
   <link rel="stylesheet" href="/shared/css/dialogs.css">
-  <link rel="stylesheet" href="/css/pages/builder.css?v=20261221">
+  <link rel="stylesheet" href="/css/pages/builder.css?v=20261231">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -112,6 +112,15 @@
                 </select>
               </div>
               <div class="col-12">
+                <label class="form-label fw-semibold" for="b-sort">Sort by</label>
+                <select class="form-select" id="b-sort" name="sort" aria-describedby="b-sort-help">
+                  <option value="">Recently updated</option>
+                  <option value="name">Name (A to Z)</option>
+                  <option value="score">Source quality</option>
+                </select>
+                <div id="b-sort-help" class="form-text">The limit always keeps the most recently updated apps; this sets the order they are listed in.</div>
+              </div>
+              <div class="col-12">
                 <div class="bld-option">
                   <input class="form-check-input bld-check" type="checkbox" id="b-verified" name="verified" value="true">
                   <label class="form-check-label bld-option-label" for="b-verified">Publisher verified only (provenance, not a security check)</label>
@@ -119,7 +128,7 @@
               </div>
               <div class="col-12 bld-reset">
                 <button id="reset-builder" class="btn btn-outline-secondary bld-btn" type="button">Reset all</button>
-                <span id="reset-builder-help" class="form-text bld-reset-help">Clears every filter. The installer stays as it is.</span>
+                <span id="reset-builder-help" class="form-text bld-reset-help">Clears every filter and the sort. The installer stays as it is.</span>
               </div>
             </div>
           </form>
@@ -196,8 +205,8 @@
   <script src="/lib/bootstrap/bootstrap.bundle.min.js"></script>
   <script src="/shared/js/visual-viewport.js"></script>
   <script src="/lib/lucide/lucide.min.js"></script>
-  <script src="/js/api.js?v=20261221"></script>
-  <script src="/js/ui.js?v=20261221"></script>
-  <script src="/js/pages/builder.js?v=20261221"></script>
+  <script src="/js/api.js?v=20261231"></script>
+  <script src="/js/ui.js?v=20261231"></script>
+  <script src="/js/pages/builder.js?v=20261231"></script>
 </body>
 </html>
