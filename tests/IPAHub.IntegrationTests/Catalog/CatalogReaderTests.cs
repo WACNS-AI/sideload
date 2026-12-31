@@ -246,6 +246,20 @@ public sealed class CatalogReaderTests(MySqlFixture db) : IClassFixture<MySqlFix
     }
 
     [MySqlFact]
+    public async Task Texts_that_versions_repeat_are_held_once()
+    {
+        var source = await SourceAsync();
+        var bundle = Unique("shared");
+        await ApplyAsync(source, Listing(bundle, "App", Ver($"https://a.example.com/{bundle}", "1.0", Day(10, 1)) with { MinOS = "15.0" },
+            Ver($"https://a.example.com/{bundle}", "2.0", Day(11, 1)) with { MinOS = "15.0" }));
+
+        var versions = (await SingleAsync(bundle)).Versions;
+
+        Assert.Equal(["15.0", "15.0"], versions.Select(v => v.MinOS));
+        Assert.Same(versions[0].MinOS, versions[1].MinOS);
+    }
+
+    [MySqlFact]
     public async Task A_listing_without_verified_provenance_or_without_a_publisher_verified_source_is_not_verified()
     {
         var publisher = await SourceAsync(TrustState.PublisherVerified);

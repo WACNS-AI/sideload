@@ -53,6 +53,15 @@ public sealed class SystemMetricsTests : IDisposable
         Assert.Equal(limit, l);
     }
 
+    [Theory]
+    [InlineData("anon 700\ninactive_file 300\nactive_file 50\n", 700L)]
+    [InlineData("anon 700\nactive_file 50\n", 1000L)] // the kernel does not say: nothing is taken off
+    [InlineData("inactive_file many\n", 1000L)]
+    [InlineData("inactive_file 5000\n", 1000L)] // read at another moment, larger than the total
+    [InlineData(null, 1000L)]
+    public void File_cache_that_can_be_freed_is_not_counted_as_used(string? stat, long used) =>
+        Assert.Equal((used, 2000L), SystemMetrics.ParseCgroupMemory("1000\n", "2000\n", stat));
+
     private SystemMetrics Create(string procStat, string cgroup, FakeTimeProvider? clock = null) => new(
         Options.Create(new StorageOptions { Root = _dir }),
         Options.Create(new SystemMetricsOptions { ProcStatPath = procStat, CgroupRoot = cgroup, CpuSampleMilliseconds = 10 }),
@@ -64,12 +73,13 @@ public sealed class SystemMetricsTests : IDisposable
         var cg = Path.Combine(_dir, "cgroup");
         Directory.CreateDirectory(cg);
         await File.WriteAllTextAsync(Path.Combine(cg, "memory.current"), "52428800\n");
+        await File.WriteAllTextAsync(Path.Combine(cg, "memory.stat"), "anon 1\ninactive_file 2428800\n");
         await File.WriteAllTextAsync(Path.Combine(cg, "memory.max"), "1073741824\n");
 
         var sample = await Create(Path.Combine(_dir, "no-such-proc-stat"), cg).SampleAsync(CancellationToken.None);
 
         Assert.Null(sample.CpuPercent); // not measurable here: never invented
-        Assert.Equal(52428800L, sample.MemoryUsedBytes);
+        Assert.Equal(50000000L, sample.MemoryUsedBytes);
         Assert.Equal(1073741824L, sample.MemoryLimitBytes);
         Assert.NotNull(sample.DiskTotalBytes);
         Assert.True(sample.DiskFreeBytes <= sample.DiskTotalBytes);

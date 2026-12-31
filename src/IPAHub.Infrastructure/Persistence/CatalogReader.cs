@@ -125,6 +125,28 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
 
         /// <summary>Freshness of this version (the rule of <c>Versions.UpdateKey</c>).</summary>
         public DateTime Freshness => ReleaseDate ?? FirstSeenAt;
+
+        /// <summary>Replaces the short texts that most rows repeat (states, names of the variant, iOS versions) by one
+        /// shared copy each. The database client creates new strings for every row, and the kept rows stay in memory until
+        /// the whole snapshot is built.</summary>
+        public void ShareTexts(Dictionary<string, string> texts)
+        {
+            Bundle = Shared(Bundle);
+            VariantKey = Shared(VariantKey);
+            VariantLabel = Shared(VariantLabel);
+            Modification = Shared(Modification);
+            Provenance = Shared(Provenance);
+            MinOS = MinOS is null ? null : Shared(MinOS);
+            LinkState = Shared(LinkState);
+            LinkRights = Shared(LinkRights);
+            SourceTrust = Shared(SourceTrust);
+            SourceStatus = Shared(SourceStatus);
+            SourceRights = Shared(SourceRights);
+            SourceVisibility = SourceVisibility is null ? null : Shared(SourceVisibility);
+            Eligibility = Shared(Eligibility);
+
+            string Shared(string text) => texts.TryGetValue(text, out var first) ? first : texts[text] = text;
+        }
     }
 
     /// <summary>Display metadata of an application a listing is published under.</summary>
@@ -276,6 +298,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
             : listedUnder.TryGetValue(r.AppId, out var t) ? t : listedUnder[r.AppId] = ApplicationMerges.Resolve(r.AppId, merges);
 
         var listings = new Dictionary<long, ListingState>();
+        var texts = new Dictionary<string, string>(StringComparer.Ordinal);
         await foreach (var r in c.QueryUnbufferedAsync<Row>($"""
                            SELECT a.Id AS AppId, a.CanonicalBundleId AS Bundle, a.MergedIntoId,
                                   v.Id AS VariantId, v.VariantKey, v.Label AS VariantLabel, v.ModificationType AS Modification, v.ProvenanceState AS Provenance,
@@ -309,6 +332,7 @@ public sealed class CatalogReader(Db db, IOptions<CatalogOptions> options, TimeP
                     EnumText.Parse<LinkState>(r.LinkState)))
                 continue;
 
+            r.ShareTexts(texts);
             if (!listings.TryGetValue(r.VariantId, out var listing))
                 listings[r.VariantId] = listing = new ListingState(r, ListedUnder(r), maxVersions);
             if (listing.Target is null) continue;
