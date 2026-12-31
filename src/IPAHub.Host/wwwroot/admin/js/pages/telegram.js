@@ -72,6 +72,7 @@
               { header: 'Last read', className: 'ih-cell-wrap', render: function (c) {
                 return h('div', null, c.scannedAt ? IH.fmtDate(c.scannedAt) : 'Not yet',
                   c.scannedAt && !c.complete ? h('div', { 'class': 'small ih-muted', text: 'Older posts are still being read' }) : null,
+                  !c.scannedAt && !c.errorMessage ? h('div', { 'class': 'small ih-muted', text: 'Its turn comes by itself' }) : null,
                   c.errorMessage ? h('div', { 'class': 'small text-danger', text: c.errorMessage }) : null);
               } },
               { header: 'Actions', className: 'ih-col-actions', render: function (c) {
@@ -126,10 +127,11 @@
         var a = r.account;
         IH.replace(IH.byId('telegram-account'),
           a ? h('div', null,
-            h('p', { 'class': 'mb-1' }, statusBadge(a.readable && !a.problem ? 'success' : 'danger', a.readable ? (a.problem ? 'Problem' : 'Signed in') : 'Not readable'),
+            h('p', { 'class': 'mb-1' }, statusBadge(!a.readable || (a.problem && !a.waiting) ? 'danger' : a.waiting ? 'info' : 'success', a.readable ? (a.waiting ? 'Waiting' : a.problem ? 'Problem' : 'Signed in') : 'Not readable'),
               a.readable ? ' ' + a.displayName + ', since ' : ' Sign in again. Stored ', IH.fmtDate(a.signedInAt)),
             a.phoneHint ? phoneLine(a.phoneHint) : null,
-            a.problem ? h('p', { 'class': 'mb-1 text-danger' }, a.problem + ' Next try: ', IH.fmtDate(a.pausedUntil)) : null)
+            a.waiting ? h('p', { 'class': 'mb-1' }, 'Telegram asked for a break, which is normal with many files. Sideload continues by itself at ', IH.fmtDate(a.pausedUntil), '.')
+              : a.problem ? h('p', { 'class': 'mb-1 text-danger' }, a.problem + ' Next try: ', IH.fmtDate(a.pausedUntil)) : null)
             : h('p', { 'class': 'mb-1', text: 'No account. Channels are not read until one is signed in.' }),
           isOwner ? h('div', { 'class': 'ih-row-actions' },
             IH.button(a ? 'Sign in again…' : 'Sign in…', { icon: 'LogIn', onClick: signIn }),
@@ -141,6 +143,8 @@
           h('p', { 'class': 'mb-1' }, h('strong', { text: 'All channels: ' + places[r.storage][0] + '. ' }), places[r.storage][1]),
           r.storage !== 'Telegram' && !(cloud && cloud.readable) ? h('p', { 'class': 'mb-1 text-danger', text: 'Cloudflare is not set up, so files are kept in Telegram.' }) : null,
           h('p', { 'class': 'mb-1' }, 'In Telegram: ', amount(r.telegramFiles, r.telegramBytes), '. Downloads now: ' + r.activeDownloads + ' of at most ' + r.maxDownloads + '.'),
+          h('p', { 'class': 'mb-1' }, 'Speed: ' + r.pace + ', ' + (r.pauseSeconds > 0 ? 'now ' + Math.round(r.pauseSeconds * 10) / 10 + ' s between two steps' : 'no pause') + '. Waits Telegram asked for in the last 24 hours: ' + r.waits + '. ',
+            h('a', { href: '/admin/settings.html', text: 'Change in Settings' })),
           h('p', { 'class': 'mb-1' }, 'In Cloudflare: ',
             !cloud ? 'not set up.' : !cloud.readable ? [statusBadge('danger', 'Not readable'), ' Enter the keys again.']
               : [amount(r.cloudFiles, r.cloudBytes), ' of at most ', IH.fmtBytes(r.maxCloudBytes), '. Bucket ', h('code', { text: cloud.bucket }), ' at ', h('code', { text: cloud.publicBaseUrl }), '.']),

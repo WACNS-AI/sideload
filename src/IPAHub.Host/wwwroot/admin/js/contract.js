@@ -211,6 +211,7 @@
     telegramJoinResults: Object.freeze(['joined', 'already-joined', 'requested']),
     telegramFileStates: Object.freeze(['waiting', 'unreadable', 'linked', 'stored', 'to-copy', 'not-copied', 'too-large', 'storage-full']),
     telegramStorageModes: Object.freeze(['Telegram', 'Cloudflare', 'Both']),
+    telegramPaces: Object.freeze(['Smart', 'Fixed', 'Rapid']),
     telegramStorageSetting: 'Telegram:Storage',
     telegramSecretMaxLength: 200,
     telegramApiHashPattern: '^[0-9a-f]{32}$',

@@ -96,6 +96,9 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         /// <summary>The private storage channel.</summary>
         public ConcurrentDictionary<int, Post> Kept { get; } = [];
         public int StorageChannels { get; private set; }
+        public int Waits { get; private set; }
+        public bool CopyWaits { get; set; }
+        public List<long> CopiedAt { get; } = [];
         public string? PhoneAtSignIn { get; set; } = "97312345678";
         public string? Phone => "97312345678";
         public bool StorageDeleted { get; set; }
@@ -153,8 +156,16 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         private static TelegramPost Convert(Post p) => new(p.Id, new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(p.Id), p.Text, p.Protected,
             p.Content is null ? null : new TelegramUpload(BitConverter.ToInt64(SHA256.HashData(p.Content)), p.Name!, p.Content.Length, p), p.Links ?? []);
 
-        public Task<IReadOnlyList<TelegramPost>> HistoryAsync(TelegramChannelInfo channel, int before, int after, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<TelegramPost>>(Channel.Where(p => (before == 0 || p.Id < before) && p.Id > after).OrderByDescending(p => p.Id).Take(100).Select(Convert).ToList());
+        /// <summary>Pages of posts until Telegram asks for a wait; negative: never.</summary>
+        public int PagesUntilWait { get; set; } = -1;
+        public List<int> Asked { get; } = [];
+
+        public Task<IReadOnlyList<TelegramPost>> HistoryAsync(TelegramChannelInfo channel, int before, int after, CancellationToken ct)
+        {
+            if (PagesUntilWait-- == 0) throw new TelegramException("telegram_wait", "Telegram asked to wait 29 seconds.", retryAfter: TimeSpan.FromMilliseconds(1));
+            Asked.Add(before);
+            return Task.FromResult<IReadOnlyList<TelegramPost>>(Channel.Where(p => (before == 0 || p.Id < before) && p.Id > after).OrderByDescending(p => p.Id).Take(100).Select(Convert).ToList());
+        }
 
         public Task<IReadOnlyList<TelegramPost>> PostsAsync(TelegramChannelInfo channel, IReadOnlyCollection<int> ids, CancellationToken ct) =>
             Fails is not null ? throw Fails : Task.FromResult<IReadOnlyList<TelegramPost>>((channel.Handle == StorageHandle ? Kept.Values : Channel.AsEnumerable()).Where(p => ids.Contains(p.Id)).Select(Convert).ToList());
@@ -179,6 +190,8 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         public Task<int> CopyAsync(TelegramChannelInfo from, TelegramPost post, TelegramStorage storage, CancellationToken ct)
         {
+            if (CopyWaits) Waits++;
+            CopiedAt.Add(System.Diagnostics.Stopwatch.GetTimestamp());
             var id = Kept.Keys.DefaultIfEmpty(1).Max() + 1;
             Kept[id] = (Post)post.File!.Handle with { Id = id };
             return Task.FromResult(id);
@@ -372,6 +385,50 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         _telegram.Channel.Add(new(++post, "a-3.0.ipa", Ipa("com.example.a", "A", "3.0")));
         await SyncAsync(id);
         Assert.Equal(["a-2.10.ipa", "a-3.0.ipa", "again-2.9.ipa"], InTelegram());
+    }
+
+    [MySqlFact]
+    public async Task A_wait_keeps_the_place_in_a_channel_and_is_not_an_error()
+    {
+        await SetUpAsync();
+        for (var i = 1; i <= 450; i++) _telegram.Channel.Add(new(i, null, null, "chat"));
+        var id = await AddAsync();
+        _telegram.PagesUntilWait = 3;
+        await SyncAsync(id);
+        Assert.Equal([0, 351, 251], _telegram.Asked);
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        var channel = page.GetProperty("channels").EnumerateArray().Single();
+        Assert.Equal((JsonValueKind.Null, false, 1), (channel.GetProperty("errorMessage").ValueKind, channel.GetProperty("complete").GetBoolean(), page.GetProperty("waits").GetInt32()));
+
+        // The next ordinary run goes on: nobody has to ask for it, and nothing is read twice.
+        _telegram.Asked.Clear();
+        await _host.Services.GetRequiredService<TelegramSyncService>().RunAsync(CancellationToken.None);
+        Assert.Equal([0, 151, 51, 1], _telegram.Asked);
+        Assert.True((await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("channels").EnumerateArray().Single().GetProperty("complete").GetBoolean());
+    }
+
+    [MySqlFact]
+    public async Task There_is_a_pause_between_copies()
+    {
+        await SetUpAsync();
+        var options = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue;
+        (options.Pace, options.PauseSeconds) = ("Fixed", 1);
+        _telegram.Channel.Add(new(1, "a.ipa", Ipa("com.example.a", "A", "1.0")));
+        _telegram.Channel.Add(new(2, "b.ipa", Ipa("com.example.b", "B", "1.0")));
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        Assert.Equal(2, _telegram.CopiedAt.Count);
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(_telegram.CopiedAt[0], _telegram.CopiedAt[1]) >= TimeSpan.FromMilliseconds(950));
+
+        // Telegram asks to wait during a copy: Smart is slower from then on, and the page says so.
+        options.Pace = "Smart";
+        _telegram.CopyWaits = true;
+        _telegram.Channel.Add(new(3, "c.ipa", Ipa("com.example.c", "C", "1.0")));
+        await SyncAsync(id);
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(("Smart", 6), (page.GetProperty("pace").GetString(), page.GetProperty("pauseSeconds").GetDouble()));
+        Assert.Equal(1, page.GetProperty("waits").GetInt32());
     }
 
     [MySqlFact]
@@ -659,6 +716,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         await SyncAsync(id);
         var account = (await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("account");
         Assert.Contains("900", account.GetProperty("problem").GetString(), StringComparison.Ordinal);
+        Assert.True(account.GetProperty("waiting").GetBoolean());
         var opened = _telegram.Opened;
         await SyncAsync(id);
         Assert.Equal(opened, _telegram.Opened);

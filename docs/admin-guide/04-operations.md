@@ -623,6 +623,18 @@ Telegram channels can be sources, public and private. Files uploaded to an appro
 
 The files move at the next look at the channels. An old copy is deleted only after the new one is there. Moving from Cloudflare back to Telegram needs the original post: a file whose post is gone stays in Cloudflare.
 
+### Speed
+
+Telegram limits how fast an account may read and copy, and does not say how fast that is. Settings, group Telegram, **Reading and copying speed** decides how long Sideload pauses between two steps: 100 posts, one file read or one file copied. The Telegram page shows the pause now and how often Telegram asked for a wait in the last 24 hours.
+
+| Choice | What happens |
+|---|---|
+| Smart (default) | Starts with 3 seconds. Every 20 steps without trouble it gets a quarter faster, down to **Smart: smallest pause**. When Telegram asks to wait, the pause doubles, up to 2 minutes, and Smart is slow to try the pace that led to it again. |
+| Fixed | Always the seconds in **Fixed: pause**. |
+| Rapid | No pause. Good for one small channel; with a large one Telegram is more likely to limit the account. |
+
+When Telegram asks to wait, Sideload always does, at every speed, and then continues by itself where it stopped. The page says **Waiting** and until when. A wait of more than 20 seconds also stops downloads streamed from Telegram for that time.
+
 ### Add a channel
 
 1. **Add channel**, with an address such as `https://t.me/name`. It waits for approval.
