@@ -138,7 +138,7 @@ It shares its logic with the GitHub adapter (`ReleaseListAdapter`); only the fie
 | `released_at`, else `created_at` | `ReleaseDate` |
 | `description` | `Changelog` |
 | first of `assets.links` whose address (`url`, else `direct_asset_url`, else the link's `name`) ends in `.ipa`, is https and matches `assetPattern` if set | `DownloadUrl` |
-| without such a link: a Markdown link in `description` to an `.ipa` upload of the project itself (`/uploads/...`) | `DownloadUrl` |
+| without such a link: a Markdown link in `description` to an `.ipa` upload of the project itself (`/uploads/...`, or `/-/project/{id}/uploads/...` when the source address has the same project ID) | `DownloadUrl` |
 | `_links.self` of the newest listed release | `RawJson` |
 
 GitLab states no size, checksum or prerelease flag, so size and SHA-256 stay unknown and there is no `beta` variant. The

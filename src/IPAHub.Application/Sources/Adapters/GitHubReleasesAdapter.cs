@@ -33,7 +33,7 @@ public sealed class GitHubReleasesAdapter : ReleaseListAdapter
     protected override bool IsPrerelease(JsonElement release) => JsonRead.Bool(release, "prerelease") == true;
     protected override string? RawFields(JsonElement release) => JsonRead.Subset(release, ["html_url"]);
 
-    protected override IEnumerable<ReleaseFile> Files(JsonElement release)
+    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context)
     {
         foreach (var a in JsonRead.Array(release, "assets").Take(500))
         {

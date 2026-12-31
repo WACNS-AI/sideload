@@ -29,7 +29,7 @@ public abstract class ReleaseListAdapter : ISourceAdapter
     protected abstract bool IsUnpublished(JsonElement release);
     protected virtual bool IsPrerelease(JsonElement release) => false;
     /// <summary>The release's usable .ipa files in the service's order.</summary>
-    protected abstract IEnumerable<ReleaseFile> Files(JsonElement release);
+    protected abstract IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context);
     protected abstract string? RawFields(JsonElement release);
 
     /// <summary>An array whose sampled objects all have the service's release shape scores 90 (60 when
@@ -109,7 +109,7 @@ public abstract class ReleaseListAdapter : ISourceAdapter
                 continue;
             }
 
-            var asset = PickAsset(rel, context.AssetPattern, path, issues);
+            var asset = PickAsset(rel, context, path, issues);
             if (asset is null)
             {
                 withoutIpa++;
@@ -163,11 +163,14 @@ public abstract class ReleaseListAdapter : ISourceAdapter
 
     protected static bool IsIpa(string? name) => name is not null && name.EndsWith(".ipa", StringComparison.OrdinalIgnoreCase);
 
+    protected static bool Matches(ReleaseFile file, AdapterContext context) =>
+        context.AssetPattern is not { } pattern || AdapterSupport.WildcardMatch(file.Name, pattern);
+
     /// <summary>The release's .ipa file: the first (in the service's order) whose name matches the source's asset pattern,
     /// or the first .ipa when no pattern is set. Several candidates are reported, never merged or guessed between.</summary>
-    private ReleaseFile? PickAsset(JsonElement rel, string? pattern, string path, ParseIssueCollector issues)
+    private ReleaseFile? PickAsset(JsonElement rel, AdapterContext context, string path, ParseIssueCollector issues)
     {
-        var candidates = Files(rel).Where(f => pattern is null || AdapterSupport.WildcardMatch(f.Name, pattern)).ToList();
+        var candidates = Files(rel, context).Where(f => Matches(f, context)).ToList();
         if (candidates.Count > 1)
             issues.Add(path, "multiple_ipa_assets", $"{candidates.Count} .ipa assets; used the first. Set 'assetPattern' to choose.");
         return candidates.FirstOrDefault();

@@ -32,7 +32,7 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
     protected override string? RawFields(JsonElement release) =>
         JsonRead.Prop(release, "_links") is { ValueKind: JsonValueKind.Object } links ? JsonRead.Subset(links, ["self"]) : null;
 
-    protected override IEnumerable<ReleaseFile> Files(JsonElement release)
+    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context)
     {
         var found = false;
         if (JsonRead.Prop(release, "assets") is { ValueKind: JsonValueKind.Object } assets)
@@ -46,18 +46,21 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
                 var name = JsonRead.Str(link, 300, "name");
                 var file = FileName(url) is { } u && IsIpa(u) ? (u, url) : FileName(direct) is { } d && IsIpa(d) ? (d, direct) : (name, url ?? direct);
                 if (!IsIpa(file.Item1) || file.Item2 is null) continue;
-                found = true;
-                yield return new ReleaseFile(file.Item1!, file.Item2);
+                var linked = new ReleaseFile(file.Item1!, file.Item2);
+                found |= Matches(linked, context);
+                yield return linked;
             }
         }
 
         if (found) yield break;
-        foreach (var upload in Uploads(release)) yield return upload;
+        foreach (var upload in Uploads(release, context.SourceUrl)) yield return upload;
     }
 
     /// <summary>Markdown links to .ipa uploads in the notes: <c>[App.ipa](/uploads/{hash}/App.ipa)</c>, or the same as a
-    /// full address on the project's own host. Links to other sites are not files of this release.</summary>
-    private static IEnumerable<ReleaseFile> Uploads(JsonElement release)
+    /// full address of the same project. GitLab also writes that address with the project's number, which the release does
+    /// not state, so it must equal the number in the source's own address. Links to anything else are not files of this
+    /// release.</summary>
+    private static IEnumerable<ReleaseFile> Uploads(JsonElement release, string? sourceUrl)
     {
         if (JsonRead.Prop(release, "_links") is not { ValueKind: JsonValueKind.Object } links ||
             JsonRead.Url(links, "self") is not { } self ||
@@ -66,7 +69,7 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
             prop.GetString() is not { } notes) yield break;
 
         var project = self[..end];
-        var origin = new Uri(self).GetLeftPart(UriPartial.Authority);
+        var numbered = ProjectId(sourceUrl) is { } id ? $"{new Uri(self).GetLeftPart(UriPartial.Authority)}/-/project/{id}/uploads/" : null;
         var at = 0;
         for (var scanned = 0; scanned < 500 && (at = notes.IndexOf("](", at, StringComparison.Ordinal)) >= 0; scanned++)
         {
@@ -76,10 +79,20 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
             var target = notes[at..close];
             var url = target.StartsWith("/uploads/", StringComparison.Ordinal) ? project + target
                 : target.StartsWith(project + "/uploads/", StringComparison.Ordinal) ||
-                  (target.StartsWith(origin + "/-/project/", StringComparison.Ordinal) && target.Contains("/uploads/", StringComparison.Ordinal)) ? target
+                  (numbered is not null && target.StartsWith(numbered, StringComparison.Ordinal)) ? target
                 : null;
             if (JsonRead.UrlValue(url) is { } ok && FileName(ok) is { } name && IsIpa(name)) yield return new ReleaseFile(name, ok);
         }
+    }
+
+    /// <summary>The number in <c>.../projects/{number}/releases</c>, or null when the address names the project another way.</summary>
+    private static string? ProjectId(string? sourceUrl)
+    {
+        if (sourceUrl is null || !Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri)) return null;
+        var at = Array.IndexOf(uri.Segments, "projects/");
+        if (at < 0 || at + 1 >= uri.Segments.Length) return null;
+        var id = uri.Segments[at + 1].TrimEnd('/');
+        return id.Length > 0 && id.All(char.IsAsciiDigit) ? id : null;
     }
 
     private static string? FileName(string? url) =>
