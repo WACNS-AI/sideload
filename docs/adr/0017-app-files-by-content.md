@@ -18,7 +18,7 @@ without a trace. On 2026-12-31 nearly all of 17,324 such sources depended on a n
 - Another source of the same project that lists an app keeps it, so sources never list each other's apps.
 - An app other than the source's own is held (`Quarantined`) when its file is an App Store copy or contains a tweak, when
   the file is made for another device (Apple TV, Apple Watch, Vision Pro), when
-  its name is that of a well-known or modified app, when another project already lists its bundle ID, or when the App Store
+  its name is that of a well-known or modified app, when another owner's project already lists its bundle ID, or when the App Store
   has an app with that bundle ID. The last two are not asked when the bundle ID has the prefix of the source's own app. Until
   the App Store has answered, the app is not listed. An administrator approves or rejects it; the decision always wins.
 - A listed file that is held or rejected later is withdrawn at once, without the days a removed listing stays.

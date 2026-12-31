@@ -321,7 +321,8 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         if (AppDoubts.SameDeveloper(own, bundle)) return (AppFileState.Listed, null);
         await using (var c = await db.OpenAsync(ct))
         {
-            // A list that points to this very project's files confirms the project instead.
+            // Links to files of the same owner's projects say nothing against it. One other link is enough: a list that points to
+            // a copy must not make the copy the app's project.
             var links = (await c.QueryAsync<(long SourceId, string Url)>(new CommandDefinition("""
                 SELECT l.SourceId, l.Url
                 FROM Applications a
@@ -331,9 +332,10 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
                 WHERE a.CanonicalBundleId = @bundle AND l.SourceId NOT IN @project
                 LIMIT 500
                 """, new { bundle, project = siblings.Select(s => s.Id).Append(source.Id).ToList() }, cancellationToken: ct))).ToList();
-            var files = FilePrefix(source.CanonicalUrl);
-            if (links.Count > 0 && (files is null || !links.Any(l => l.Url.StartsWith(files, StringComparison.OrdinalIgnoreCase))))
-                return (AppFileState.Quarantined, $"Source {links[0].SourceId} already lists an app with this ID from another place.");
+            var owner = OwnerFiles(source.CanonicalUrl);
+            var elsewhere = links.Where(l => owner is null || !l.Url.Contains(owner, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (elsewhere.Count > 0)
+                return (AppFileState.Quarantined, $"Source {elsewhere[0].SourceId} already lists an app with this ID from another place.");
         }
 
         var answer = await fetcher.GetAsync(new FetchRequest($"https://itunes.apple.com/lookup?bundleId={Uri.EscapeDataString(bundle)}", null, null,
@@ -356,11 +358,11 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
     /// <summary><c>https://api.github.com/repos/o/r</c>: what the addresses of all sources of a project begin with.</summary>
     internal static string? ProjectPrefix(string url) => url.LastIndexOf("/releases", StringComparison.OrdinalIgnoreCase) is > 0 and var at ? url[..at] : null;
 
-    /// <summary>What the addresses of a GitHub project's files begin with.</summary>
-    internal static string? FilePrefix(string url)
+    /// <summary>What the addresses of the files of a GitHub project's owner contain, also behind a download proxy.</summary>
+    internal static string? OwnerFiles(string url)
     {
         const string api = "https://api.github.com/repos/";
-        return ProjectPrefix(url) is { } p && p.StartsWith(api, StringComparison.OrdinalIgnoreCase) ? $"https://github.com/{p[api.Length..]}/" : null;
+        return ProjectPrefix(url) is { } p && p.StartsWith(api, StringComparison.OrdinalIgnoreCase) ? $"https://github.com/{p[api.Length..].Split('/')[0]}/" : null;
     }
 
     private static string Like(string text) => text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("%", "\\%", StringComparison.Ordinal)
