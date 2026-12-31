@@ -19,7 +19,8 @@ namespace IPAHub.IntegrationTests.Security;
 /// </summary>
 public sealed class ApiKeyScopePolicyTests
 {
-    private static readonly string[] AllPolicies = [Policies.AdminRead, Policies.Operate, Policies.Moderate, Policies.Publish, Policies.Owner];
+    private static readonly string[] AllPolicies = [Policies.AdminRead, Policies.Operate, Policies.Moderate, Policies.Publish, Policies.Settings,
+        Policies.Owner];
 
     private static async Task<HashSet<string>> GrantedAsync(ClaimsPrincipal principal)
     {
@@ -51,6 +52,7 @@ public sealed class ApiKeyScopePolicyTests
     [InlineData("admin.operate", "admin.read admin.operate")]
     [InlineData("admin.moderate", "admin.read admin.moderate")]
     [InlineData("admin.publish", "admin.read admin.publish")]
+    [InlineData("admin.settings", "admin.read admin.settings")]
     [InlineData("quota.high", "")]
     [InlineData("admin.operate admin.publish", "admin.read admin.operate admin.publish")]
     [InlineData("quota.high admin.read admin.operate admin.moderate admin.publish", "admin.read admin.operate admin.moderate admin.publish")]

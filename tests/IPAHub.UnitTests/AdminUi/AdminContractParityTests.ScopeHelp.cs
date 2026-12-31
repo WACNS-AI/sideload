@@ -11,9 +11,10 @@ namespace IPAHub.UnitTests.AdminUi;
 public partial class AdminContractParityTests
 {
     private static readonly string[] AdminScopes =
-        [ApiKeyScopeNames.AdminRead, ApiKeyScopeNames.AdminOperate, ApiKeyScopeNames.AdminModerate, ApiKeyScopeNames.AdminPublish];
+        [ApiKeyScopeNames.AdminRead, ApiKeyScopeNames.AdminOperate, ApiKeyScopeNames.AdminModerate, ApiKeyScopeNames.AdminPublish,
+            ApiKeyScopeNames.AdminSettings];
 
-    private static readonly string[] AdminPolicyNames = ["admin.read", "admin.operate", "admin.moderate", "admin.publish", "admin.owner"];
+    private static readonly string[] AdminPolicyNames = ["admin.read", "admin.operate", "admin.moderate", "admin.publish", "admin.settings", "admin.owner"];
 
     [Fact]
     public void Every_admin_scope_grants_exactly_itself_and_read_and_never_owner()
@@ -47,7 +48,7 @@ public partial class AdminContractParityTests
         Assert.DoesNotContain("operat", help[ApiKeyScopeNames.AdminPublish], StringComparison.OrdinalIgnoreCase);
         Assert.Contains("No admin access", help[ApiKeyScopeNames.QuotaHigh], StringComparison.Ordinal);
         Assert.Contains("Read-only admin access", help[ApiKeyScopeNames.AdminRead], StringComparison.Ordinal);
-        foreach (var scope in new[] { ApiKeyScopeNames.AdminOperate, ApiKeyScopeNames.AdminModerate, ApiKeyScopeNames.AdminPublish })
+        foreach (var scope in new[] { ApiKeyScopeNames.AdminOperate, ApiKeyScopeNames.AdminModerate, ApiKeyScopeNames.AdminPublish, ApiKeyScopeNames.AdminSettings })
             Assert.EndsWith("plus read-only admin access.", help[scope], StringComparison.Ordinal);
     }
 

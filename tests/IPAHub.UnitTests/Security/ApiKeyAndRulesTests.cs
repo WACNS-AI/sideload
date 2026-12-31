@@ -60,7 +60,11 @@ public sealed class ApiKeyFormatTests
     [InlineData("admin.publish", "admin.publish", true)]
     [InlineData("admin.publish", "admin.operate", false)]
     [InlineData("admin.publish", "admin.moderate", false)]
-    [InlineData("admin.owner", "quota.high admin.read admin.operate admin.moderate admin.publish", false)]
+    [InlineData("admin.read", "admin.settings", true)]
+    [InlineData("admin.settings", "admin.settings", true)]
+    [InlineData("admin.settings", "admin.read admin.operate admin.moderate admin.publish", false)]
+    [InlineData("admin.operate", "admin.settings", false)]
+    [InlineData("admin.owner", "quota.high admin.read admin.operate admin.moderate admin.publish admin.settings", false)]
     [InlineData("admin.owner", "admin.owner", false)]
     [InlineData("something.else", "admin.publish", false)]
     public void Each_scope_grants_only_its_own_capability(string policy, string scopes, bool granted)

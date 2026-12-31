@@ -168,10 +168,10 @@ public static class HostSettingDefinitions
         Int<WorkerOptions>(WorkerOptions.Section, o => o.OutcomeRetryMilliseconds, WorkerGroup, "Result retry delay (ms)",
             "Milliseconds before a job result is written again after a database error; doubles with each retry.", 1, 60_000),
         Seconds<SecurityOptions>(SecurityOptions.Section, o => o.ApiKeyTouchSeconds, "Security", "API key last-used update interval",
-            "Fewest seconds between two updates of an API key's last-used time.", 1, 86_400),
+            "Fewest seconds between two updates of an API key's last-used time.", 1, 86_400) with { OwnerOnly = true },
         Text<SecurityOptions>(SecurityOptions.Section, o => o.TotpIssuer, "Security", "Authenticator app issuer",
             "Name shown in authenticator apps for new two-factor sign-in enrollments. Existing enrollments keep the old name.", 100,
-            required: true, v => v.Contains(':', StringComparison.Ordinal) ? "The issuer must not contain a colon." : null),
+            required: true, v => v.Contains(':', StringComparison.Ordinal) ? "The issuer must not contain a colon." : null) with { OwnerOnly = true },
     ];
 }
 

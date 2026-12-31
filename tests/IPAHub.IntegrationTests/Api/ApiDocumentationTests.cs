@@ -129,7 +129,10 @@ public sealed class ApiDocumentationTests(ApiDocumentationTests.DocumentFixture 
         Assert.Contains(ApiDocs.BearerScheme, Schemes(create));
         Assert.Contains("admin.operate scope", Text(create, "description"), StringComparison.Ordinal);
         Assert.Contains(ApiDocs.BearerScheme, Schemes(fx.Operation("get", "/api/v1/admin/sources")));
-        Assert.Equal([ApiDocs.SessionScheme], Schemes(fx.Operation("put", "/api/v1/admin/settings")));
+        var settings = fx.Operation("put", "/api/v1/admin/settings");
+        Assert.Contains(ApiDocs.BearerScheme, Schemes(settings));
+        Assert.Contains("admin.settings scope", Text(settings, "description"), StringComparison.Ordinal);
+        Assert.Equal([ApiDocs.SessionScheme], Schemes(fx.Operation("post", "/api/v1/admin/system/restart")));
         Assert.Equal([ApiDocs.SessionScheme], Schemes(fx.Operation("post", "/api/v1/admin/apikeys")));
         Assert.Equal([ApiDocs.SessionScheme], Schemes(fx.Operation("post", "/api/v1/auth/password")));
 

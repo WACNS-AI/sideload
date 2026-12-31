@@ -535,7 +535,7 @@ The table lists every key, including revoked ones.
 
 #### Scopes
 
-A key has no roles and never gets Owner-only actions, so no key can manage users, keys, settings or notification
+A key has no roles and never gets Owner-only actions, so no key can manage users, keys or notification
 channels, accept a shrink or restart Sideload. Each admin scope grants **its own area plus read-only access to the admin views**, and nothing more.
 
 | Scope | Help text in the dialog | What the server allows |
@@ -545,6 +545,7 @@ channels, accept a shrink or restart Sideload. Each admin scope grants **its own
 | `admin.operate` | Sources, discovery, jobs and incidents, plus read-only admin access. | Read, plus the operate actions for sources, discovery, jobs and incidents. |
 | `admin.moderate` | Catalog moderation and reports, plus read-only admin access. | Read, plus catalog moderation and reports. |
 | `admin.publish` | Generate, roll back and resume publications, plus read-only admin access. | Read, plus generating, rolling back and unpinning (resuming) publications. It does not include `admin.operate`. |
+| `admin.settings` | Change settings, except those for sign-in, API keys and the shrink check, plus read-only admin access. | Read, plus saving and resetting settings, except those marked **Not by API key** on the Settings page. No restart. |
 
 **Points to know**
 
@@ -552,6 +553,7 @@ channels, accept a shrink or restart Sideload. Each admin scope grants **its own
   `admin.operate` as well if the program needs both.
 - A key with `admin.operate` cannot do moderation, even though a user with the Operator role can. To give a key
   everything an Operator can do, tick `admin.operate`, `admin.moderate` and `admin.publish`.
+- The scopes of a key cannot be changed later. To add one, create a new key and revoke the old one.
 - A key works only while the Owner who created it is **enabled and still an Owner**. It starts working again if that
   changes back.
 
