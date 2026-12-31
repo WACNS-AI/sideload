@@ -64,7 +64,7 @@ those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-a
 |---|---|
 | **Owner** | See every value, save, reset to default, and restart Sideload. |
 | **Operator**, **Moderator**, **Auditor** | See every value, read-only. The page shows the note "Only owners can change settings or restart Sideload. You can view every value." In place of the input and buttons, each setting shows **Current value:**. |
-| API keys | A key with any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) can read the settings through the admin API. No API key can save, reset or restart, whatever its scopes. |
+| API keys | A key with any admin scope (`admin.read`, `admin.operate`, `admin.moderate`, `admin.publish` or `admin.settings`) can read the settings through the admin API. Only a key with `admin.settings` can save and reset them, except the five marked **Not by API key**: the two in the group Security, **Suspicious shrink threshold** and the two **Auto-accept a shrink after** settings. No API key can restart Sideload, so a setting marked **Applies after restart** that a key saves waits for the next restart. |
 
 The server enforces these rules whatever the browser shows.
 

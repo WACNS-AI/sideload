@@ -54,16 +54,17 @@ public static class ApiKeyScopes
     public const string AdminOperate = "admin.operate";
     public const string AdminModerate = "admin.moderate";
     public const string AdminPublish = "admin.publish";
+    public const string AdminSettings = "admin.settings";
 
-    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish];
+    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish, AdminSettings];
 
     /// <summary>The scopes that open the admin API. Each one also allows read-only admin access.</summary>
-    public static readonly IReadOnlyList<string> Admin = [AdminRead, AdminOperate, AdminModerate, AdminPublish];
+    public static readonly IReadOnlyList<string> Admin = [AdminRead, AdminOperate, AdminModerate, AdminPublish, AdminSettings];
 
     /// <summary>
     /// Whether a key with <paramref name="scopes"/> satisfies the admin policy named <paramref name="policy"/>:
-    /// <c>admin.read</c> by any admin scope, <c>admin.operate</c>/<c>admin.moderate</c>/<c>admin.publish</c> only by the
-    /// scope of the same name, anything else (including <c>admin.owner</c>) never.
+    /// <c>admin.read</c> by any admin scope, <c>admin.operate</c>/<c>admin.moderate</c>/<c>admin.publish</c>/<c>admin.settings</c>
+    /// only by the scope of the same name, anything else (including <c>admin.owner</c>) never.
     /// </summary>
     public static bool Grants(IEnumerable<string> scopes, string policy)
     {
@@ -71,7 +72,7 @@ public static class ApiKeyScopes
         return policy switch
         {
             AdminRead => held.Count > 0,
-            AdminOperate or AdminModerate or AdminPublish => held.Contains(policy, StringComparer.Ordinal),
+            AdminOperate or AdminModerate or AdminPublish or AdminSettings => held.Contains(policy, StringComparer.Ordinal),
             _ => false,
         };
     }

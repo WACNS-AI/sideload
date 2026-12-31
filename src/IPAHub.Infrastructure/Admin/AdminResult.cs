@@ -9,6 +9,7 @@ public enum AdminStatus
     Invalid,
     NotFound,
     Conflict,
+    Forbidden,
 }
 
 /// <summary>Outcome of an admin use case. The host maps it to 200/400/404/409 problem details (spec §12).</summary>

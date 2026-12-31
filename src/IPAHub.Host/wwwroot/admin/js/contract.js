@@ -181,13 +181,14 @@
     /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. A key is authorized by its scopes alone (ApiKeyScopes.Grants): every
        admin scope allows read-only admin access, each other admin scope allows only its own actions, scopes never include
        one another, keys carry no roles and no key can do an Owner-only action. */
-    apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish']),
+    apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish', 'admin.settings']),
     apiKeyScopeHelp: freezeMap({
       'quota.high': 'Higher rate limits on the public API. No admin access.',
       'admin.read': 'Read-only admin access. No changes.',
       'admin.operate': 'Sources, discovery, jobs and incidents, plus read-only admin access.',
       'admin.moderate': 'Catalog moderation and reports, plus read-only admin access.',
-      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.'
+      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.',
+      'admin.settings': 'Change settings, except those for sign-in, API keys and the shrink check, plus read-only admin access.'
     }),
 
     /* Outbound proxies (src/IPAHub.Contracts/ProxyContracts.cs). Reading is admin.read; every change is Owner only. A

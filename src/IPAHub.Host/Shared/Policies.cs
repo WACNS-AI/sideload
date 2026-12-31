@@ -23,7 +23,10 @@ public static class Policies
     public const string Moderate = "admin.moderate";
     /// <summary>Publication generate/rollback (deployment-like actions).</summary>
     public const string Publish = "admin.publish";
-    /// <summary>Users, roles, API keys, settings, backup restore.</summary>
+    /// <summary>Saving and resetting settings: an Owner, or an API key with the scope of this name. A key cannot change a
+    /// setting marked <c>OwnerOnly</c> (<see cref="IsOwner"/>, ADR 0018).</summary>
+    public const string Settings = "admin.settings";
+    /// <summary>Users, roles, API keys, owner-only settings, restart, stored secrets.</summary>
     public const string Owner = "admin.owner";
 
     public static void Configure(AuthorizationOptions o)
@@ -32,6 +35,7 @@ public static class Policies
         Add(o, Operate, Role.Operator);
         Add(o, Moderate, Role.Moderator, Role.Operator);
         Add(o, Publish, Role.Operator);
+        Add(o, Settings);
         Add(o, Owner);
     }
 
@@ -40,6 +44,9 @@ public static class Policies
         var allowed = roles.Append(Role.Owner).Select(r => r.ToString()).Distinct(StringComparer.Ordinal).ToArray();
         o.AddPolicy(name, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => Allows(ctx.User, name, allowed)));
     }
+
+    /// <summary>True for a signed-in Owner, never for an API key.</summary>
+    public static bool IsOwner(ClaimsPrincipal user) => Allows(user, Owner, [nameof(Role.Owner)]);
 
     /// <summary>True when some authenticated identity of <paramref name="user"/> satisfies the policy: an API key
     /// identity by scope, any other identity by holding one of <paramref name="allowedRoles"/>.</summary>
