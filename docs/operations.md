@@ -35,6 +35,10 @@ The app's limit was 768 MiB until 2026-12-30. That day, with about 14,400 listin
 (805 of 805 MB) and the process restarted in the middle of a publication; the retry five minutes later succeeded, again
 at the limit. The publisher holds every published listing in memory while it writes the files, so its need grows with
 the catalog. Not measured: the peak at 50,000 listings.
+The "Memory used" figure on the Overview page counted the cache of written files until 2026-12-31, so the readings at the
+limit above and later ones near 3 GiB overstate what the app needed. One publication of 20,621 listings writes 916 MB of
+files. The app's own peak has not been measured; the restart during a publication was real.
+Since 2026-12-31 the live server runs with `APP_MEMORY_LIMIT` = `5g` (the owner's decision).
 The GitHub variable `APP_MEMORY_LIMIT` (`1g` to `6g`) changes the limit at the next deploy, without a code change.
 
 The other projects' own limits, as written in their compose files (their business; listed only to show the server is

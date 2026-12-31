@@ -125,7 +125,7 @@ A tile with a red alert style needs attention.
 | Tile | What it shows | Link | Notes |
 |---|---|---|---|
 | "CPU" | CPU use in percent, with a bar from 0 to 100. | none | Measured for the whole machine, so other programs on the same machine count too. A dash where the server cannot read CPU figures. |
-| "Memory used" | Memory in use, with a bar and "of X limit" below. | none | The container's own figures when the server can read them; otherwise the Sideload process's figures. A dash when it cannot be measured. |
+| "Memory used" | Memory in use, with a bar and "of X limit" below. | none | The container's own figures when the server can read them, without the file cache that the system frees when needed; otherwise the Sideload process's figures. A dash when it cannot be measured. |
 | "Disk free" | Free space, with a bar of used space and "of X total" below. | none | Only the disk that holds Sideload's stored files, not the database or backup disks. |
 | "Publication age" | Time since the current publication finished, with "since the current publication" below. Shows "No current publication" when there is none. | "Publications" | A large age alone does not mean a fault. Sideload publishes only after something changes, and not at all while a rollback pin is held. |
 | "Queue depth" | Number of jobs in the Pending state, with "jobs due now" below. | "Jobs" (opens Jobs filtered to Pending) | **The label is misleading.** The count includes every pending job, including jobs scheduled for later, such as each source's next poll. A large number is normal. |
