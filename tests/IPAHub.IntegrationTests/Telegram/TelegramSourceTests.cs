@@ -96,6 +96,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         /// <summary>The private storage channel.</summary>
         public ConcurrentDictionary<int, Post> Kept { get; } = [];
         public int StorageChannels { get; private set; }
+        public List<long> CopiedAt { get; } = [];
         public string? PhoneAtSignIn { get; set; } = "97312345678";
         public string? Phone => "97312345678";
         public bool StorageDeleted { get; set; }
@@ -179,6 +180,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         public Task<int> CopyAsync(TelegramChannelInfo from, TelegramPost post, TelegramStorage storage, CancellationToken ct)
         {
+            CopiedAt.Add(System.Diagnostics.Stopwatch.GetTimestamp());
             var id = Kept.Keys.DefaultIfEmpty(1).Max() + 1;
             Kept[id] = (Post)post.File!.Handle with { Id = id };
             return Task.FromResult(id);
@@ -372,6 +374,20 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         _telegram.Channel.Add(new(++post, "a-3.0.ipa", Ipa("com.example.a", "A", "3.0")));
         await SyncAsync(id);
         Assert.Equal(["a-2.10.ipa", "a-3.0.ipa", "again-2.9.ipa"], InTelegram());
+    }
+
+    [MySqlFact]
+    public async Task There_is_a_pause_between_copies()
+    {
+        await SetUpAsync();
+        _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue.CopyPauseSeconds = 1;
+        _telegram.Channel.Add(new(1, "a.ipa", Ipa("com.example.a", "A", "1.0")));
+        _telegram.Channel.Add(new(2, "b.ipa", Ipa("com.example.b", "B", "1.0")));
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        Assert.Equal(2, _telegram.CopiedAt.Count);
+        Assert.True(System.Diagnostics.Stopwatch.GetElapsedTime(_telegram.CopiedAt[0], _telegram.CopiedAt[1]) >= TimeSpan.FromMilliseconds(950));
     }
 
     [MySqlFact]

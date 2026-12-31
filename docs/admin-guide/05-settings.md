@@ -39,7 +39,7 @@ Each setting is marked one of two ways:
 
 | Marking | Meaning |
 |---|---|
-| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 84 settings work this way. |
+| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 85 settings work this way. |
 | No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (six) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
 
 While at least one saved "after restart" value is not yet in use, the page shows a **Restart pending** badge on
@@ -394,7 +394,7 @@ proxy only the attempts and rest settings matter, for GitHub tokens.
 | Checks at once | `Proxies:CheckParallel` | 10 | 1 to 50 | Live | Proxy checks running at the same time. |
 | Most proxies in the list | `Proxies:MaxProxies` | 50 | 1 to 1,000 | Live | Most proxies stored. An import stops checking once the list is full. |
 
-#### Telegram (6)
+#### Telegram (7)
 
 The account, the Cloudflare bucket and the channels are managed on the **Telegram** page ([section 4](04-operations.md#telegram)).
 
@@ -403,6 +403,7 @@ The account, the Cloudflare bucket and the channels are managed on the **Telegra
 | Where files are kept | `Telegram:Storage` | Telegram | Telegram, Cloudflare, Both | Live | Where the files of approved channels are kept, unless a channel has its own choice. Links stay the same. |
 | Time between looks at a channel (minutes) | `Telegram:ScanMinutes` | 15 | 5 to 1,440 | Live | Minutes between two looks at the same channel. |
 | Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Highest versions of each app whose uploaded files are stored, whatever was posted last. Older copies are deleted. |
+| Pause between copies (seconds) | `Telegram:CopyPauseSeconds` | 3 | 0 to 60 | Live | Seconds between two copied files. A pause lowers the risk that Telegram limits the account. 0 means no pause. |
 | Largest file (MB) | `Telegram:MaxFileMegabytes` | 2,048 | 10 to 4,096 | Live | Larger files are not copied. |
 | Downloads at once | `Telegram:MaxDownloads` | 8 | 1 to 100 | Live | Most files streamed from Telegram at the same time. One visitor gets at most half of them. |
 | Most space in Cloudflare (GB) | `Telegram:MaxCloudGigabytes` | 100 | 1 to 10,000 | Live | Nothing more is copied to Cloudflare beyond it, so it also caps the bill. |

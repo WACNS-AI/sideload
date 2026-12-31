@@ -14,6 +14,8 @@ public sealed class TelegramOptions
     public int ScanMinutes { get; set; } = 15;
     /// <summary>Highest versions of an app that are kept, whatever was posted last; older copies are deleted.</summary>
     public int KeepVersions { get; set; } = 3;
+    /// <summary>Seconds between two copied files, so that the account does not look like a machine that empties channels. 0: none.</summary>
+    public int CopyPauseSeconds { get; set; } = 3;
     public int MaxFileMegabytes { get; set; } = 2048;
     /// <summary>Downloads streamed at the same time, for all visitors together.</summary>
     public int MaxDownloads { get; set; } = 8;

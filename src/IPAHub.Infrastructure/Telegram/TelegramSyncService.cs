@@ -419,6 +419,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
         var tried = new HashSet<(long, bool)>();
         while (watch.Elapsed < Budget)
         {
+            if (tried.Count > 0) await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, options.CurrentValue.CopyPauseSeconds)), clock, ct);
             // Asked again before each file: a source can be put away in the meantime.
             var channels = await store.ChannelsAsync(ct);
             if ((await ToCopyAsync(channels, ct)).FirstOrDefault(c => !tried.Contains((c.File.Id, c.ToCloud))) is not { } copy) return;
