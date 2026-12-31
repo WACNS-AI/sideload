@@ -355,4 +355,31 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         Assert.Equal(["B-ios.ipa"], await Links(id));
         Assert.Contains("Apple TV", (await Records(id))["v1/C-tv.ipa"].Reason);
     }
+
+    [MySqlFact]
+    public async Task A_copy_of_another_projects_app_is_held_although_a_list_points_to_the_copy()
+    {
+        var list = await AdminTestData.SourceAsync(db.Db);
+        async Task Offered(string bundle, params string[] urls)
+        {
+            var variant = await AdminTestData.VariantAsync(db.Db, await AdminTestData.AppAsync(db.Db, bundle), "x");
+            foreach (var url in urls)
+            {
+                var (_, link) = await AdminTestData.ObservationAsync(db.Db, variant, list, url.GetHashCode().ToString(System.Globalization.CultureInfo.InvariantCulture));
+                await using var c = await db.Db.OpenAsync(CancellationToken.None);
+                await c.ExecuteAsync("UPDATE DownloadLinks SET Url = @url, UrlHash = @hash WHERE Id = @link", new { url, hash = UrlCanonicalizer.Hash(url), link });
+            }
+        }
+
+        var copied = "com.v" + Guid.NewGuid().ToString("N")[..10] + ".copied";
+        var known = "com.v" + Guid.NewGuid().ToString("N")[..10] + ".known";
+        await Offered(copied, Url("v0", "Copied.ipa"), "https://github.com/official/copied/releases/download/v1/Copied.ipa");
+        await Offered(known, "https://proxy.example/" + Url("v0", "Known.ipa"), $"https://github.com/{_repo.Split('/')[0]}/second/releases/download/v1/Known.ipa");
+
+        var id = await AddSource("/latest", _vendor + ".app", "My App", "App.ipa");
+        Serve("/latest", Release("v1", ("App.ipa", Ipa(_vendor + ".app", "App")), ("Copied.ipa", Ipa(copied, "Copied")), ("Known.ipa", Ipa(known, "Known"))));
+        await Fetch(id);
+        Assert.Equal(["App.ipa", "Known.ipa"], await Links(id));
+        Assert.Equal("Quarantined", (await Records(id))["v1/Copied.ipa"].State);
+    }
 }
