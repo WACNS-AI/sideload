@@ -287,8 +287,58 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         Assert.Equal(["My App v1 App.ipa", "YouTube Plus v1 Tube.ipa"], await Listed(id));
 
         Assert.Equal(200, await Decide(admin, held.Id, new { approve = false, reason = "Not wanted" }));
+        // Withdrawn with the decision, not after the days a removed listing stays.
+        Assert.Equal(["App.ipa"], await Links(id));
         await Fetch(id);
+        Assert.Equal(["App.ipa"], await Links(id));
         Assert.Equal(["My App v1 App.ipa"], await Listed(id));
         Assert.Equal(("Rejected", "Not wanted"), (await Records(id))["v1/Tube.ipa"]);
+    }
+
+    /// <summary>The files the source offers whether or not it lists them now: what the grace period of a removed listing publishes.</summary>
+    private async Task<string[]> Links(long id)
+    {
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        return (await c.QueryAsync<string>("SELECT SUBSTRING_INDEX(Url, '/', -1) FROM DownloadLinks WHERE SourceId = @id AND RetiredAt IS NULL ORDER BY 1", new { id })).ToArray();
+    }
+
+    [MySqlFact]
+    public async Task A_listed_app_that_becomes_doubtful_is_withdrawn_with_its_older_files()
+    {
+        var id = await AddSource("/latest", _vendor + ".app", "My App", "App.ipa");
+        Serve("/latest", Release("v1", ("App.ipa", Ipa(_vendor + ".app", "App")), ("Tube.ipa", Ipa(_vendor + ".tube", "Tube"))));
+        await Fetch(id);
+        Assert.Equal(["App.ipa", "Tube.ipa"], await Links(id));
+
+        Serve("/latest", Release("v2", ("App2.ipa", Ipa(_vendor + ".app", "App")), ("Tube2.ipa", Ipa(_vendor + ".tube", "YouTube Plus"))));
+        await Fetch(id);
+        Assert.Equal(["App.ipa", "App2.ipa"], await Links(id));
+    }
+
+    [MySqlFact]
+    public async Task A_held_edition_with_the_own_apps_id_can_be_approved_and_rejected()
+    {
+        var id = await AddSource("/latest", _vendor + ".app", "App", "App.ipa");
+        Serve("/latest", Release("v1", ("App.ipa", Ipa(_vendor + ".app", "App")),
+            ("Gold.ipa", Ipa(_vendor + ".app", "Gold", "Payload/A.app/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"))));
+        await Fetch(id);
+        Assert.Equal(["App.ipa"], await Links(id));
+
+        using var factory = new HostFactory(db);
+        using var admin = AdminTestData.Client(factory, "op", "Operator");
+        var held = Assert.Single((await admin.GetFromJsonAsync<Page<AppFileDto>>($"{AdminTestData.Base}/app-files?state=Quarantined&source={id}"))!.Items);
+        Assert.False(held.OwnApp);
+        async Task Decide(bool approve)
+        {
+            var answer = await admin.PostAsJsonAsync($"{AdminTestData.Base}/app-files/{held.Id}/decision", new { approve, reason = "Looked at it" });
+            Assert.Equal(200, (int)answer.StatusCode);
+            await Fetch(id);
+        }
+
+        await Decide(true);
+        Assert.Equal(["App.ipa", "Gold.ipa"], await Links(id));
+        await Decide(false);
+        Assert.Equal(["App.ipa"], await Links(id));
+        Assert.Equal("Listed", (await Records(id))["v1/App.ipa"].State);
     }
 }

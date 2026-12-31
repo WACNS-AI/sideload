@@ -33,7 +33,9 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
     private sealed class Row
     {
         public string FileKey { get; set; } = "";
+        public string Url { get; set; } = "";
         public string? BundleId { get; set; }
+        public string? AppKey { get; set; }
         public string? AppName { get; set; }
         public string? AppVersion { get; set; }
         public string? IconHash { get; set; }
@@ -50,7 +52,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
 
     private sealed class AppRow
     {
-        public string BundleId { get; set; } = "";
+        public string AppKey { get; set; } = "";
         public string Verdict { get; set; } = "";
         public string? Reason { get; set; }
         public int Attempts { get; set; }
@@ -80,12 +82,12 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         await using (var c = await db.OpenAsync(ct))
         {
             rows = (await c.QueryAsync<Row>(new CommandDefinition("""
-                SELECT FileKey, BundleId, AppName, AppVersion, IconHash, Doubt, PublishedAt, Attempts, ReadDone, State, Reason, InList
+                SELECT FileKey, Url, BundleId, AppKey, AppName, AppVersion, IconHash, Doubt, PublishedAt, Attempts, ReadDone, State, Reason, InList
                 FROM SourceAppFiles WHERE SourceId = @Id
                 """, new { source.Id }, cancellationToken: ct))).ToDictionary(r => r.FileKey, StringComparer.Ordinal);
             apps = (await c.QueryAsync<AppRow>(new CommandDefinition(
-                "SELECT BundleId, Verdict, Reason, Attempts, Decision, DecisionReason FROM SourceApps WHERE SourceId = @Id",
-                new { source.Id }, cancellationToken: ct))).ToDictionary(r => r.BundleId, StringComparer.Ordinal);
+                "SELECT AppKey, Verdict, Reason, Attempts, Decision, DecisionReason FROM SourceApps WHERE SourceId = @Id",
+                new { source.Id }, cancellationToken: ct))).ToDictionary(r => r.AppKey, StringComparer.Ordinal);
             siblings = ProjectPrefix(source.CanonicalUrl) is not { } project ? [] : (await c.QueryAsync<SiblingRow>(new CommandDefinition("""
                 SELECT Id, SettingsJson, Status, TrustState, RightsState FROM Sources
                 WHERE CanonicalUrl LIKE @prefix AND Id <> @Id AND Status <> 'Retired' ORDER BY Id
@@ -114,7 +116,9 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
             verdicts[group.Key] = await VerdictAsync(source, own, group.Key, group.Select(f => Facts(f).AppName).ToList(), apps.GetValueOrDefault(group.Key),
                 siblings, listedBefore.Contains(group.Key), ct);
 
-        var sorted = AppFileSorting.Sort(files, Facts, (context.BundleId!, context.Name ?? context.SourceName!), pattern, id => verdicts[id]);
+        var sorted = AppFileSorting.Sort(files, Facts, (context.BundleId!, context.Name ?? context.SourceName!), pattern,
+            key => verdicts.TryGetValue(key, out var verdict) ? verdict : Decided(apps.GetValueOrDefault(key)));
+        await WithdrawAsync(source.Id, sorted, rows, verdicts, ct);
         await RecordAsync(source.Id, sorted, rows, ct);
 
         var listed = sorted.Where(s => s.App is not null).ToList();
@@ -126,6 +130,14 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
             listed.ToDictionary(s => s.File.Key, s => s.App! with { IconUrl = IconOf(s, rows) }, StringComparer.Ordinal),
             sorted.Any(s => s.State == AppFileState.Waiting) || AppFileSorting.ToOpen(files, Facts, own).Count > 0, missing);
     }
+
+    /// <summary>An edition under the own app's ID needs no check, but an administrator can decide on it.</summary>
+    private static AppVerdict Decided(AppRow? app) => app?.Decision switch
+    {
+        nameof(AppFileState.Rejected) => new AppVerdict(AppFileState.Rejected, app.DecisionReason),
+        nameof(AppFileState.Listed) => new AppVerdict(AppFileState.Listed, Approved: true),
+        _ => new AppVerdict(AppFileState.Listed),
+    };
 
     /// <summary>The icon in the file, else the one in the newest other file of the same app that has one.</summary>
     private string? IconOf(SortedFile file, Dictionary<string, Row> rows)
@@ -142,7 +154,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
 
     private async Task<Row> OpenAsync(long sourceId, AppFile file, Row? before, CancellationToken ct)
     {
-        var row = new Row { FileKey = file.Key, PublishedAt = file.PublishedAt?.UtcDateTime, Attempts = (before?.Attempts ?? 0) + 1, InList = true,
+        var row = new Row { FileKey = file.Key, Url = file.Url, PublishedAt = file.PublishedAt?.UtcDateTime, Attempts = (before?.Attempts ?? 0) + 1, InList = true,
             State = before?.State ?? nameof(AppFileState.Waiting) };
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(FileDeadline);
@@ -183,11 +195,11 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
     }
 
     private Task SaveAsync(MySqlConnection c, long sourceId, AppFile f, Row r, CancellationToken ct) => c.ExecuteAsync(new CommandDefinition("""
-        INSERT INTO SourceAppFiles (SourceId, FileKey, FileName, Url, ReleaseTag, SizeBytes, PublishedAt, BundleId, AppName, AppVersion, IconHash, Doubt,
+        INSERT INTO SourceAppFiles (SourceId, FileKey, FileName, Url, ReleaseTag, SizeBytes, PublishedAt, BundleId, AppKey, AppName, AppVersion, IconHash, Doubt,
           Attempts, ReadDone, State, Reason, InList, FirstSeenAt, UpdatedAt)
-        VALUES (@sourceId, @Key, @Name, @Url, @Tag, @Size, @published, @BundleId, @AppName, @AppVersion, @IconHash, @Doubt,
+        VALUES (@sourceId, @Key, @Name, @Url, @Tag, @Size, @published, @BundleId, @AppKey, @AppName, @AppVersion, @IconHash, @Doubt,
           @Attempts, @ReadDone, @State, @Reason, 1, @now, @now)
-        ON DUPLICATE KEY UPDATE BundleId = @BundleId, AppName = @AppName, AppVersion = @AppVersion, IconHash = @IconHash, Doubt = @Doubt,
+        ON DUPLICATE KEY UPDATE BundleId = @BundleId, AppKey = @AppKey, AppName = @AppName, AppVersion = @AppVersion, IconHash = @IconHash, Doubt = @Doubt,
           Attempts = @Attempts, ReadDone = @ReadDone, State = @State, Reason = @Reason, InList = 1, UpdatedAt = @now
         """, new
     {
@@ -199,6 +211,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         f.Size,
         published = f.PublishedAt?.UtcDateTime,
         r.BundleId,
+        r.AppKey,
         r.AppName,
         r.AppVersion,
         r.IconHash,
@@ -210,6 +223,31 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         now = clock.GetUtcNow().UtcDateTime,
     }, cancellationToken: ct));
 
+    /// <summary>A listed file that is now held or turned down is withdrawn at once. Just leaving it out would keep it public for the
+    /// days a removed listing stays. Before the new states are recorded, so a stop in between repeats it.</summary>
+    private async Task WithdrawAsync(long sourceId, IReadOnlyList<SortedFile> sorted, Dictionary<string, Row> rows, Dictionary<string, AppVerdict> verdicts,
+        CancellationToken ct)
+    {
+        static bool Held(AppFileState? state) => state is AppFileState.Quarantined or AppFileState.Rejected;
+        var now = sorted.ToDictionary(s => s.File.Key, s => s.State, StringComparer.Ordinal);
+        var urls = rows.Values.Where(r => r.State == nameof(AppFileState.Listed)
+                && (now.TryGetValue(r.FileKey, out var state) ? Held(state) : r.AppKey is not null && Held(verdicts.GetValueOrDefault(r.AppKey)?.Verdict)))
+            .Select(r => r.Url).ToList();
+        if (urls.Count > 0)
+            await db.InTransactionAsync(async (c, tx) => await WithdrawAsync(c, tx, sourceId, urls, clock.GetUtcNow().UtcDateTime, ct), ct);
+    }
+
+    /// <summary>Retires the source's links to these files: they are not published until the source lists them again.</summary>
+    internal static async Task<int> WithdrawAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, IReadOnlyList<string> urls, DateTime now, CancellationToken ct)
+    {
+        if (urls.Count == 0) return 0;
+        var withdrawn = await c.ExecuteAsync(new CommandDefinition(
+            "UPDATE DownloadLinks SET RetiredAt = @now WHERE SourceId = @sourceId AND Url IN @urls AND RetiredAt IS NULL",
+            new { sourceId, urls, now }, tx, cancellationToken: ct));
+        if (withdrawn > 0) await CatalogWriter.BumpRevisionAsync(c, tx, now, ct);
+        return withdrawn;
+    }
+
     /// <summary>Writes only what changed: most fetches find the files of the last one.</summary>
     private async Task RecordAsync(long sourceId, IReadOnlyList<SortedFile> sorted, Dictionary<string, Row> rows, CancellationToken ct)
     {
@@ -218,9 +256,9 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         {
             var row = rows.GetValueOrDefault(s.File.Key);
             var state = s.State.ToString();
-            if (row is not null && row.State == state && row.Reason == Cap(s.Reason, 500) && row.InList) continue;
-            row ??= rows[s.File.Key] = new Row { FileKey = s.File.Key, PublishedAt = s.File.PublishedAt?.UtcDateTime };
-            (row.State, row.Reason, row.InList) = (state, s.Reason, true);
+            if (row is not null && row.State == state && row.Reason == Cap(s.Reason, 500) && row.AppKey == s.AppKey && row.InList) continue;
+            row ??= rows[s.File.Key] = new Row { FileKey = s.File.Key, Url = s.File.Url, PublishedAt = s.File.PublishedAt?.UtcDateTime };
+            (row.State, row.Reason, row.AppKey, row.InList) = (state, s.Reason, s.AppKey, true);
             await SaveAsync(c, sourceId, s.File, row, ct);
         }
 
@@ -269,7 +307,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         {
             await using var c = await db.OpenAsync(ct);
             await c.ExecuteAsync(new CommandDefinition("""
-                INSERT INTO SourceApps (SourceId, BundleId, Verdict, Reason, Attempts, CheckedAt) VALUES (@Id, @bundle, @verdict, @why, 1, @now)
+                INSERT INTO SourceApps (SourceId, AppKey, Verdict, Reason, Attempts, CheckedAt) VALUES (@Id, @bundle, @verdict, @why, 1, @now)
                 ON DUPLICATE KEY UPDATE Verdict = @verdict, Reason = @why, Attempts = Attempts + 1, CheckedAt = @now
                 """, new { source.Id, bundle, verdict = verdict.ToString(), why = Cap(why, 500), now = clock.GetUtcNow().UtcDateTime }, cancellationToken: ct));
             return new AppVerdict(verdict, why);

@@ -10,6 +10,7 @@ CREATE TABLE SourceAppFiles (
   SizeBytes BIGINT NULL,
   PublishedAt DATETIME(6) NULL,
   BundleId VARCHAR(255) NULL,
+  AppKey VARCHAR(512) NULL,
   AppName VARCHAR(200) NULL,
   AppVersion VARCHAR(200) NULL,
   IconHash CHAR(64) NULL,
@@ -27,10 +28,10 @@ CREATE TABLE SourceAppFiles (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ;;
 -- What is known about each app of a source other than its own: the result of the automatic checks, and the decision of an
--- administrator, which always wins.
+-- administrator, which always wins. AppKey: the app ID, with the name for an edition that shares the ID of the own app.
 CREATE TABLE SourceApps (
   SourceId BIGINT NOT NULL,
-  BundleId VARCHAR(255) NOT NULL,
+  AppKey VARCHAR(512) NOT NULL,
   Verdict VARCHAR(32) NOT NULL,
   Reason VARCHAR(500) NULL,
   Attempts INT NOT NULL DEFAULT 0,
@@ -39,7 +40,7 @@ CREATE TABLE SourceApps (
   DecisionReason VARCHAR(1000) NULL,
   DecidedBy VARCHAR(200) NULL,
   DecidedAt DATETIME(6) NULL,
-  PRIMARY KEY (SourceId, BundleId),
+  PRIMARY KEY (SourceId, AppKey),
   CONSTRAINT FK_SourceApps_Source FOREIGN KEY (SourceId) REFERENCES Sources (Id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
 ;;

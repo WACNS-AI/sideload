@@ -20,6 +20,8 @@ without a trace. On 2026-12-31 nearly all of 17,324 such sources depended on a n
   its name is that of a well-known or modified app, when another project already lists its bundle ID, or when the App Store
   has an app with that bundle ID. The last two are not asked when the bundle ID has the prefix of the source's own app. Until
   the App Store has answered, the app is not listed. An administrator approves or rejects it; the decision always wins.
+- A listed file that is held or rejected later is withdrawn at once, without the days a removed listing stays.
+- Editions with the same bundle ID and different names in one release are apart, also for a decision.
 - Every file found has a row in `SourceAppFiles` with its state and the reason, listed or not, also after the project
   removes it.
 - When an app the source lists has no file in `/releases/latest`, or in the first page of `/releases`, the newest 100

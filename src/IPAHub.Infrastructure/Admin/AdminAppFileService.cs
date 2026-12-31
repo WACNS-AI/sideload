@@ -5,6 +5,7 @@ using IPAHub.Application.Sources;
 using IPAHub.Contracts;
 using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
+using IPAHub.Infrastructure.Icons;
 using IPAHub.Infrastructure.Persistence;
 
 namespace IPAHub.Infrastructure.Admin;
@@ -25,6 +26,7 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
         public long? SizeBytes { get; set; }
         public DateTime? PublishedAt { get; set; }
         public string? BundleId { get; set; }
+        public string? AppKey { get; set; }
         public string? AppName { get; set; }
         public string? AppVersion { get; set; }
         public string State { get; set; } = "";
@@ -33,12 +35,12 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
         public DateTime FirstSeenAt { get; set; }
         public DateTime UpdatedAt { get; set; }
 
-        public bool OwnApp => BundleId is not null && AdapterContext.FromSettings(SettingsJson).BundleId is { } own
+        public bool OwnApp => BundleId is not null && AppKey is null && AdapterContext.FromSettings(SettingsJson).BundleId is { } own
             && BundleIdentifier.Canonical(own) == BundleIdentifier.Canonical(BundleId);
     }
 
     private const string Columns = """
-        SELECT f.Id, f.SourceId, s.Name AS SourceName, s.SettingsJson, f.FileName, f.Url, f.ReleaseTag, f.SizeBytes, f.PublishedAt, f.BundleId, f.AppName,
+        SELECT f.Id, f.SourceId, s.Name AS SourceName, s.SettingsJson, f.FileName, f.Url, f.ReleaseTag, f.SizeBytes, f.PublishedAt, f.BundleId, f.AppKey, f.AppName,
                f.AppVersion, f.State, f.Reason, f.InList, f.FirstSeenAt, f.UpdatedAt
         FROM SourceAppFiles f JOIN Sources s ON s.Id = f.SourceId
         """;
@@ -74,14 +76,22 @@ public sealed class AdminAppFileService(Db db, IAuditLog audit, TimeProvider clo
                 if (file.BundleId is null) throw AdminRejection.Conflict("The app in this file is not known, so there is nothing to decide.");
                 if (file.OwnApp) throw AdminRejection.Conflict("This is the source's own app. Change the source or moderate the app instead.");
                 var now = clock.GetUtcNow();
-                var bundle = BundleIdentifier.Canonical(file.BundleId);
+                var app = file.AppKey ?? BundleIdentifier.Canonical(file.BundleId);
                 var decision = (approve ? AppFileState.Listed : AppFileState.Rejected).ToString();
                 await c.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO SourceApps (SourceId, BundleId, Verdict, CheckedAt, Decision, DecisionReason, DecidedBy, DecidedAt)
-                    VALUES (@SourceId, @bundle, 'Waiting', @now, @decision, @reason, @by, @now)
+                    INSERT INTO SourceApps (SourceId, AppKey, Verdict, CheckedAt, Decision, DecisionReason, DecidedBy, DecidedAt)
+                    VALUES (@SourceId, @app, 'Waiting', @now, @decision, @reason, @by, @now)
                     ON DUPLICATE KEY UPDATE Decision = @decision, DecisionReason = @reason, DecidedBy = @by, DecidedAt = @now
-                    """, new { file.SourceId, bundle, now = now.UtcDateTime, decision, reason = req.Reason.Trim(), by = actor.Name.Length <= 200 ? actor.Name : actor.Name[..200] },
+                    """, new { file.SourceId, app, now = now.UtcDateTime, decision, reason = req.Reason.Trim(), by = actor.Name.Length <= 200 ? actor.Name : actor.Name[..200] },
                     tx, cancellationToken: ct));
+                if (!approve)
+                {
+                    // At once, without waiting for the fetch, and not after the days a removed listing stays.
+                    var urls = (await c.QueryAsync<string>(new CommandDefinition("SELECT Url FROM SourceAppFiles WHERE SourceId = @SourceId AND AppKey = @app",
+                        new { file.SourceId, app }, tx, cancellationToken: ct))).ToList();
+                    await AppFileReader.WithdrawAsync(c, tx, file.SourceId, urls, now.UtcDateTime, ct);
+                }
+
                 // The next fetch must sort the files again although the project did not change.
                 await c.ExecuteAsync(new CommandDefinition("DELETE FROM SourceParseState WHERE SourceId = @SourceId", new { file.SourceId }, tx, cancellationToken: ct));
                 await AdminTransactional.EnqueueRequestAsync(c, tx, JobType.FetchSource, file.SourceId, AdminSourceService.FetchKey(file.SourceId), now,

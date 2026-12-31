@@ -35,4 +35,6 @@ public sealed record AppVerdict(AppFileState Verdict, string? Reason = null, boo
 /// developer changed the app ID, so what the settings say about the app still fits.</param>
 public sealed record ListedApp(string BundleId, string Name, bool Own, string EntryId, string? IconUrl = null, bool Successor = false);
 
-public sealed record SortedFile(AppFile File, AppFileState State, string? Reason, ListedApp? App);
+/// <param name="AppKey">What a decision about the app in the file is kept under: its canonical ID, with the name for an edition
+/// that shares the ID of the source's own app. Null for the own app and for an unknown one: nothing to decide.</param>
+public sealed record SortedFile(AppFile File, AppFileState State, string? Reason, ListedApp? App, string? AppKey = null);

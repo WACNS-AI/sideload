@@ -726,8 +726,7 @@ file needs no change. A new app in a project is added by itself. One that looks 
    in the same source, which is read again at once.
 
 The page keeps a record of every file found: also unreadable ones, other builds of an app that is already listed, and files the
-project no longer offers. A rejected app that was listed stays for the days set in "Days a removed listing stays"; take it down
-in the catalog to remove it at once.
+project no longer offers. A rejected app that was listed leaves the site with the next publication.
 
 ### Review the discovery queue
 

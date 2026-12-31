@@ -28,7 +28,7 @@ public static partial class AppFileSorting
 
     /// <param name="own">The source's own app, as its settings describe it.</param>
     /// <param name="pattern">The file name the settings expect.</param>
-    /// <param name="verdict">What is known about another app, by its canonical ID.</param>
+    /// <param name="verdict">What is known about another app, by its <see cref="SortedFile.AppKey"/>.</param>
     public static IReadOnlyList<SortedFile> Sort(IReadOnlyList<AppFile> files, Func<AppFile, AppFileFacts> facts, (string BundleId, string Name) own,
         string? pattern, Func<string, AppVerdict> verdict)
     {
@@ -95,10 +95,20 @@ public static partial class AppFileSorting
                 continue;
             }
 
-            if (isEdition && facts(file).Doubt is { } doubt && !(id != ownId && verdict(id).Approved))
+            // Other apps were judged above; an edition under the own app's ID only turns out to be one here.
+            if (id == ownId && verdict($"{id}/{Key(name)}") is var edition)
             {
-                Put(file, AppFileState.Quarantined, doubt);
-                continue;
+                if (edition.Verdict != AppFileState.Listed)
+                {
+                    Put(file, edition.Verdict, edition.Reason);
+                    continue;
+                }
+
+                if (facts(file).Doubt is { } doubt && !edition.Approved)
+                {
+                    Put(file, AppFileState.Quarantined, doubt);
+                    continue;
+                }
             }
 
             Put(file, AppFileState.Listed, null, new ListedApp(facts(file).BundleId!, name ?? facts(file).BundleId!, false, isEdition ? $"{id}/{Key(name)}" : id));
@@ -108,8 +118,16 @@ public static partial class AppFileSorting
         var ownReleases = picks.Where(p => p.Id == ownId).Select(p => p.File.Release).ToHashSet();
         var newest = picks.Where(p => result[p.File.Key].App is { Own: false }).GroupBy(p => result[p.File.Key].App!.EntryId)
             .ToDictionary(g => g.Key, g => g.MinBy(p => p.File.Release), StringComparer.Ordinal);
-        return files.Select(f => result[f.Key]).Select(s => s.App is { Own: false } a && newest[a.EntryId] is var n
+        return files.Select(f => result[f.Key] with { AppKey = AppKey(f) }).Select(s => s.App is { Own: false } a && newest[a.EntryId] is var n
             ? s with { App = a with { Name = n.Name ?? a.Name, Successor = n.File.NameMatches && !ownReleases.Contains(n.File.Release) } } : s).ToList();
+
+        string? AppKey(AppFile f)
+        {
+            if (facts(f).BundleId is not { } bundle) return null;
+            var id = BundleIdentifier.Canonical(bundle);
+            if (id != ownId) return id;
+            return facts(f).AppName is { } name && editions.Contains((id, Key(name))) ? $"{id}/{Key(name)}" : null;
+        }
     }
 
     private static bool Same(string a, string b) => BundleIdentifier.Canonical(a) == BundleIdentifier.Canonical(b);
