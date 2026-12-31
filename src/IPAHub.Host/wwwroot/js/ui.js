@@ -509,7 +509,7 @@
   // InnoDB's default full-text stopwords, as the API drops them (SearchTerms.Stopwords).
   var SEARCH_STOPWORDS = ['a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i', 'in', 'is',
     'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'where', 'who', 'will', 'with', 'und', 'www'];
-  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
   var SEARCH_WORD_CHAR = /[\p{L}\p{Nd}_]/u;
 
   /** Lower-cased words, split the way SearchTerms.Tokenize splits them on the server: one UTF-16 unit at a time, like a

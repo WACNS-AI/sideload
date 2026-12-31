@@ -4,8 +4,8 @@ using IPAHub.Domain;
 
 namespace IPAHub.Application.Icons;
 
-/// <summary>What an app file says about itself. Null means the file does not state it. <c>Doubt</c>: why its content looks copied or
-/// modified.</summary>
+/// <summary>What an app file says about itself. Null means the file does not state it. <c>Doubt</c>: why it looks copied or
+/// modified, or is not for an iPhone.</summary>
 public sealed record IpaDetails(string BundleId, string Name, string Version, string? Build, string? MinOS, byte[]? IconPng, string? Doubt = null)
 {
     /// <summary>Reads the zip's directory, <c>Info.plist</c> and the icon, nothing else, so the stream can fetch just those
@@ -24,6 +24,7 @@ public sealed record IpaDetails(string BundleId, string Name, string Version, st
         var version = Text("CFBundleShortVersionString") ?? build ?? throw new InvalidDataException("The app states no version.");
         var name = Text("CFBundleDisplayName") ?? Text("CFBundleName") ?? bundle!;
         return new IpaDetails(bundle!, name, version, build, Text("MinimumOSVersion"), await IpaIcon.IconAsync(zip, info, folder, ct),
-            AppDoubts.InFile(zip.Entries.Select(e => e.FullName)));
+            AppDoubts.InFile(zip.Entries.Select(e => e.FullName))
+            ?? AppDoubts.InPlatforms((app.GetValueOrDefault("CFBundleSupportedPlatforms") as IEnumerable<object?>)?.OfType<string>()));
     }
 }

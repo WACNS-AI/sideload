@@ -341,4 +341,18 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         Assert.Equal(["App.ipa"], await Links(id));
         Assert.Equal("Listed", (await Records(id))["v1/App.ipa"].State);
     }
+
+    [MySqlFact]
+    public async Task Apple_TV_builds_are_held_and_the_iphone_build_of_the_same_app_is_listed()
+    {
+        static byte[] Built(string bundle, string name, string platform) => IconFixtures.Ipa([("Payload/A.app/Info.plist", IconFixtures.XmlInfo(
+            $"<key>CFBundleIdentifier</key><string>{bundle}</string><key>CFBundleDisplayName</key><string>{name}</string>"
+            + $"<key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleSupportedPlatforms</key><array><string>{platform}</string></array>"))]);
+        var id = await AddSource("/latest", _vendor + ".my_app", "App", "Old-name.ipa");
+        Serve("/latest", Release("v1", ("A-tv.ipa", Built(_vendor + ".my_app", "App", "AppleTVOS")), ("B-ios.ipa", Built(_vendor + ".my_app", "App", "iPhoneOS")),
+            ("C-tv.ipa", Built(_vendor + ".tv", "App TV", "AppleTVOS"))));
+        await Fetch(id);
+        Assert.Equal(["B-ios.ipa"], await Links(id));
+        Assert.Contains("Apple TV", (await Records(id))["v1/C-tv.ipa"].Reason);
+    }
 }

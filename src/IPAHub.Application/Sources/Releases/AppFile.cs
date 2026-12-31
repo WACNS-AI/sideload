@@ -17,7 +17,7 @@ public sealed record AppFile(string Key, string Name, string Url, long? Size, st
 /// <summary>What is known about a file.</summary>
 /// <param name="Done">It was opened, or never can be: it is not opened again.</param>
 /// <param name="BundleId">The app ID inside; null: not opened, or not a readable app file.</param>
-/// <param name="Doubt">Why the file itself looks modified or copied; null: it does not.</param>
+/// <param name="Doubt">Why the file itself looks modified, copied or not for an iPhone; null: it does not.</param>
 public sealed record AppFileFacts(bool Done, string? BundleId = null, string? AppName = null, string? Doubt = null)
 {
     public static AppFileFacts Unknown { get; } = new(false);
