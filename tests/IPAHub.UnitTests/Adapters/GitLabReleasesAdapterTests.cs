@@ -26,7 +26,7 @@ public class GitLabReleasesAdapterTests
     public void Releases_map_to_versions()
     {
         var p = Parse(Context);
-        Assert.Equal((SourceFormat.GitLabReleases, "gitlab-releases/1"), (p.Format, p.AdapterVersion));
+        Assert.Equal((SourceFormat.GitLabReleases, "gitlab-releases/2"), (p.Format, p.AdapterVersion));
         var app = Assert.Single(p.Entries);
         Assert.Equal(("Sample App", "org.example.sampleapp", null), (app.Name, app.BundleId, app.VariantHint));
         Assert.Contains("https://gitlab.com/example-org/app/-/releases/v2.0.0", app.RawJson);

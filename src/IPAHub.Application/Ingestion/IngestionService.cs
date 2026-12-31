@@ -4,6 +4,8 @@ using System.Text.Json;
 using IPAHub.Application.Normalization;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Sources;
+using IPAHub.Application.Sources.Adapters;
+using IPAHub.Application.Sources.Releases;
 using IPAHub.Domain;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -62,7 +64,8 @@ public sealed class IngestionService(
     ISourceSettingsReader? settingsReader = null,
     IIngestionStateStore? state = null,
     IAppIconReader? icons = null,
-    ITelegramDocuments? telegram = null)
+    ITelegramDocuments? telegram = null,
+    IAppFileReader? appFiles = null)
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
@@ -106,7 +109,7 @@ public sealed class IngestionService(
         // Listings in a document that was parsed but not applied (suspicious shrink): recorded in the fetch history so an
         // Owner can see what accepting it would leave. Never written to the source itself.
         int? rejectedCount = null;
-        var iconPending = false;
+        var filesPending = false;
 
         switch (response.Status)
         {
@@ -126,9 +129,22 @@ public sealed class IngestionService(
                 var context = AdapterContext.FromSettings(settingsJson, source.Name, source.CanonicalUrl);
                 IReadOnlyList<NormalizedListing>? listings = null;
                 (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!, context);
+                if (appFiles is not null && parsed is not null && adapters.For(parsed.Format) is ReleaseListAdapter releases)
+                {
+                    FetchResponse? failed;
+                    (outcome, parsed, errorCode, errorMessage, filesPending, failed) = await WithAppFilesAsync(source, releases, response.Body!, context, ct);
+                    if (failed is not null)
+                    {
+                        // The rest of the project's releases could not be read: what this document lacks may be there.
+                        response = failed;
+                        break;
+                    }
+                }
+
                 if (outcome == FetchOutcome.Changed && parsed is not null)
                 {
-                    (parsed, iconPending) = await WithIconAsync(source, parsed, ct);
+                    (parsed, var iconPending) = await WithIconAsync(source, parsed, context, ct);
+                    filesPending |= iconPending;
                     (outcome, parsed, listings, errorCode, errorMessage) = Normalize(source, parsed);
                 }
 
@@ -212,10 +228,10 @@ public sealed class IngestionService(
             ct);
 
         if (applied is not null && state is not null)
-            // While the icon is pending the stored fingerprint matches nothing, so the next fetch parses the document again,
-            // changed or not, and asks for the icon again.
+            // While an app file or icon is pending the stored fingerprint matches nothing, so the next fetch parses the document
+            // again, changed or not, and asks for it again.
             await state.SaveParseFingerprintAsync(source.Id,
-                Fingerprint(applied.Format, applied.AdapterVersion + (iconPending ? "\nicon pending" : ""), settingsJson, source.Visibility),
+                Fingerprint(applied.Format, applied.AdapterVersion + (filesPending ? "\nfiles pending" : ""), settingsJson, source.Visibility),
                 $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
         if (success)
@@ -313,12 +329,69 @@ public sealed class IngestionService(
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{format}\n{adapterVersion}\n{settingsJson ?? ""}{(visibility == SourceVisibility.Listed ? "" : "\nvisibility=" + visibility)}")));
 
-    /// <summary>GitHub and GitLab releases state no icon: unless the source's settings do, it is read from the newest app file. An
-    /// icon is an extra, so failing to get one never fails the fetch. True: ask again at the next fetch.</summary>
-    private async Task<(ParsedSource Parsed, bool Pending)> WithIconAsync(SourceRecord source, ParsedSource parsed, CancellationToken ct)
+    /// <summary>
+    /// Parses a release list again with what its app files say about themselves (ADR 0017), so names decide nothing that the
+    /// files answer. An app the source lists but this document has no file for is looked for in the project's longer list:
+    /// a project that releases its editions in turn never has them all in its newest release.
+    /// </summary>
+    /// <returns><c>Failed</c>: the longer list was needed and could not be read; the fetch counts as failed.</returns>
+    private async Task<(FetchOutcome, ParsedSource?, string?, string?, bool Pending, FetchResponse? Failed)> WithAppFilesAsync(SourceRecord source,
+        ReleaseListAdapter adapter, byte[] body, AdapterContext context, CancellationToken ct)
     {
-        if (icons is null || parsed.Format is not (SourceFormat.GitHubReleases or SourceFormat.GitLabReleases) || parsed.Meta.IconUrl is not null) return (parsed, false);
-        if (parsed.Entries.SelectMany(e => e.Versions).FirstOrDefault() is not { } newest) return (parsed, false);
+        var (files, count) = Files(body);
+        var result = await appFiles!.ReadAsync(source, context, files, ct);
+        ParsedSource? longer = null;
+        var newestOnly = source.CanonicalUrl.EndsWith("/latest", StringComparison.OrdinalIgnoreCase);
+        if (result.Missing && LongerListUrl(source.CanonicalUrl, count) is { } url)
+        {
+            var more = await FetchAsync(source with { CanonicalUrl = url }, reparse: true, [], ct);
+            if (more.Status != FetchStatus.Ok) return (more.Permanent ? FetchOutcome.PermanentFailure : FetchOutcome.TransientFailure, null, more.ErrorCode, more.ErrorMessage, false, more);
+            // The address of the newest release never gives a prerelease; the longer list does.
+            var listContext = newestOnly ? context with { IncludePrereleases = false } : context;
+            var (all, _) = Files(more.Body!, listContext);
+            result = await appFiles.ReadAsync(source, context, [.. all, .. files.Where(f => all.All(a => a.Key != f.Key))], ct);
+            longer = Parse(source with { Format = adapter.Format }, more.Body!, listContext with { Apps = result.Apps }).Item2;
+        }
+
+        var (outcome, parsed, code, message) = Parse(source with { Format = adapter.Format }, body, context with { Apps = result.Apps });
+        if (longer is { Entries.Count: > 0 } && parsed is not null)
+        {
+            var entries = newestOnly
+                ? [.. parsed.Entries, .. longer.Entries.Where(l => parsed.Entries.All(e => e.ExternalEntryId != l.ExternalEntryId))
+                    .Select(l => l with { Versions = l.Versions.Take(1).ToList() })]
+                : longer.Entries;
+            var icon = parsed.Meta.IconUrl ?? longer.Meta.IconUrl;
+            (outcome, parsed, code, message) = (FetchOutcome.Changed, parsed with { Entries = entries, Meta = parsed.Meta with { IconUrl = icon } }, null, null);
+        }
+
+        return (outcome, parsed, code, message, result.Pending, null);
+
+        (IReadOnlyList<AppFile> Files, int Releases) Files(byte[] document, AdapterContext? with = null)
+        {
+            using var doc = Document(document);
+            return (adapter.ListFiles(doc.RootElement, with ?? context), ReleaseListAdapter.Count(doc.RootElement));
+        }
+    }
+
+    /// <summary>The address of the project's newest 100 releases, or null when the source's own address already gives them
+    /// all, or names a page or a release of its own.</summary>
+    internal static string? LongerListUrl(string url, int releases)
+    {
+        const string latest = "/releases/latest";
+        if (url.EndsWith(latest, StringComparison.OrdinalIgnoreCase)) return url[..^"/latest".Length] + "?per_page=100";
+        // Without per_page GitHub gives 30 releases and GitLab 20.
+        return url.EndsWith("/releases", StringComparison.OrdinalIgnoreCase) && releases >= 20 ? url + "?per_page=100" : null;
+    }
+
+    /// <summary>GitHub and GitLab releases state no icon: unless the source's settings or the opened app files do, it is read
+    /// from the newest file of the source's own app. An icon is an extra, so failing to get one never fails the fetch.
+    /// True: ask again at the next fetch.</summary>
+    private async Task<(ParsedSource Parsed, bool Pending)> WithIconAsync(SourceRecord source, ParsedSource parsed, AdapterContext context, CancellationToken ct)
+    {
+        if (icons is null || parsed.Format is not (SourceFormat.GitHubReleases or SourceFormat.GitLabReleases)) return (parsed, false);
+        bool Own(ParsedEntry e) => e.IconUrl is null && e.BundleId == context.BundleId
+            && (e.ExternalEntryId == e.BundleId || e.ExternalEntryId == $"{e.BundleId}#{ReleaseListAdapter.BetaVariant}");
+        if (parsed.Entries.Where(Own).SelectMany(e => e.Versions).FirstOrDefault() is not { } newest) return (parsed, false);
         try
         {
             var icon = await icons.ReadAsync(source.Id, newest, ct);
@@ -326,8 +399,8 @@ public sealed class IngestionService(
                 ? (parsed, icon.Retry)
                 : (parsed with
                 {
-                    Meta = parsed.Meta with { IconUrl = icon.Url },
-                    Entries = parsed.Entries.Select(e => e with { IconUrl = icon.Url }).ToList(),
+                    Meta = parsed.Meta with { IconUrl = parsed.Meta.IconUrl ?? icon.Url },
+                    Entries = parsed.Entries.Select(e => Own(e) ? e with { IconUrl = icon.Url } : e).ToList(),
                 }, icon.Retry);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -354,14 +427,7 @@ public sealed class IngestionService(
     {
         try
         {
-            // JsonDocument.Parse over bytes does not skip a UTF-8 BOM (only the Stream overload does).
-            ReadOnlyMemory<byte> json = body.AsSpan().StartsWith(Utf8Bom) ? body.AsMemory(Utf8Bom.Length) : body;
-            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
-            {
-                MaxDepth = _o.MaxJsonDepth,
-                AllowTrailingCommas = true,
-                CommentHandling = JsonCommentHandling.Skip,
-            });
+            using var doc = Document(body);
             var parsed = adapters.Parse(source.Format, doc.RootElement, ParseLimits.Default with { MaxEntries = _o.MaxEntriesPerSource, MaxDepth = _o.MaxJsonDepth }, context);
             if (parsed.Entries.Count == 0 && parsed.Issues.Count > 0)
                 return (FetchOutcome.Rejected, parsed, "no_valid_entries", parsed.Issues[0].Message);
@@ -382,6 +448,18 @@ public sealed class IngestionService(
             log.LogWarning(ex, "Adapter threw for source {SourceId}", source.Id);
             return (FetchOutcome.Rejected, null, "adapter_error", $"Unexpected {ex.GetType().Name} while parsing: {ex.Message}");
         }
+    }
+
+    private JsonDocument Document(byte[] body)
+    {
+        // JsonDocument.Parse over bytes does not skip a UTF-8 BOM (only the Stream overload does).
+        ReadOnlyMemory<byte> json = body.AsSpan().StartsWith(Utf8Bom) ? body.AsMemory(Utf8Bom.Length) : body;
+        return JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            MaxDepth = _o.MaxJsonDepth,
+            AllowTrailingCommas = true,
+            CommentHandling = JsonCommentHandling.Skip,
+        });
     }
 
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];

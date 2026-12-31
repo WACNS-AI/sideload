@@ -185,6 +185,7 @@ have access to this page".
 | Catalog | `/admin/catalog.html` | Yes | Yes | Yes | **No** |
 | Reports | `/admin/reports.html` | Yes | Yes | Yes | Yes |
 | Download health | `/admin/downloads.html` | Yes | Yes | Yes | Yes |
+| App files | `/admin/files.html` | Yes | Yes | Yes | Yes |
 | Publications | `/admin/publications.html` | Yes | Yes | Yes | Yes |
 | Jobs | `/admin/jobs.html` | Yes | Yes | Yes | Yes |
 | Notifications | `/admin/notifications.html` | Yes | Yes | Yes | Yes |
