@@ -17,6 +17,8 @@ public enum AppSort
 public sealed record AppListQuery
 {
     public static readonly IReadOnlyList<string> SortNames = ["updated", "name", "score", "created"];
+    /// <summary>The sort that needs a search: best match first. Not in <see cref="SortNames"/>, which work without one.</summary>
+    public const string RelevanceSort = "relevance";
     public static readonly IReadOnlyList<string> OrderNames = ["asc", "desc"];
     public const int MaxUpdatedWithinDays = 3650;
 
@@ -71,8 +73,9 @@ public sealed record AppListQuery
         }
         else
         {
-            s = QueryParams.OneOf(sort, "sort", SortNames) switch
+            s = QueryParams.OneOf(sort, "sort", [.. SortNames, RelevanceSort]) switch
             {
+                RelevanceSort => AppSort.Relevance,
                 "name" => AppSort.Name,
                 "score" => AppSort.Score,
                 "created" => AppSort.Created,
@@ -80,6 +83,10 @@ public sealed record AppListQuery
             };
             var o = QueryParams.OneOf(order, "order", OrderNames);
             desc = o is null ? s != AppSort.Name : o == "desc";
+            if (s == AppSort.Relevance && search is null)
+                throw new QueryValidationException("sort", "'sort=relevance' needs a search in 'q'.");
+            if (s == AppSort.Relevance && !desc)
+                throw new QueryValidationException("order", "'sort=relevance' lists the best match first; 'order=asc' is not accepted.");
         }
 
         var result = new AppListQuery

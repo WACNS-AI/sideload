@@ -48,17 +48,18 @@
       </div>
       <div class="row g-4">
         <div class="col-12 col-lg-3">
-          <button class="btn btn-outline-secondary filter-toggle mb-2" type="button" data-bs-toggle="collapse" data-bs-target="#filters-panel" aria-expanded="false" aria-controls="filters-panel">
+          <form id="filters" class="filters" role="search" aria-label="Filter apps" novalidate>
+          <div class="filters-search">
+            <label class="form-label" for="f-q">Search</label>
+            <input class="form-control" id="f-q" name="q" type="search" placeholder="Name or bundle ID" maxlength="200" autocomplete="off" enterkeyhint="search" aria-describedby="f-q-error">
+            <div id="f-q-error" class="invalid-feedback">Use a word of at least 3 letters, or an exact bundle ID.</div>
+          </div>
+          <button class="btn btn-outline-secondary filter-toggle" type="button" data-bs-toggle="collapse" data-bs-target="#filters-panel" aria-expanded="false" aria-controls="filters-panel">
             <i data-lucide="sliders-horizontal" aria-hidden="true"></i> Filters <span id="filter-count" class="d-none"></span>
           </button>
           <div id="filters-panel" class="collapse filters-panel">
-            <form id="filters" class="filters panel" role="search" aria-label="Filter apps" novalidate>
+            <div class="panel">
               <div class="row g-3">
-                <div class="col-12">
-                  <label class="form-label" for="f-q">Search</label>
-                  <input class="form-control" id="f-q" name="q" type="search" placeholder="Name or bundle ID" maxlength="200" autocomplete="off" aria-describedby="f-q-error">
-                  <div id="f-q-error" class="invalid-feedback">Use a word of at least 3 letters, or an exact bundle ID.</div>
-                </div>
                 <div class="col-12 col-md-6 col-lg-12">
                   <label class="form-label" for="f-tag">Tag</label>
                   <input class="form-control" id="f-tag" name="tag" type="text" list="tag-options" maxlength="64" autocomplete="off">
@@ -113,6 +114,7 @@
                   <label class="form-label" for="f-sort">Sort by</label>
                   <select class="form-select" id="f-sort" name="sort">
                     <option value="updated">Recently updated</option>
+                    <option value="relevance" disabled>Best match (when searching)</option>
                     <option value="created">Newest in catalog</option>
                     <option value="name">Name (A to Z)</option>
                     <option value="score">Source quality</option>
@@ -123,8 +125,9 @@
                   <button class="btn btn-outline-secondary" type="reset">Reset</button>
                 </div>
               </div>
-            </form>
+            </div>
           </div>
+          </form>
         </div>
         <div class="col-12 col-lg-9">
           <h2 class="visually-hidden">Results</h2>

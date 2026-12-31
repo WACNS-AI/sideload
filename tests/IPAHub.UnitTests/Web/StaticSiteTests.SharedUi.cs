@@ -189,7 +189,9 @@ public sealed partial class StaticSiteTests
         var facts = SharedUi_Rule(".fact-line");
         Assert.Matches(@"flex-wrap:\s*wrap", facts);
         Assert.Matches(@"font-variant-numeric:\s*tabular-nums", facts);
-        Assert.Contains(@"""\00b7""", SharedUi_Rule(".fact-line > :not(:last-child)::after"), StringComparison.Ordinal);
+        Assert.Contains(@"""\00b7""", SharedUi_Rule(".app-meta > li:not(:first-child)::before, .fact-line > :not(:first-child)::before"), StringComparison.Ordinal);
+        // The dot belongs to the gap before a fact and is clipped at the start of a line, so no line ends or starts with one.
+        Assert.Matches(@"clip-path:\s*inset\(-\.3rem\)", SharedUi_Rule(".app-meta, .fact-line"));
 
         // The Add link is a 44 px target and full width on a phone; the URL field and Copy stack until 576 px.
         var add = SharedUi_Rule(".feed-add");

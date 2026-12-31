@@ -141,7 +141,10 @@ public sealed class SiteScriptBehaviourTests
         Assert.Equal("Showing 4 apps.", Str(r["announcements"]!.AsArray().Last()));
     }
 
-    public sealed record ExploreCase(string Url, string? Preset = null, string? Popstate = null, string[]? Apps = null);
+    public sealed record ExploreCase(string Url, string? Preset = null, string? Popstate = null, string[]? Apps = null, ExploreStep[]? Steps = null);
+
+    /// <summary>A change in the form: the search text and the order, each left alone when null.</summary>
+    public sealed record ExploreStep(string? Q = null, string? Sort = null);
 
     private static JsonArray Explore(params ExploreCase[] cases) => SiteScripts.Run("explore", new { cases }).AsArray();
 
@@ -205,11 +208,38 @@ public sealed class SiteScriptBehaviourTests
         Assert.Equal("30", Str(sent["updatedWithin"]));
         Assert.Equal("60", Str(sent["minScore"]));
         Assert.Equal("hello", Str(sent["q"]));
+        Assert.Equal("4", Str(filtered["filterCount"])); // the filters in the panel; the search is beside it
         Assert.Equal("No apps match these filters", Str(filtered["results"]!["title"]));
         Assert.Empty(filtered["invalid"]!.AsArray());
 
         Assert.Equal("Showing 1 app.", Str(results[4]!["summary"]));
         Assert.Equal(["ARTICLE"], results[4]!["results"]!["childTags"]!.AsArray().Select(Str));
+    }
+
+    [NodeFact]
+    public void Explore_orders_a_search_by_best_match_unless_another_order_was_chosen()
+    {
+        (ExploreCase Case, string Sort, string Url)[] cases =
+        [
+            (new("/explore"), "updated", "/explore"),
+            (new("/explore?q=delta"), "relevance", "/explore?q=delta"),
+            (new("/explore?q=delta&sort=updated"), "updated", "/explore?q=delta&sort=updated"),
+            (new("/explore?sort=relevance"), "updated", "/explore?sort=relevance"), // nothing to match: never sent
+            (new("/explore?sort=toString"), "updated", "/explore?sort=toString"),
+            (new("/explore", Steps: [new(Q: "delta")]), "relevance", "/explore?q=delta"),
+            (new("/explore", Steps: [new(Q: "delta"), new(Sort: "updated")]), "updated", "/explore?q=delta&sort=updated"),
+            (new("/explore", Steps: [new(Q: "delta"), new(Q: "")]), "updated", "/explore"),
+            (new("/explore?sort=name", Steps: [new(Q: "delta")]), "name", "/explore?q=delta&sort=name"),
+            (new("/explore?q=delta", Popstate: "?"), "updated", "/explore"),
+        ];
+        var results = Explore(cases.Select(c => c.Case).ToArray());
+        for (var i = 0; i < cases.Length; i++)
+        {
+            var r = results[i]!;
+            Assert.Equal((i, cases[i].Sort), (i, Str(r["sort"])));
+            Assert.Equal((i, cases[i].Sort), (i, Str(r["appsRequests"]!.AsArray().Last()!["sort"])));
+            Assert.Equal((i, cases[i].Url), (i, Str(r["url"])!.TrimEnd('?')));
+        }
     }
 
     [NodeFact]

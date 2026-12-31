@@ -12,7 +12,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 
 | Method | Route | Returns | Notes |
 |---|---|---|---|
-| GET | /apps | Page&lt;AppSummary&gt; | `q, category, tag, source, modification, minOS, updatedWithin (days), minScore, verified, sort (updated\|name\|score\|created), order (asc\|desc)`; a non-empty `q` runs a full-text search and counts against the search budget, not the read budget (see Rate limits) |
+| GET | /apps | Page&lt;AppSummary&gt; | `q, category, tag, source, modification, minOS, updatedWithin (days), minScore, verified, sort (updated\|name\|score\|created\|relevance), order (asc\|desc)`; `sort=relevance` (best match first, the order of `/search`) needs a `q` and does not accept `order=asc`; a non-empty `q` runs a full-text search and counts against the search budget, not the read budget (see Rate limits) |
 | GET | /apps/{id} | AppDetail | 404 if not published; **307** to `/api/v1/apps/{targetId}` when the application was merged into a published one (see "Merged applications") |
 | GET | /apps/{id}/variants | VariantDto[] | |
 | GET | /apps/{id}/versions | Page&lt;VersionDto&gt; | `variant` filter |

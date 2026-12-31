@@ -414,7 +414,7 @@ The account, the Cloudflare bucket and the channels are managed on the **Telegra
 
 | Label | Key | Default | Allowed values | Applies | What it means |
 |---|---|---|---|---|---|
-| Catalog answer cache time | `ReadModels:CacheSeconds` | 60 s (1 min) | 0 s to 3,600 s (1 h) | After restart | Seconds whole-catalog answers (statistics, category and tag counts, the first updates page) are reused while the catalog is unchanged. 0 turns the cache off. |
+| Catalog answer cache time | `ReadModels:CacheSeconds` | 300 s (5 min) | 0 s to 3,600 s (1 h) | After restart | Seconds whole-catalog answers (statistics, category and tag counts, the first updates page, the first page of an app list without filters) are reused while the catalog is unchanged. 0 turns the cache off. |
 | Cached answers | `ReadModels:CacheMaxEntries` | 512 | 16 to 100,000 | After restart | Most cached answers kept in memory before old ones are dropped. |
 | App order: stale limit | `ReadModels:ProjectionMaxStaleSeconds` | 3,600 s (1 h) | 0 s to 86,400 s (1 d) | After restart | How old the app ordering may be and still be served while it is refreshed in the background. 0 always waits for a fresh one. |
 | App order: minimum refresh gap | `ReadModels:ProjectionMinRefreshIntervalSeconds` | 60 s (1 min) | 0 s to 3,600 s (1 h) | After restart | Fewest seconds between two background refreshes of the app ordering. |

@@ -10,10 +10,10 @@ public sealed class ReadModelOptions
 {
     public const string Section = "ReadModels";
 
-    /// <summary>Seconds a whole-catalog answer (statistics, category and tag counts, the first /updates page) is reused
-    /// while the catalog revision is unchanged. The TTL also bounds staleness from changes that do not bump the
+    /// <summary>Seconds a whole-catalog answer (statistics, category and tag counts, the first /updates page, the
+    /// first page of an app list with no filter but a category) is reused while the catalog revision is unchanged. The TTL also bounds staleness from changes that do not bump the
     /// revision (an absent listing passing its grace period). 0 disables the cache.</summary>
-    public int CacheSeconds { get; set; } = 60;
+    public int CacheSeconds { get; set; } = 300;
 
     /// <summary>Entries kept at most; expired entries are dropped first when the cache is full.</summary>
     public int CacheMaxEntries { get; set; } = 512;

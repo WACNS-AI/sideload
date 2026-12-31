@@ -152,7 +152,8 @@ public sealed partial class StaticSiteTests
         Assert.Contains("link.setAttribute('href', '#provenance-title');", js, StringComparison.Ordinal);
         Assert.Contains("'Listed by ' + counted(rows.length, 'source')", js, StringComparison.Ordinal);
         Assert.Contains("counted(verified, 'publisher-verified source')", js, StringComparison.Ordinal);
-        Assert.Contains("' variants from a publisher-verified source'", js, StringComparison.Ordinal);
+        Assert.Contains("counted(variants.length, 'variant') + ' from a publisher-verified source'", js, StringComparison.Ordinal);
+        Assert.Contains("if (!verified) return null;", js, StringComparison.Ordinal); // never "0 of 1" beside a verified source
         // No summary while loading, when the request fails or when nothing lists the app.
         Assert.Contains("if (!rows || !rows.length) return;", js, StringComparison.Ordinal);
 
