@@ -13,9 +13,9 @@
     'storage-full': ['warning', 'Cloudflare limit reached']
   };
   var places = {
-    Telegram: ['Telegram', 'Sideload streams the files from your private Telegram channel. Needs nothing else, and uses this server\u2019s traffic.'],
-    Cloudflare: ['Cloudflare', 'Downloads come straight from your Cloudflare bucket.'],
-    Both: ['Both', 'Downloads come from Cloudflare. If a copy there cannot be reached, Sideload streams the one in Telegram.']
+    Telegram: ['Telegram', 'Sideload streams the files from your private Telegram channel. Needs nothing else, and uses this server\u2019s traffic.', 'streamed by Sideload'],
+    Cloudflare: ['Cloudflare', 'Downloads come straight from your Cloudflare bucket.', 'straight from your bucket'],
+    Both: ['Both', 'Downloads come from Cloudflare. If a copy there cannot be reached, Sideload streams the one in Telegram.', 'Cloudflare first, Telegram as the reserve']
   };
 
   function statusBadge(kind, text) { return h('span', { 'class': 'badge ih-badge ih-badge-' + kind, text: text }); }
@@ -133,14 +133,14 @@
             a ? IH.button('Sign out…', { icon: 'LogOut', variant: 'btn-outline-danger', onClick: signOut }) : null) : null);
 
         var cloud = r.cloud;
-        function amount(n, bytes) { return n + (n === 1 ? ' file, ' : ' files, ') + IH.fmtBytes(bytes); }
+        function amount(n, bytes) { return [n + (n === 1 ? ' file, ' : ' files, '), IH.fmtBytes(bytes)]; }
         IH.replace(IH.byId('telegram-storage'),
           h('p', { 'class': 'mb-1' }, h('strong', { text: 'All channels: ' + places[r.storage][0] + '. ' }), places[r.storage][1]),
           r.storage !== 'Telegram' && !(cloud && cloud.readable) ? h('p', { 'class': 'mb-1 text-danger', text: 'Cloudflare is not set up, so files are kept in Telegram.' }) : null,
-          h('p', { 'class': 'mb-1' }, 'In Telegram: ' + amount(r.telegramFiles, r.telegramBytes) + '. Downloads now: ' + r.activeDownloads + ' of at most ' + r.maxDownloads + '.'),
+          h('p', { 'class': 'mb-1' }, 'In Telegram: ', amount(r.telegramFiles, r.telegramBytes), '. Downloads now: ' + r.activeDownloads + ' of at most ' + r.maxDownloads + '.'),
           h('p', { 'class': 'mb-1' }, 'In Cloudflare: ',
             !cloud ? 'not set up.' : !cloud.readable ? [statusBadge('danger', 'Not readable'), ' Enter the keys again.']
-              : [amount(r.cloudFiles, r.cloudBytes) + ' of at most ' + IH.fmtBytes(r.maxCloudBytes) + '. Bucket ', h('code', { text: cloud.bucket }), ' at ', h('code', { text: cloud.publicBaseUrl }), '.']),
+              : [amount(r.cloudFiles, r.cloudBytes), ' of at most ', IH.fmtBytes(r.maxCloudBytes), '. Bucket ', h('code', { text: cloud.bucket }), ' at ', h('code', { text: cloud.publicBaseUrl }), '.']),
           isOwner ? h('div', { 'class': 'ih-row-actions' },
             IH.button('Choose for all channels\u2026', { icon: 'HardDrive', onClick: function () { choosePlace(null); } }),
             IH.button(cloud ? 'Change Cloudflare\u2026' : 'Set up Cloudflare\u2026', { icon: 'Cloud', onClick: function () { setUp(cloud); } }),
@@ -204,12 +204,11 @@
       function choosePlace(c) {
         var ready = !!(page.cloud && page.cloud.readable);
         var options = C.telegramStorageModes.filter(function (m) { return ready || m === 'Telegram'; })
-          .map(function (m) { return { value: m, label: places[m][0] }; });
+          .map(function (m) { return { value: m, label: places[m][0] + ': ' + places[m][2] }; });
         if (c) options.unshift({ value: 'all', label: 'As all channels (' + places[page.storage][0] + ')' });
         IH.formDialog({
           title: c ? 'Where to keep the files of ' + (c.title || c.url) : 'Where to keep files',
-          intro: C.telegramStorageModes.map(function (m) { return places[m][0] + ': ' + places[m][1]; }).join(' ')
-            + (ready ? '' : ' Set up Cloudflare to choose it.') + ' Download links stay the same, and an old copy is deleted only after the new one is there.',
+          intro: (ready ? '' : 'Set up Cloudflare first to have more choices. ') + 'Download links stay the same, and an old copy is deleted only after the new one is there.',
           fields: [{ name: 'storage', label: 'Keep files in', type: 'select', required: true, options: options, value: c ? c.storage || 'all' : ready ? page.storage : 'Telegram' }],
           submitLabel: 'Save',
           onSubmit: function (v) {

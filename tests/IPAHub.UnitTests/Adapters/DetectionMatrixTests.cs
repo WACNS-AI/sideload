@@ -161,6 +161,6 @@ public class DetectionMatrixTests
         services.AddSingleton<AdapterRegistry>();
         using var sp = services.BuildServiceProvider();
         var reg = sp.GetRequiredService<AdapterRegistry>();
-        Assert.Equal([SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases, SourceFormat.GitLabReleases], reg.All.Select(a => a.Format));
+        Assert.Equal([SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases, SourceFormat.GitLabReleases, SourceFormat.Telegram], reg.All.Select(a => a.Format));
     }
 }
