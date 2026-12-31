@@ -91,10 +91,10 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void BuilderPage_output_names_what_it_does_and_keeps_the_untested_note()
+    public void BuilderPage_output_names_what_it_does()
     {
         var html = BuilderPage_Html();
-        Assert.Contains("Not yet tested on real devices", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("tested on real devices", html, StringComparison.Ordinal);
         Assert.Contains("adds a feed to your installer. It does not install an app.", html, StringComparison.Ordinal);
         Assert.Contains("Publisher verified only (provenance, not a security check)", html, StringComparison.Ordinal);
 

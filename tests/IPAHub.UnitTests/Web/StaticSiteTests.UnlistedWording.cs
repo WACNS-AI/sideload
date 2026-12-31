@@ -11,7 +11,7 @@ namespace IPAHub.UnitTests.Web;
 public sealed partial class StaticSiteTests
 {
     /// <summary>The asset release token of the current release (last moved for the builder's sort: ui.js and builder.js changed).</summary>
-    private const string CurrentAssetToken = "20261231";
+    private const string CurrentAssetToken = "20270101";
 
     [Fact]
     public void Transparency_page_says_unlisted_sources_exist_and_are_not_shown_publicly()

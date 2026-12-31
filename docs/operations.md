@@ -20,16 +20,26 @@ Docker (`mem_limit` = `memswap_limit`, so no swap); a container that exceeds its
 | Sideload component | Limit (MiB) | When | Source |
 |---|---:|---|---|
 | `db` (MySQL 8.0, buffer pool 256M, max_connections 60, performance_schema off) | 768 | always | `deploy/compose.yml` |
-| `sideload-app` (API, website, workers, publisher in one .NET process) | 768 | always | `deploy/compose.yml` |
+| `sideload-app` (API, website, workers, publisher in one .NET process) | 3,072 | always | `deploy/compose.yml` |
 | `cloudflared` | 128 | always | `deploy/compose.yml` |
-| **Steady-state ceiling** | **1,664** | | |
-| Migration one-off (`compose run --rm --no-deps migrate`), beside the old `sideload-app` | 768 | during a deploy, seconds to minutes | `deploy/setup.sh` |
+| **Steady-state ceiling** | **3,968** | | |
+| Migration one-off (`compose run --rm --no-deps migrate`), beside the old `sideload-app` | 3,072 | during a deploy, seconds to minutes | `deploy/setup.sh` |
 | Restore-drill MySQL container | 1,024 | monthly, a few minutes | `deploy/restore-drill.sh` |
-| `--healthcheck` probe process | inside `sideload-app`'s 768 | every 30 s, about a second | `Dockerfile` |
-| **Worst-case transient ceiling** | **about 3,456** | deploy and drill at the same time (they are not scheduled together) | |
+| `--healthcheck` probe process | inside `sideload-app`'s 3,072 | every 30 s, about a second | `Dockerfile` |
+| **Worst-case transient ceiling** | **about 8,064** | deploy and drill at the same time (they are not scheduled together) | |
 
-The .NET GC sizes its heap from the container limit (by default 75% of it), so the app's 768 MiB caps its managed
-heap at roughly 576 MiB.
+The .NET GC sizes its heap from the container limit (by default 75% of it), so the app's 3 GiB caps its managed
+heap at roughly 2.25 GiB.
+
+The app's limit was 768 MiB until 2026-12-30. That day, with about 14,400 listings, its container was seen at the limit
+(805 of 805 MB) and the process restarted in the middle of a publication; the retry five minutes later succeeded, again
+at the limit. The publisher holds every published listing in memory while it writes the files, so its need grows with
+the catalog. Not measured: the peak at 50,000 listings.
+The "Memory used" figure on the Overview page counted the cache of written files until 2026-12-31, so the readings at the
+limit above and later ones near 3 GiB overstate what the app needed. One publication of 20,621 listings writes 916 MB of
+files. The app's own peak has not been measured; the restart during a publication was real.
+Since 2026-12-31 the live server runs with `APP_MEMORY_LIMIT` = `5g` (the owner's decision).
+The GitHub variable `APP_MEMORY_LIMIT` (`1g` to `6g`) changes the limit at the next deploy, without a code change.
 
 The other projects' own limits, as written in their compose files (their business; listed only to show the server is
 overcommitted on paper, which is normal because limits are ceilings, not use): kingshot `db` 5 GiB, `app` 3 GiB,
@@ -59,7 +69,8 @@ Server: 96 GB, 83 GB free (2026-12-17). Sideload uses:
 | Images | Docker | newest 3 `ghcr.io/wacns-ai/sideload` tags kept (`deploy/setup.sh`) plus mysql and cloudflared |
 | Container logs | Docker | json-file 10 MB x 3 per container |
 | Script logs | `/var/log/sideload-*.log` | logrotate weekly, 8 kept, compressed (`/etc/logrotate.d/sideload`) |
-| IPA binaries | none | never stored ([ADR 0004](adr/0004-no-binary-hosting.md)) |
+| App icons | `/opt/sideload/data/icons` | about 20 KB per app icon; read again from the app files when lost ([ADR 0015](adr/0015-icons-from-app-files.md)) |
+| IPA binaries | none on the server | never stored here ([ADR 0004](adr/0004-no-binary-hosting.md)); files of approved Telegram channels are in a private Telegram channel or in Cloudflare R2, capped there by `Telegram:MaxCloudGigabytes` ([ADR 0016](adr/0016-telegram-channels.md)) |
 
 Image and database sizes have not been measured yet. The spec's high-water marks (75/85/95%) are the thresholds to act
 on ([runbooks.md, Disk pressure](runbooks.md#disk-pressure)). Automatic disk alerts belong to the Operations module;
@@ -109,7 +120,7 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
 `src/IPAHub.Infrastructure/Operations`):
 
 - Health evaluation every `Health:IntervalSeconds` (60 s) opens incidents (`source_failing`, `publication_stale`,
-  `disk_usage`, `dead_jobs`, `backup_stale`) and resolves them, with hysteresis: a condition must be seen
+  `disk_usage`, `dead_jobs`, `backup_stale`, `telegram_rest`) and resolves them, with hysteresis: a condition must be seen
   `Health:OpenAfterEvaluations` (2) times in a row to open and be absent `Health:ResolveAfterEvaluations` (3) times in
   a row to resolve, so one slow sample does not page anyone. Thresholds: `Health:SourceFailureThreshold`,
   `Health:PublicationStaleHours`, `Health:BackupMaxAgeHours`. Open incidents are on the admin overview and

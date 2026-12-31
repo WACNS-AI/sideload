@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using IPAHub.Application.Normalization;
 using IPAHub.Domain;
 
 namespace IPAHub.Application.Publication.Exporters;
@@ -8,7 +9,7 @@ namespace IPAHub.Application.Publication.Exporters;
 /// AltStore source format v2 (versions array; https://faq.altstore.io/developers/make-a-source). It is the base of the
 /// SideStore, Feather, KSign and LiveContainer exports, which differ only in the hooks below (see docs/compatibility.md).
 /// AltStore requires bundle identifiers to be unique within a source, so when several variants share a bundle ID only
-/// the most recently updated one is kept here; the others remain in formats that allow duplicates.
+/// one is kept here (<see cref="Select"/>): the official one, otherwise the highest version; the others remain in formats that allow duplicates.
 /// AltStore decodes <c>iconURL</c> on every app and <c>date</c> on every version as required keys, and one app that
 /// fails to decode fails the whole source, so this format always writes both (<see cref="RequireIcon"/> and
 /// <see cref="RequireVersionDates"/>); formats whose decoders tolerate them override those hooks.
@@ -63,7 +64,7 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
         w.WriteString("identifier", identity.Identifier);
         if (identity.Description is not null) w.WriteString("subtitle", identity.Description);
         if (identity.Description is not null) w.WriteString("description", identity.Description);
-        if (identity.IconUrl is not null) w.WriteString("iconURL", identity.IconUrl);
+        if (ExportJson.RepositoryIcon(identity, apps) is { } icon) w.WriteString("iconURL", icon);
         if (identity.Website is not null) w.WriteString("website", identity.Website);
         w.WriteString("tintColor", identity.TintColor);
         w.WriteString("sourceURL", sourceUrl);
@@ -115,13 +116,26 @@ public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingC
     protected IEnumerable<ExportApp> Select(IReadOnlyList<ExportApp> apps)
     {
         if (!UniqueBundleIds) return apps;
-        // Keep, per bundle ID, the listing updated most recently; tie-break by ids for determinism. Preserve input order.
+        // Keep, per bundle ID, the most official listing (a fork or mod never replaces the publisher's app because it was
+        // built later), then a build its source does not call beta, then a version number over a bare tag ("nightly",
+        // "test9", which has no order against one), then the highest version and build, then the newest date; ids for
+        // determinism. Preserve input order.
         var keep = apps
             .GroupBy(a => BundleIdentifier.Canonical(a.BundleId))
-            .Select(g => g.OrderByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
+            .Select(g => g.OrderBy(a => a.OfficialRank)
+                .ThenBy(a => VariantChannels.FromKey(a.VariantKey) == VariantChannels.Beta).ThenBy(a => !StartsWithNumber(a.Latest.Version))
+                .ThenByDescending(a => a.Latest.Version, VersionOrdering.Instance).ThenByDescending(a => a.Latest.Build, VersionOrdering.Instance)
+                .ThenByDescending(a => VersionDate(a.Latest) ?? a.UpdatedAt).ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).First())
             .Select(a => (a.ApplicationId, a.VariantId))
             .ToHashSet();
         return apps.Where(a => keep.Contains((a.ApplicationId, a.VariantId)));
+    }
+
+    private static bool StartsWithNumber(string version)
+    {
+        var v = version.AsSpan().Trim();
+        if (v.Length > 1 && (v[0] is 'v' or 'V')) v = v[1..];
+        return v.Length > 0 && char.IsAsciiDigit(v[0]);
     }
 
     protected virtual void WriteApp(Utf8JsonWriter w, ExportApp app)
@@ -310,6 +324,24 @@ public static class ExportJson
 
     /// <summary>URL of the static file an exporter key is published as: {base}/repo.{key}.json.</summary>
     public static string SourceUrl(RepositoryIdentity identity, string key) => identity.BaseUrl.TrimEnd('/') + "/repo." + key + ".json";
+
+    /// <summary>The icon of the repository itself: the configured one, otherwise the Sideload logo
+    /// (<see cref="LogoIconPath"/>). With <see cref="RepositoryIdentity.IconFromListings"/> (one source's private feed) it
+    /// is that of the first listing by name that has an icon instead (by name, so that an app update does not change the
+    /// feed's icon), and null when none has. It never stands in for a listing's
+    /// own missing icon.</summary>
+    public static string? RepositoryIcon(RepositoryIdentity identity, IReadOnlyList<ExportApp> apps)
+    {
+        if (!string.IsNullOrEmpty(identity.IconUrl)) return identity.IconUrl;
+        return identity.IconFromListings
+            ? apps.Where(a => !string.IsNullOrEmpty(a.IconUrl)).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).FirstOrDefault()?.IconUrl
+            : identity.BaseUrl.TrimEnd('/') + LogoIconPath;
+    }
+
+    /// <summary>Site path of the Sideload logo as a square 512x512 PNG (the host's wwwroot): installers do not show the
+    /// site's SVG logo reliably, and they round the corners themselves.</summary>
+    public const string LogoIconPath = "/img/logo-512.png";
 
     /// <summary>Site path of the generic app icon placeholder (a plain 128x128 PNG in the host's wwwroot). It marks an
     /// unknown icon; it is not the app's icon.</summary>

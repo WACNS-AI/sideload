@@ -181,6 +181,12 @@
   function renderUpstream(d) {
     var s = d.source;
     var url = ui.safeUrl(s.url);
+    if (/^https:\/\/t\.me\/c\//.test(url || '')) {
+      // The address of a private channel opens for its members only.
+      $('#source-upstream-body').empty().append(el('p', { cls: 'mb-0', text: 'This source is a private Telegram channel, so it has no public address. Sideload offers its files.' }));
+      ui.busy('#source-upstream-body', false);
+      return;
+    }
     // One name for the field and its Copy button: the button's hidden text says what the visible label says.
     var name = "Publisher's feed URL";
     var field = ui.copyField('source-url', name, ui.safeUrl(s.url) || '');

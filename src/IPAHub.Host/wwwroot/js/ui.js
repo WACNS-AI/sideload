@@ -169,7 +169,7 @@
     },
     /** Source/export format names keep their product spelling. */
     format: function (value) {
-      var map = { AltStore: 'AltStore', ESign: 'ESign', Scarlet: 'Scarlet', GitHubReleases: 'GitHub releases', Unknown: 'Unknown' };
+      var map = { AltStore: 'AltStore', ESign: 'ESign', Scarlet: 'Scarlet', GitHubReleases: 'GitHub releases', GitLabReleases: 'GitLab releases', Telegram: 'Telegram channel', Unknown: 'Unknown' };
       return map[value] || value || 'Unknown';
     },
     /** Splits PascalCase enum names for display: "PublisherVerified" -> "Publisher verified". */
@@ -188,6 +188,15 @@
     var d = toDate(value);
     if (!d) return el('span', { text: none !== undefined && none !== null ? none : (prefix ? prefix + ' unknown' : 'Unknown') });
     return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + fmt.relative(d) });
+  }
+
+  /** `time` for a release. A publisher ahead of the reader's time zone can date one tomorrow: that is shown as today, and
+   *  any later date as the date itself, never as "in 1 hour". */
+  function releaseTime(value, prefix) {
+    var d = toDate(value);
+    if (!d || d.getTime() <= Date.now()) return time(value, prefix);
+    var label = d.getTime() - Date.now() < 86400000 ? rtf.format(0, 'day') : fmt.date(d);
+    return el('time', { attrs: { datetime: d.toISOString(), title: fmt.dateTime(d) }, text: (prefix ? prefix + ' ' : '') + label });
   }
 
   /** The full local date and time as text ("December 18, 2026 at 10:00 AM"), or '' when there is none. */
@@ -384,7 +393,7 @@
   function appCard(app, opts) {
     opts = opts || {};
     var href = '/app/' + encodeURIComponent(String(app.id));
-    var released = app.latestReleaseDate ? time(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
+    var released = app.latestReleaseDate ? releaseTime(app.latestReleaseDate, 'Released') : time(app.updatedAt, 'Updated');
     var meta = el('ul', { cls: 'app-meta' }, [
       el('li', { text: fmt.category(app.category) }),
       app.latestVersion ? el('li', { text: 'v' + app.latestVersion }) : null,
@@ -500,7 +509,7 @@
   // InnoDB's default full-text stopwords, as the API drops them (SearchTerms.Stopwords).
   var SEARCH_STOPWORDS = ['a', 'about', 'an', 'are', 'as', 'at', 'be', 'by', 'com', 'de', 'en', 'for', 'from', 'how', 'i', 'in', 'is',
     'it', 'la', 'of', 'on', 'or', 'that', 'the', 'this', 'to', 'was', 'what', 'when', 'where', 'who', 'will', 'with', 'und', 'www'];
-  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
   var SEARCH_WORD_CHAR = /[\p{L}\p{Nd}_]/u;
 
   /** Lower-cased words, split the way SearchTerms.Tokenize splits them on the server: one UTF-16 unit at a time, like a
@@ -711,12 +720,11 @@
   var INSTALLER_EVENT = 'ih:installer';
 
   function installerEntry(key, label, scheme, pathBased) {
-    return Object.freeze({ key: key, label: label, scheme: scheme, pathBased: pathBased, handoff: 'untested' });
+    return Object.freeze({ key: key, label: label, scheme: scheme, pathBased: pathBased });
   }
 
   // In InstallerKeys.All order. scheme: the installer's "add source" link prefix, null when it has none. pathBased: the
-  // raw https URL follows the prefix (Feather, KSign); the others take it percent-encoded after "?url=". handoff: whether
-  // opening the installer from such a link was tried on a device. None has been, so every entry says 'untested'.
+  // raw https URL follows the prefix (Feather, KSign); the others take it percent-encoded after "?url=".
   var INSTALLERS = Object.freeze([
     installerEntry('altstore', 'AltStore', 'altstore://source?url=', false),
     installerEntry('sidestore', 'SideStore', 'sidestore://source?url=', false),
@@ -1301,10 +1309,6 @@
     var copyBtn = copyButton(input, 'feed URL', 'btn btn-outline-primary');
     copyBtn.setAttribute('data-feed-copy', '');
     var count = opts.count === false ? null : el('p', { cls: 'feed-count d-none', attrs: { 'data-feed-count': true, role: 'status', 'aria-live': 'polite' } });
-    var untested = el('p', {
-      cls: 'feed-untested',
-      text: 'Link formats were checked in a browser. Opening the installer from this button has not been tested on an iPhone.'
-    });
     var json = el('a', { attrs: { target: '_blank', rel: 'noopener noreferrer nofollow', 'data-feed-json': true } },
       ['Open feed JSON', ' ', icon('external-link', 'icon-inline'), srOnly('(opens in a new tab)')]);
     var builder = opts.builderLink === false ? null : el('a', { attrs: { 'data-feed-builder': true }, text: 'Customize in builder' });
@@ -1319,7 +1323,6 @@
         el('div', { cls: 'feed-url' }, [input, copyBtn])
       ]),
       count,
-      untested,
       el('p', { cls: 'feed-links' }, [json, builder])
     ]);
 
@@ -1382,7 +1385,6 @@
       var steps = el('a', { text: 'Steps for ' + entry.label });
       steps.setAttribute('href', '/install#install-' + entry.key);
       help.appendChild(steps);
-      untested.classList.toggle('d-none', !addLink);
 
       input.value = url;
       copyBtn.disabled = !url;
@@ -1803,6 +1805,7 @@
     externalLink: externalLink,
     appIcon: appIcon,
     time: time,
+    releaseTime: releaseTime,
     exactTime: exactTime,
     announce: announce,
     toast: toast,

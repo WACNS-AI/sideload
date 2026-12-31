@@ -205,8 +205,8 @@ public class ReadModelSqlTests
         Assert.Contains("WHERE v.ApplicationId IN @owners", CatalogQueries.LatestCandidatesSql);
         // The latest version is chosen by the rule of the exports, never by the newest release time.
         Assert.DoesNotContain("UpdateKey", CatalogQueries.LatestCandidatesSql);
-        Assert.Contains("OVER (PARTITION BY v.ApplicationId) AS TopVersionLead", CatalogQueries.LatestCandidatesSql);
-        Assert.Contains("WHERE c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead", CatalogQueries.LatestCandidatesSql);
+        Assert.Contains("OVER (PARTITION BY p.OwnerId, p.Official) AS TopVersionLead", CatalogQueries.LatestCandidatesSql);
+        Assert.Contains("WHERE c.Official = c.AnyOfficial AND (c.VersionLead IS NULL OR c.VersionLead = c.TopVersionLead)", CatalogQueries.LatestCandidatesSql);
         Assert.Contains("(s.TrustState, v.ProvenanceState) IN (('PublisherVerified','Verified'))", CatalogQueries.SummarySql);
     }
 

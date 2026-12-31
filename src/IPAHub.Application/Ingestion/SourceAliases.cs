@@ -41,6 +41,13 @@ public interface ISourceAliasStore
     Task<AliasChanges> ReconcileAliasesAsync(long sourceId, IReadOnlyCollection<string> canonicalUrls, DateTimeOffset now, CancellationToken ct);
 }
 
+/// <summary>Finds sources that serve the same document. Implemented by the source repository.</summary>
+public interface ISourceContentLookup
+{
+    /// <summary>Another source whose current document has this content hash, or null.</summary>
+    Task<long?> FindOtherWithContentAsync(long sourceId, string contentHash, CancellationToken ct);
+}
+
 public static class SourceAliasRules
 {
     /// <summary>Longest URL <c>SourceAliases.Url</c> holds.</summary>

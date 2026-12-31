@@ -1,5 +1,8 @@
 using System.IO.Compression;
 using IPAHub.Host.Web;
+using IPAHub.Host.Shared;
+using IPAHub.Infrastructure.Icons;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
@@ -76,9 +79,53 @@ public static partial class WebModule
             app.MapMethods(route, [HttpMethods.Get, HttpMethods.Head], (HttpContext ctx) => ServePage(ctx, files, file))
                 .ExcludeFromDescription();
 
+        // Icons read from app files (ADR 0015). The name is the hash of the content, so a copy never goes stale.
+        app.MapMethods("/icons/{hash}.png", [HttpMethods.Get, HttpMethods.Head], (string hash, HttpContext ctx, AppIconFiles icons) =>
+            {
+                if (icons.Find(hash) is not { } path) return Results.NotFound();
+                ctx.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                ctx.Response.Headers.AccessControlAllowOrigin = "*";
+                return Results.File(path, "image/png", entityTag: new EntityTagHeaderValue($"\"{hash}\""));
+            })
+            .ExcludeFromDescription();
+
+        // Files of approved Telegram channels: a redirect to Cloudflare, or streamed from the private storage channel (ADR 0016).
+        app.MapMethods("/files/{token}/{name}", [HttpMethods.Get, HttpMethods.Head], DownloadAsync)
+            .RequireRateLimiting(RateLimits.PublicRead)
+            .ExcludeFromDescription();
+
         // The admin UI is static files under /admin; redirect so its relative asset paths resolve.
         app.MapMethods("/admin", [HttpMethods.Get, HttpMethods.Head], () => Results.Redirect(WebPages.AdminIndex))
             .ExcludeFromDescription();
+    }
+
+    private static async Task<IResult> DownloadAsync(string token, string name, HttpContext ctx, TelegramDownloads downloads, CancellationToken ct)
+    {
+        // Asked again for every request: a takedown must not live on in a cache.
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (await downloads.FindAsync($"{token}/{name}", ct) is not { } file) return Results.NotFound();
+        if (await downloads.CloudUrlAsync(file, ct) is { } cloud) return Results.Redirect(cloud);
+        Stream? stream;
+        try
+        {
+            // A HEAD request (link checks, installers asking for the size) is answered without Telegram.
+            stream = HttpMethods.IsHead(ctx.Request.Method)
+                ? new TelegramFileStream(file.Size, (_, _, _) => throw new InvalidOperationException("HEAD has no body."), () => ValueTask.CompletedTask)
+                : await downloads.OpenAsync(file, RateLimits.ClientNetwork(ctx.Connection.RemoteIpAddress), ct);
+        }
+        catch (TelegramException ex)
+        {
+            if (ex.Code == "file_missing") return Results.NotFound();
+            stream = null;
+        }
+
+        if (stream is null)
+        {
+            ctx.Response.Headers.RetryAfter = "60";
+            return Results.Text("Too many downloads right now, or Telegram cannot be reached. Try again in a minute.", statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        return Results.Stream(stream, "application/octet-stream", file.FileName, entityTag: new EntityTagHeaderValue($"\"{file.TelegramFileId}\""), enableRangeProcessing: true);
     }
 
     private static IResult ServePage(HttpContext ctx, IFileProvider files, string file)

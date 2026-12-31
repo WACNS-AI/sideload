@@ -11,4 +11,14 @@ public static class FetchErrorCodes
     public const string RateLimited = "rate_limited";
     /// <summary>The response body broke off mid-stream (length mismatch, truncated chunked body, reset). Transient.</summary>
     public const string BodyRead = "body_read";
+    /// <summary>Every connection for the host (tokens, proxies and direct) is resting; the upstream was not contacted.</summary>
+    public const string ExitsResting = "exits_resting";
+    /// <summary>The outbound proxies or tokens that were tried failed before the upstream answered.</summary>
+    public const string ProxyError = "proxy_error";
+
+    /// <summary>The Telegram channel has not been read yet (no account signed in, or it was added a moment ago).</summary>
+    public const string TelegramNotScanned = "telegram_not_scanned";
+
+    /// <summary>True for failures on our side of the upstream: they never count against the source's health.</summary>
+    public static bool IsLocal(string? code) => code is LocalQueueTimeout or ExitsResting or ProxyError or TelegramNotScanned;
 }

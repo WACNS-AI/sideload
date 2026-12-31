@@ -4,6 +4,8 @@ using System.Text.Json;
 using IPAHub.Application.Normalization;
 using IPAHub.Application.Ports;
 using IPAHub.Application.Sources;
+using IPAHub.Application.Sources.Adapters;
+using IPAHub.Application.Sources.Releases;
 using IPAHub.Domain;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -60,10 +62,15 @@ public sealed class IngestionService(
     TimeProvider clock,
     ILogger<IngestionService> log,
     ISourceSettingsReader? settingsReader = null,
-    IIngestionStateStore? state = null)
+    IIngestionStateStore? state = null,
+    IAppIconReader? icons = null,
+    ITelegramDocuments? telegram = null,
+    IAppFileReader? appFiles = null)
 {
     public const string SuspiciousShrink = "suspicious_shrink";
     public const string ShrinkAccepted = "shrink_accepted";
+    /// <summary>History code of an applied document that another source already serves, byte for byte.</summary>
+    public const string DuplicateContent = "duplicate_content";
     /// <summary>Appended to the fetch-history message of a permanent failure.</summary>
     public const string PermanentFailureNote = "Permanent failure: not retried for about 24 h; review the source URL.";
 
@@ -102,6 +109,7 @@ public sealed class IngestionService(
         // Listings in a document that was parsed but not applied (suspicious shrink): recorded in the fetch history so an
         // Owner can see what accepting it would leave. Never written to the source itself.
         int? rejectedCount = null;
+        var filesPending = false;
 
         switch (response.Status)
         {
@@ -119,8 +127,27 @@ public sealed class IngestionService(
                 }
 
                 var context = AdapterContext.FromSettings(settingsJson, source.Name, source.CanonicalUrl);
-                IReadOnlyList<NormalizedListing>? listings;
-                (outcome, parsed, listings, errorCode, errorMessage) = ParseAndNormalize(source, response.Body!, context);
+                IReadOnlyList<NormalizedListing>? listings = null;
+                (outcome, parsed, errorCode, errorMessage) = Parse(source, response.Body!, context);
+                if (appFiles is not null && parsed is not null && adapters.For(parsed.Format) is ReleaseListAdapter releases)
+                {
+                    FetchResponse? failed;
+                    (outcome, parsed, errorCode, errorMessage, filesPending, failed) = await WithAppFilesAsync(source, releases, response.Body!, context, ct);
+                    if (failed is not null)
+                    {
+                        // The rest of the project's releases could not be read: what this document lacks may be there.
+                        response = failed;
+                        break;
+                    }
+                }
+
+                if (outcome == FetchOutcome.Changed && parsed is not null)
+                {
+                    (parsed, var iconPending) = await WithIconAsync(source, parsed, context, ct);
+                    filesPending |= iconPending;
+                    (outcome, parsed, listings, errorCode, errorMessage) = Normalize(source, parsed);
+                }
+
                 if (outcome != FetchOutcome.Changed || parsed is null || listings is null) break;
 
                 if (IsSuspiciousShrink(source, listings.Count))
@@ -148,6 +175,15 @@ public sealed class IngestionService(
                 // normalized listings stay alive.
                 response = response with { Body = null };
                 observation = await catalog.ApplyObservationAsync(source, listings, started, ct);
+                if (errorCode is null && sources is ISourceContentLookup lookup
+                    && await lookup.FindOtherWithContentAsync(source.Id, response.ContentHash!, ct) is { } twin)
+                {
+                    // Applied all the same (its listings merge with the other's); an administrator decides which one to retire.
+                    errorCode = DuplicateContent;
+                    errorMessage = $"The document is identical to that of source {twin}; one of the two can be retired.";
+                    log.LogWarning("Source {SourceId} serves the same document as source {OtherId}", source.Id, twin);
+                }
+
                 // Re-parsed for a new adapter or settings while the upstream document itself did not change.
                 if (response.ContentHash == source.LastContentHash) outcome = FetchOutcome.Unchanged;
                 break;
@@ -192,7 +228,10 @@ public sealed class IngestionService(
             ct);
 
         if (applied is not null && state is not null)
-            await state.SaveParseFingerprintAsync(source.Id, Fingerprint(applied.Format, applied.AdapterVersion, settingsJson, source.Visibility),
+            // While an app file or icon is pending the stored fingerprint matches nothing, so the next fetch parses the document
+            // again, changed or not, and asks for it again.
+            await state.SaveParseFingerprintAsync(source.Id,
+                Fingerprint(applied.Format, applied.AdapterVersion + (filesPending ? "\nfiles pending" : ""), settingsJson, source.Visibility),
                 $"{applied.Format}/{applied.AdapterVersion}", finished, ct);
 
         if (success)
@@ -204,8 +243,8 @@ public sealed class IngestionService(
     }
 
     /// <summary>Errors that say nothing bad about the upstream do not push it towards Degraded/Offline: a local queue
-    /// timeout never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
-    private static bool CountsAsFailure(string? errorCode) => errorCode is not (SuspiciousShrink or FetchErrorCodes.LocalQueueTimeout);
+    /// timeout, resting connections or a failing outbound proxy never reached it, and a suspicious shrink is a well-formed answer we chose not to apply yet.</summary>
+    private static bool CountsAsFailure(string? errorCode) => errorCode != SuspiciousShrink && !FetchErrorCodes.IsLocal(errorCode);
 
     /// <summary>Reconciles the source's aliases with the redirects a successful fetch followed: new permanent targets
     /// are added, aliases whose redirect is gone are removed. Only when the fetcher reports redirects (with a plain
@@ -233,7 +272,10 @@ public sealed class IngestionService(
             _o.MaxDecompressedBytes, TimeSpan.FromSeconds(_o.FetchDeadlineSeconds));
         try
         {
-            var response = fetcher is IRedirectReportingFetcher reporting
+            // A Telegram channel is no document on the web: it is built from what the channel's sync has stored (ADR 0016).
+            var response = source.Format == SourceFormat.Telegram
+                ? telegram is null ? Failed(FetchErrorCodes.TelegramNotScanned, "Telegram channels are not available.") : await telegram.GetAsync(source, ct)
+                : fetcher is IRedirectReportingFetcher reporting
                 ? await reporting.GetAsync(request, redirects, ct)
                 : await fetcher.GetAsync(request, ct);
             if (response.Status == FetchStatus.Ok && (response.Body is null || response.ContentHash is null))
@@ -287,14 +329,92 @@ public sealed class IngestionService(
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{format}\n{adapterVersion}\n{settingsJson ?? ""}{(visibility == SourceVisibility.Listed ? "" : "\nvisibility=" + visibility)}")));
 
-    private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) ParseAndNormalize(SourceRecord source, byte[] body,
-        AdapterContext context)
+    /// <summary>
+    /// Parses a release list again with what its app files say about themselves (ADR 0017), so names decide nothing that the
+    /// files answer. An app the source lists but this document has no file for is looked for in the project's longer list:
+    /// a project that releases its editions in turn never has them all in its newest release.
+    /// </summary>
+    /// <returns><c>Failed</c>: the longer list was needed and could not be read; the fetch counts as failed.</returns>
+    private async Task<(FetchOutcome, ParsedSource?, string?, string?, bool Pending, FetchResponse? Failed)> WithAppFilesAsync(SourceRecord source,
+        ReleaseListAdapter adapter, byte[] body, AdapterContext context, CancellationToken ct)
     {
-        var (outcome, parsed, code, message) = Parse(source, body, context);
-        if (outcome != FetchOutcome.Changed || parsed is null) return (outcome, parsed, null, code, message);
+        var (files, count) = Files(body);
+        var result = await appFiles!.ReadAsync(source, context, files, ct);
+        ParsedSource? longer = null;
+        var newestOnly = source.CanonicalUrl.EndsWith("/latest", StringComparison.OrdinalIgnoreCase);
+        if (result.Missing && LongerListUrl(source.CanonicalUrl, count) is { } url)
+        {
+            var more = await FetchAsync(source with { CanonicalUrl = url }, reparse: true, [], ct);
+            if (more.Status != FetchStatus.Ok) return (more.Permanent ? FetchOutcome.PermanentFailure : FetchOutcome.TransientFailure, null, more.ErrorCode, more.ErrorMessage, false, more);
+            // The address of the newest release never gives a prerelease; the longer list does.
+            var listContext = newestOnly ? context with { IncludePrereleases = false } : context;
+            var (all, _) = Files(more.Body!, listContext);
+            result = await appFiles.ReadAsync(source, context, [.. all, .. files.Where(f => all.All(a => a.Key != f.Key))], ct);
+            longer = Parse(source with { Format = adapter.Format }, more.Body!, listContext with { Apps = result.Apps }).Item2;
+        }
+
+        var (outcome, parsed, code, message) = Parse(source with { Format = adapter.Format }, body, context with { Apps = result.Apps });
+        if (longer is { Entries.Count: > 0 } && parsed is not null)
+        {
+            var entries = newestOnly
+                ? [.. parsed.Entries, .. longer.Entries.Where(l => parsed.Entries.All(e => e.ExternalEntryId != l.ExternalEntryId))
+                    .Select(l => l with { Versions = l.Versions.Take(1).ToList() })]
+                : longer.Entries;
+            var icon = parsed.Meta.IconUrl ?? longer.Meta.IconUrl;
+            (outcome, parsed, code, message) = (FetchOutcome.Changed, parsed with { Entries = entries, Meta = parsed.Meta with { IconUrl = icon } }, null, null);
+        }
+
+        return (outcome, parsed, code, message, result.Pending, null);
+
+        (IReadOnlyList<AppFile> Files, int Releases) Files(byte[] document, AdapterContext? with = null)
+        {
+            using var doc = Document(document);
+            return (adapter.ListFiles(doc.RootElement, with ?? context), ReleaseListAdapter.Count(doc.RootElement));
+        }
+    }
+
+    /// <summary>The address of the project's newest 100 releases, or null when the source's own address already gives them
+    /// all, or names a page or a release of its own.</summary>
+    internal static string? LongerListUrl(string url, int releases)
+    {
+        const string latest = "/releases/latest";
+        if (url.EndsWith(latest, StringComparison.OrdinalIgnoreCase)) return url[..^"/latest".Length] + "?per_page=100";
+        // Without per_page GitHub gives 30 releases and GitLab 20.
+        return url.EndsWith("/releases", StringComparison.OrdinalIgnoreCase) && releases >= 20 ? url + "?per_page=100" : null;
+    }
+
+    /// <summary>GitHub and GitLab releases state no icon: unless the source's settings or the opened app files do, it is read
+    /// from the newest file of the source's own app. An icon is an extra, so failing to get one never fails the fetch.
+    /// True: ask again at the next fetch.</summary>
+    private async Task<(ParsedSource Parsed, bool Pending)> WithIconAsync(SourceRecord source, ParsedSource parsed, AdapterContext context, CancellationToken ct)
+    {
+        if (icons is null || parsed.Format is not (SourceFormat.GitHubReleases or SourceFormat.GitLabReleases)) return (parsed, false);
+        bool Own(ParsedEntry e) => e.IconUrl is null && e.BundleId == context.BundleId
+            && (e.ExternalEntryId == e.BundleId || e.ExternalEntryId == $"{e.BundleId}#{ReleaseListAdapter.BetaVariant}");
+        if (parsed.Entries.Where(Own).SelectMany(e => e.Versions).FirstOrDefault() is not { } newest) return (parsed, false);
         try
         {
-            return (outcome, parsed, normalizer.Normalize(parsed.Entries), null, null);
+            var icon = await icons.ReadAsync(source.Id, newest, ct);
+            return icon.Url is null
+                ? (parsed, icon.Retry)
+                : (parsed with
+                {
+                    Meta = parsed.Meta with { IconUrl = parsed.Meta.IconUrl ?? icon.Url },
+                    Entries = parsed.Entries.Select(e => Own(e) ? e with { IconUrl = icon.Url } : e).ToList(),
+                }, icon.Retry);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.LogWarning(ex, "Could not store the icon of source {SourceId}", source.Id);
+            return (parsed, true);
+        }
+    }
+
+    private (FetchOutcome, ParsedSource?, IReadOnlyList<NormalizedListing>?, string?, string?) Normalize(SourceRecord source, ParsedSource parsed)
+    {
+        try
+        {
+            return (FetchOutcome.Changed, parsed, normalizer.Normalize(parsed.Entries), null, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -307,14 +427,7 @@ public sealed class IngestionService(
     {
         try
         {
-            // JsonDocument.Parse over bytes does not skip a UTF-8 BOM (only the Stream overload does).
-            ReadOnlyMemory<byte> json = body.AsSpan().StartsWith(Utf8Bom) ? body.AsMemory(Utf8Bom.Length) : body;
-            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions
-            {
-                MaxDepth = _o.MaxJsonDepth,
-                AllowTrailingCommas = true,
-                CommentHandling = JsonCommentHandling.Skip,
-            });
+            using var doc = Document(body);
             var parsed = adapters.Parse(source.Format, doc.RootElement, ParseLimits.Default with { MaxEntries = _o.MaxEntriesPerSource, MaxDepth = _o.MaxJsonDepth }, context);
             if (parsed.Entries.Count == 0 && parsed.Issues.Count > 0)
                 return (FetchOutcome.Rejected, parsed, "no_valid_entries", parsed.Issues[0].Message);
@@ -335,6 +448,18 @@ public sealed class IngestionService(
             log.LogWarning(ex, "Adapter threw for source {SourceId}", source.Id);
             return (FetchOutcome.Rejected, null, "adapter_error", $"Unexpected {ex.GetType().Name} while parsing: {ex.Message}");
         }
+    }
+
+    private JsonDocument Document(byte[] body)
+    {
+        // JsonDocument.Parse over bytes does not skip a UTF-8 BOM (only the Stream overload does).
+        ReadOnlyMemory<byte> json = body.AsSpan().StartsWith(Utf8Bom) ? body.AsMemory(Utf8Bom.Length) : body;
+        return JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            MaxDepth = _o.MaxJsonDepth,
+            AllowTrailingCommas = true,
+            CommentHandling = JsonCommentHandling.Skip,
+        });
     }
 
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];

@@ -9,6 +9,8 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Dapper" />
     <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="AWSSDK.S3" />
+    <PackageReference Include="WTelegramClient" />
     <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
   </ItemGroup>
   <ItemGroup>

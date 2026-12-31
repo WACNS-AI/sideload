@@ -3,7 +3,7 @@
 **Sideload by WACNS** ([https://sideload.wacns.com](https://sideload.wacns.com), repository `WACNS-AI/sideload`)
 collects the **metadata** that iOS app repositories publish (AltStore, SideStore, ESign, Scarlet and similar source
 JSON), merges it into one catalog with provenance and version history, and publishes installer-specific static
-repository files plus a REST API and a website. A source can also be **unlisted**: reviewed and held to the same rights
+repository files plus a REST API ([documentation](https://sideload.wacns.com/api-docs)) and a website. A source can also be **unlisted**: reviewed and held to the same rights
 rule, but never shown on the site, in the API or in the public files, and exported only through a secret per-source
 feed address (`/private/<token>/<installer>.json`) that the operator gives out
 ([docs/design/unlisted-sources.md](docs/design/unlisted-sources.md)).
@@ -13,8 +13,10 @@ what people see is called Sideload.
 
 ## What Sideload is not
 
-- **It does not host, mirror, cache or proxy IPA files.** Every download link in the catalog and in the exports points
-  to the original upstream URL that the source published. The server stores metadata only (0 GB of binaries).
+- **It does not host, mirror, cache or proxy IPA files**, with one exception: files uploaded to a Telegram channel an
+  administrator approved are kept in a private Telegram channel and streamed, or copied to Cloudflare R2
+  ([ADR 0016](docs/adr/0016-telegram-channels.md)). Every other download link
+  points to the original upstream URL that the source published. The server itself stores no IPA files.
 - **It does not grant redistribution rights.** An app being reachable upstream does not make it eligible here. Only
   sources an administrator has approved, with rights state `Permitted`, are published, and only listed ones on the
   public surfaces; an unlisted source passes the same rule before its private feed exports anything.
@@ -177,7 +179,7 @@ is silent, the Options class.
 | `Publication:RepositoryName` | `Sideload` | Name in the exported repositories. | `PublicationOptions` (`src/IPAHub.Application/Publication/PublicationService.cs`) |
 | `Publication:RepositoryIdentifier` | `com.wacns.sideload` | Identifier in the exported repositories (installers key a repository by it: do not change it once published). | `PublicationOptions` |
 | `Publication:BaseUrl` | `http://localhost:8080` (production: `PUBLIC_BASE_URL`, required) | Public base URL of the exports. | `PublicationOptions` |
-| `Publication:IconUrl` | null (not in `appsettings.json`) | Repository icon URL. SideStore and Feather use it for apps without an icon; when unset they use `{BaseUrl}/img/app-placeholder.png`. | `PublicationOptions` |
+| `Publication:IconUrl` | null (not in `appsettings.json`) | Repository icon URL. When unset the feeds use the Sideload logo, `{BaseUrl}/img/logo-512.png`, and a private feed uses the icon of its first listing that has one. SideStore and Feather use it for apps without an icon; when unset those apps get `{BaseUrl}/img/app-placeholder.png`. | `PublicationOptions` |
 | `Publication:Description` | `Sideload by WACNS: an aggregated iOS app repository. Listings link to their original, authorized upstream downloads.` | Repository description. | `PublicationOptions` |
 | `Publication:Website` | null (not in `appsettings.json`) | Repository website. | `PublicationOptions` |
 | `Publication:KeepGenerations` | 10 | Sealed publication generations kept for rollback. | `PublicationOptions` |

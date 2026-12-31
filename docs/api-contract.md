@@ -2,6 +2,10 @@
 
 DTOs: `src/IPAHub.Contracts/PublicContracts.cs` and `AdminContracts.cs`. JSON camelCase, UTC ISO 8601, enums as strings.
 Errors are RFC 9457 problem details (`application/problem+json`). Every response carries `X-Correlation-Id`.
+The published version for API users is https://sideload.wacns.com/api-docs, rendered from the OpenAPI document
+(`/api/openapi/v1.json`). Its summaries and response types stand next to each route (`.Doc<T>(…)`); parameters, access and
+sections are described in `src/IPAHub.Host/Shared/ApiDocs.cs`. `ApiDocumentationTests` fails when a route or parameter has
+no description. This file adds the rules behind the answers.
 List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable order with id tie-break.
 
 ## Public (`/api/v1`, anonymous, cacheable, rate-limited `public-read` unless noted)
@@ -16,7 +20,7 @@ List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable
 | GET | /search | Page&lt;AppSummary&gt; | `q` required (FULLTEXT + exact bundle ID match first); every request counts against the search budget |
 | GET | /categories | CategoryDto[] | |
 | GET | /tags | TagDto[] | top 200 |
-| GET | /sources | Page&lt;SourceSummary&gt; | only approved, listed sources (never an unlisted one); `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`); also `category` (a category slug: only sources with at least one published app in that category; unknown slug: 400) and the sorts `AppsDesc`, `AppsAsc` (by `publishedAppCount`, then id) and `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). See "Sources directory" |
+| GET | /sources | Page&lt;SourceSummary&gt; | `iconUrl` is the source's own icon, or that of its first published app with one; only approved, listed sources (never an unlisted one); `status, q, trust, sort` (`Name` by default, `EntriesDesc`, `EntriesAsc`); also `category` (a category slug: only sources with at least one published app in that category; unknown slug: 400) and the sorts `AppsDesc`, `AppsAsc` (by `publishedAppCount`, then id) and `ChangedDesc` (by `lastChangedAt`, newest first, nulls last, then id). See "Sources directory" |
 | GET | /sources/summary | SourcesSummaryDto | `q, status, trust, category`, validated as for `/sources`. `total`: all public sources; `matching`: sources matching all four filters; `byStatus`, `byTrust`, `byCategory`: counts per value, each counted with the other three filters applied and its own left out. See "Sources directory" |
 | GET | /sources/{id} | SourceDetail | |
 | GET | /sources/{id}/health | SourceHealthDto | last 50 fetches, 7-day availability |
@@ -62,8 +66,9 @@ SubmitSourceRequest `{ url, note?, contact?, rightsConfirmed }`; `url` must be a
 release date, or the time the version was first seen when the source gives none (`Versions.UpdateKey`). It is the key
 of `sort=updated` and of the `updatedWithin` filter, so the three always agree, and it never moves because of a listing
 that is not published (an unapproved source, an excluded or taken-down listing). It is not the time the catalog row was
-last written. In AppSummary, `latestVersion` and `latestReleaseDate` belong to the published version that gives
-`updatedAt` (`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
+last written. `latestVersion` and `latestReleaseDate` belong to the version the exports list first: the highest one a
+publisher-verified source links (unless that link is known to be broken), or the highest published one when there is none
+(`latestReleaseDate` is null when the upstream gave no date). `createdAt` (AppDetail) is when the
 application first entered the catalog.
 
 ### Sources directory (GET /sources, GET /sources/summary)
@@ -143,14 +148,14 @@ All are optional trailing fields; existing fields are unchanged.
 |---|---|---|---|
 | VariantDto (after `versionCount`) | `bundleId` | string, nullable | bundle id of the application that owns the variant |
 | VariantDto | `channel` | string, nullable | null = not stated. Only `Beta` is produced today. Clients show only `Beta`, `Nightly`, `Stable`; a variant without a channel is never called stable |
-| VariantDto | `sourceIds` | integer[], nullable | public sources with a published listing of this variant, ascending |
+| VariantDto | `sourceIds` | integer[], nullable | public sources with a published listing of this variant, ascending. A listing of the same application whose files are all files of this one is not returned as a variant of its own; its sources are included here |
 | VariantDto | `verifiedSourceIds` | integer[], nullable | the subset for which `PublicationPolicy.IsVerified` holds (publisher-verified trust and verified provenance: provenance only) |
 | DownloadDto (after `lastCheckedAt`) | `sourceTrust` | string, nullable | TrustState name of the link's source |
 | DownloadDto | `preferred` | boolean, nullable | true for the one link per version the export rule chooses under the current catalog. A published generation can lag: a feed keeps the link chosen when it was published until the next publication |
 | AppSourceDto (after `absent`) | `status` | string, nullable | SourceStatus name |
 | AppSourceDto | `variantIds` | integer[], nullable | variants of this app the source lists, ascending |
 
-`VersionDto.downloads` order: the preferred link first, then available links, publisher-verified sources, source id, id.
+`VersionDto.downloads` order: the preferred link first, then links of publisher-verified sources that are not known to be broken, available links, source id, id.
 
 ### Merged applications (GET /apps/{id})
 
@@ -305,6 +310,8 @@ The admin UI sends such a session to `/admin/account.html`.
 | GET | /admin/reports | admin.read | Page&lt;ReportDto&gt; `state` (ReportStates), `kind` (ReportKinds) |
 | POST | /admin/reports/{id}/resolve | admin.moderate | ResolveReportRequest (state: ReportStates.Closed) → ReportDto; 409 if not Open |
 | GET | /admin/downloads | admin.read | Page&lt;DownloadHealthDto&gt; `state` |
+| GET | /admin/app-files | admin.read | Page&lt;AppFileDto&gt; `state` (AppFileState), `source` (source id), `signs` (true: only files that look copied or modified): every app file found in GitHub and GitLab releases, with what became of it and why; `sign` is what looks copied or modified, also on a listed app |
+| POST | /admin/app-files/{id}/decision | admin.operate | DecideAppFileRequest `{ approve, reason }` → AppFileDto. Holds for every file of that app in the source, which is read again at once; 409 for the source's own app or a file without a known app |
 | GET | /admin/publications | admin.read | PublicationDto[] |
 | GET | /admin/publications/{id}/files | admin.read | PublicationFileDto[] |
 | GET | /admin/publications/pin | admin.read | PublicationPinDto `{ pinned, publicationId, generation, pinnedAt, pinnedBy }`: the rollback pin; when not pinned only `pinned` (false) is set, the rest null |
@@ -316,13 +323,44 @@ The admin UI sends such a session to `/admin/account.html`.
 | GET | /admin/audit | admin.read | Page&lt;AuditDto&gt; `actor` (exact), `action` (prefix: `catalog.` lists every catalog action), `targetType` (exact), `targetId` (exact), `from`, `to` (UTC ISO 8601) |
 | GET | /admin/incidents | admin.read | IncidentDto[] `state` (IncidentStates), `limit` (1–500, default 200); open first |
 | POST | /admin/incidents/{id}/resolve | admin.operate | ReasonRequest |
-| GET | /admin/settings | admin.read | SettingDto[] |
-| PATCH | /admin/settings | admin.owner | UpdateSettingRequest → SettingDto. `expectedVersion` must equal the stored version (409 otherwise); `expectedVersion: 0` **creates** a key that does not exist yet (409 if it does). No keys are seeded |
+| GET | /admin/publications/compare | admin.read | PublicationCompareDto: per-file differences between publications `from` and `to` (both required ids); 409 when a generation is no longer on disk |
+| GET | /admin/settings | admin.read | SettingsPageDto: every setting with its value, limits and version, and whether a restart is pending |
+| PUT | /admin/settings | admin.settings | SaveSettingRequest `{ key, value, expectedVersion, reason }` → SettingDefinitionDto; 409 when `expectedVersion` is not the stored version; 403 for an API key when the setting has `ownerOnly` |
+| POST | /admin/settings/reset | admin.settings | ResetSettingRequest `{ key, expectedVersion, reason }` → SettingDefinitionDto: back to the default; 403 as above |
+| POST | /admin/system/restart | admin.owner | RestartRequest `{ reason }` → 202 RestartResponse |
 | GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto (`mustChangePassword`: a change is pending), CreateUserRequest, UpdateUserRequest. Passwords follow the password policy (400 `code: weak_password`). **Creating** a user, and **resetting another user's password** (`newPassword`), set `mustChangePassword`; a reset also rotates their stamp (all their sessions end). An owner resetting their **own** password here is not asked to change it again |
 | POST | /admin/users/{id}/mfa/reset | admin.owner | ReasonRequest → 204: turns the user's MFA off, clears the active and pending TOTP secrets and rotates their security stamp (all their sessions end); for a lost authenticator or a lost Data Protection key ring. Audited `user.mfa.reset`. 400 without a reason, 404 unknown user, 409 for your own account (use /auth/mfa/disable) |
 | GET/POST | /admin/apikeys; POST /admin/apikeys/{id}/revoke | admin.owner | ApiKeyDto, CreateApiKeyRequest (scopes: ApiKeyScopeNames) → 201 CreatedApiKeyDto (secret shown once). A key authenticates only while its creator is enabled and still an Owner; it carries no roles and is authorized by its scopes alone |
-| GET | /admin/notifications | admin.read | NotificationChannelDto[] |
+| GET | /admin/notifications/channels, /admin/notifications | admin.read | ChannelDto[] (the second address is the older one); never a secret |
+| GET | /admin/notifications/channels/{id} | admin.read | ChannelDto |
+| POST | /admin/notifications/channels | admin.owner | CreateChannelRequest → 201 ChannelDto |
+| PATCH | /admin/notifications/channels/{id} | admin.owner | UpdateChannelRequest → ChannelDto (null fields unchanged) |
+| DELETE | /admin/notifications/channels/{id} | admin.owner | `reason` query parameter → 204 |
+| POST | /admin/notifications/channels/{id}/test | admin.owner | ReasonRequest → ChannelTestResultDto |
 | GET | /admin/backups | admin.read | BackupDto[] |
+| GET | /admin/github-tokens | admin.read | GitHubTokenDto[] (name, last four characters, last check, use; never the token) |
+| POST | /admin/github-tokens | admin.owner | AddGitHubTokenRequest `{ name, token, reason }` → 201 GitHubTokenDto; 400 when GitHub refuses it or it has scopes or private access; 409 when already stored |
+| POST | /admin/github-tokens/{id}/check | admin.owner | ReasonRequest → GitHubTokenDto |
+| DELETE | /admin/github-tokens/{id} | admin.owner | `reason` query parameter → 204 |
+| GET | /admin/telegram | admin.read | TelegramPageDto: the Telegram account, where files are kept, use, and the channels; never a secret |
+| GET | /admin/telegram/channels/{id}/files | admin.read | TelegramFileDto[] (the newest 200 of source `id`, also before its approval); 404 when it is not a Telegram source |
+| POST | /admin/telegram/sync | admin.operate | → 202 QueuedView; looks at every channel now |
+| POST | /admin/telegram/sign-in | admin.owner | StartTelegramSignInRequest `{ apiId, apiHash, phone, reason }` → TelegramSignInDto `{ next }`: `code`, `password` or `done`; 400 when Telegram refuses |
+| POST | /admin/telegram/sign-in/continue | admin.owner | ContinueTelegramSignInRequest `{ value }` → TelegramSignInDto; the same `next` again means the value was wrong; 409 when no sign-in is open (10 minutes) |
+| DELETE | /admin/telegram/sign-in | admin.owner | → 204; gives up an unfinished sign-in |
+| POST | /admin/telegram/resume | admin.owner | ResumeTelegramRequest `{ reason }` → 204; ends the rest after repeated waits; 409 when there is none |
+| GET | /admin/telegram/account/phone | admin.owner | TelegramPhoneDto `{ phone }`, the full number; the page itself has only `phoneHint`, such as `+973 •••• 78`; 404 when not known |
+| DELETE | /admin/telegram/account | admin.owner | `reason` query parameter → TelegramSignedOutDto; 404 when none |
+| GET | /admin/telegram/private-channels | admin.owner | TelegramPrivateChannelDto[] `{ url, title, protected, sourceId }`: the private channels the account has joined; add one with POST /admin/sources and its `url` (`https://t.me/c/{id}`); 409 when Telegram cannot be asked |
+| POST | /admin/telegram/private-channels/join | admin.owner | JoinTelegramChannelRequest `{ link, reason }` → TelegramJoinDto `{ result, title, channel }` with `joined`, `already-joined` or `requested` (the channel's admins must accept the account; `channel` is null); 400 for a link that cannot be used; 409 when Telegram asks to wait |
+| PUT | /admin/telegram/cloud | admin.owner | SaveTelegramCloudRequest `{ accountId, bucket, accessKeyId, secretAccessKey, publicBaseUrl, reason }` → TelegramCloudDto, after a test file was stored, read and deleted; 409 for another bucket while files are kept in it |
+| DELETE | /admin/telegram/cloud | admin.owner | `reason` query parameter → 204; 404 when none; 409 while files are kept in it |
+| PUT | /admin/telegram/channels/{id}/storage | admin.owner | SetTelegramChannelStorageRequest `{ storage, reason }` with `Telegram`, `Cloudflare`, `Both` or null (follow the setting `Telegram:Storage`) → 204; 409 when Cloudflare is not set up |
+| GET | /admin/proxies | admin.read | ProxyPageDto: the stored outbound proxies (scheme, host and port; never a login), their last check and use, and the current or last run |
+| POST | /admin/proxies/import | admin.owner | ImportProxiesRequest `{ text?, defaultScheme?, urls?, reason }` → 202 ProxyRunDto; checks each proxy and adds the working ones in the background. 409 while a run is going |
+| POST | /admin/proxies/check, /admin/proxies/prune | admin.owner | ReasonRequest → 202 ProxyRunDto; prune also removes the ones that do not work. 409 while a run is going |
+| POST | /admin/proxies/stop | admin.owner | → 204; ends the current run |
+| DELETE | /admin/proxies, /admin/proxies/{id} | admin.owner | `reason` query parameter → 204; 409 while a run is going |
 
 Status codes: 400 invalid input/filter, 401, 403, 404, 409 conflict, 429, 503.
 
@@ -352,7 +390,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | IncidentSeverities | IncidentDto.Severity | `Warning`, `Major`, `Critical` |
 | BackupStates | BackupDto.State (deploy/backup.sh) | `Succeeded`, `Failed` |
 | RestoreStatuses | BackupDto.RestoreStatus (deploy/restore-drill.sh) | `Passed`, `Failed`; null = never restore-tested |
-| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`; every admin scope allows read, the other three each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
+| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`, `admin.settings`; every admin scope allows read, the other four each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
 | NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
 | LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
 | AuthErrors | `code` extension of problem details | `invalid_current_password`, `invalid_code`, `weak_password` (POST /auth/password; `weak_password` also from the user admin routes), `password_change_required` (403 from the must-change gate) |
@@ -362,7 +400,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | SettingValues | SettingDto.Value | `(hidden)` for secret-looking keys (containing secret, token, password, apikey, api_key, webhook, or ending in `key`) |
 
 Incident kinds are produced by the operations checks and are informational: `source_failing`, `publication_stale`,
-`disk_usage`, `dead_jobs`, `backup_stale`.
+`disk_usage`, `dead_jobs`, `backup_stale`, `telegram_rest`.
 
 ### Publication rollback and pin
 
@@ -483,7 +521,7 @@ string. The admin API accepts only:
 
 The stored form is normalized (keys in the order above, canonical enum spellings, canonical icon URL) and audited with
 the icon URL redacted. `null` leaves the settings unchanged; `""` or `{}` clears them. The server does not require any
-key; the admin UI requires `bundleId` and `name` when the format is `GitHubReleases`, because that adapter needs them.
+key; the admin UI requires `bundleId` and `name` when the format is `GitHubReleases` or `GitLabReleases`, because those adapters need them.
 
 ### AdminCatalogAppDto (GET /admin/catalog/apps/{id})
 

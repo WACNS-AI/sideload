@@ -11,7 +11,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class AltStoreAdapter : ISourceAdapter
 {
     public SourceFormat Format => SourceFormat.AltStore;
-    public string Version => "altstore/2";
+    public string Version => "altstore/3";
 
     private static readonly string[] RawKeep = ["tintColor", "category", "beta", "patreon", "appPermissions", "headerURL", "marketplaceID"];
 

@@ -27,10 +27,11 @@ public static class PublicationCompareEndpoints
     public static IEndpointRouteBuilder MapPublicationCompare(this IEndpointRouteBuilder app)
     {
         if (!Mapped.TryAdd(app, new object())) return app;
-        var group = app.MapGroup(AdminEndpoints.Prefix + "/publications").WithTags("Admin").RequireAuthorization(Policies.AdminRead);
+        var group = app.MapGroup(AdminEndpoints.Prefix + "/publications").WithTags(ApiDocs.AdminOperationsTag).RequireAuthorization(Policies.AdminRead);
         group.MapGet("/compare", (string? from, string? to, IPublicationRepository publications, IPublicationStore store, CancellationToken ct) =>
                 CompareAsync(from, to, publications, store, ct))
             .WithName("ComparePublications")
+            .WithSummary("Compare the files of two publications: added, removed, changed and unchanged.")
             .Produces<PublicationCompareDto>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)

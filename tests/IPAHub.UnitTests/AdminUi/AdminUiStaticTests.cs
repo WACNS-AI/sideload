@@ -60,8 +60,8 @@ public partial class AdminHtmlPageTests
     {
         string[] required =
         [
-            "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "publications.html", "jobs.html",
-            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "mfa.html", "account.html",
+            "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "files.html", "publications.html", "jobs.html",
+            "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "proxies.html", "telegram.html", "mfa.html", "account.html",
         ];
         var present = AdminUiFiles.HtmlPages().Select(AdminUiFiles.Relative).ToHashSet(StringComparer.Ordinal);
         Assert.All(required, page => Assert.Contains(page, present));
@@ -142,7 +142,8 @@ public partial class AdminHtmlPageTests
                 if (!url.StartsWith('/') || url.StartsWith("//", StringComparison.Ordinal)) continue;
                 var path = url.Split('?', '#')[0];
                 var file = Path.Combine(AdminUiFiles.WwwRoot, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
-                Assert.True(File.Exists(file), page + ": " + url + " does not exist under wwwroot");
+                // Public pages are linked by their clean address: /api-docs is served from api-docs.html.
+                Assert.True(File.Exists(file) || File.Exists(file + ".html"), page + ": " + url + " does not exist under wwwroot");
             }
         }
     }

@@ -19,7 +19,7 @@
     roles: roles,
     /* Each text must match Policies.cs and the page policies below (AdminContractParityTests.ScopeHelp). */
     roleHelp: Object.freeze({
-      Owner: 'Everything, including users, API keys, settings, notification channels and restarts.',
+      Owner: 'Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts.',
       Operator: 'Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas.',
       Moderator: 'Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys.',
       Auditor: 'Read-only access to the admin pages, except Catalog and Users and API keys.'
@@ -43,9 +43,12 @@
       { id: 'catalog', href: '/admin/catalog.html', label: 'Catalog', icon: 'Library', policy: 'moderate' },
       { id: 'reports', href: '/admin/reports.html', label: 'Reports', icon: 'Flag', policy: 'read' },
       { id: 'downloads', href: '/admin/downloads.html', label: 'Download health', icon: 'Link2', policy: 'read' },
+      { id: 'files', href: '/admin/files.html', label: 'App files', icon: 'FileSearch', policy: 'read' },
       { id: 'publications', href: '/admin/publications.html', label: 'Publications', icon: 'Package', policy: 'read' },
       { id: 'jobs', href: '/admin/jobs.html', label: 'Jobs', icon: 'ListChecks', policy: 'read' },
       { id: 'notifications', href: '/admin/notifications.html', label: 'Notifications', icon: 'Bell', policy: 'read' },
+      { id: 'proxies', href: '/admin/proxies.html', label: 'Proxies and tokens', icon: 'Waypoints', policy: 'read' },
+      { id: 'telegram', href: '/admin/telegram.html', label: 'Telegram', icon: 'Send', policy: 'read' },
       { id: 'incidents', href: '/admin/incidents.html', label: 'Incidents', icon: 'Siren', policy: 'read' },
       { id: 'audit', href: '/admin/audit.html', label: 'Audit log', icon: 'ScrollText', policy: 'read' },
       { id: 'backups', href: '/admin/backups.html', label: 'Backups', icon: 'HardDrive', policy: 'read' },
@@ -64,13 +67,14 @@
     sourceStatuses: Object.freeze(['Discovered', 'Validating', 'PendingApproval', 'Active', 'Degraded', 'Offline', 'Disabled', 'Quarantined', 'Retired']),
     trustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed', 'Quarantined', 'Blocked']),
     rightsStates: Object.freeze(['Unknown', 'Permitted', 'Restricted', 'Revoked']),
-    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases']),
+    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases', 'GitLabReleases', 'Telegram']),
     modifications: Object.freeze(['Unknown', 'Original', 'OpenSource', 'Modified']),
     provenanceStates: Object.freeze(['Unverified', 'PublisherClaimed', 'Verified', 'Conflicting']),
     categories: Object.freeze(['Unknown', 'Games', 'Apps', 'Emulators', 'Utilities', 'DeveloperTools']),
     linkStates: Object.freeze(['Unknown', 'Available', 'Unavailable', 'Expired', 'Blocked']),
+    appFileStates: Object.freeze(['Waiting', 'Listed', 'SameApp', 'OtherSource', 'Quarantined', 'Rejected', 'Unreadable']),
     jobStates: Object.freeze(['Pending', 'Leased', 'Succeeded', 'Failed', 'Cancelled', 'Dead']),
-    jobTypes: Object.freeze(['FetchSource', 'Discovery', 'Publish', 'MirrorPublish', 'DownloadCheck', 'Retention', 'NotificationDelivery', 'QualityScore']),
+    jobTypes: Object.freeze(['FetchSource', 'Discovery', 'Publish', 'MirrorPublish', 'DownloadCheck', 'Retention', 'NotificationDelivery', 'QualityScore', 'TelegramSync']),
     candidateStates: Object.freeze(['Discovered', 'Validating', 'PendingReview', 'Approved', 'Rejected', 'Duplicate']),
     candidateFinalStates: Object.freeze(['Approved', 'Rejected', 'Duplicate']),
     publicationStates: Object.freeze(['Building', 'Validated', 'Current', 'Superseded', 'Failed', 'RolledBack']),
@@ -179,14 +183,44 @@
     /* ApiKeyScopeNames: CreateApiKeyRequest.Scopes. A key is authorized by its scopes alone (ApiKeyScopes.Grants): every
        admin scope allows read-only admin access, each other admin scope allows only its own actions, scopes never include
        one another, keys carry no roles and no key can do an Owner-only action. */
-    apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish']),
+    apiKeyScopes: Object.freeze(['quota.high', 'admin.read', 'admin.operate', 'admin.moderate', 'admin.publish', 'admin.settings']),
     apiKeyScopeHelp: freezeMap({
       'quota.high': 'Higher rate limits on the public API. No admin access.',
       'admin.read': 'Read-only admin access. No changes.',
       'admin.operate': 'Sources, discovery, jobs and incidents, plus read-only admin access.',
       'admin.moderate': 'Catalog moderation and reports, plus read-only admin access.',
-      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.'
+      'admin.publish': 'Generate, roll back and resume publications, plus read-only admin access.',
+      'admin.settings': 'Change settings, except those for sign-in, API keys and the shrink check, plus read-only admin access.'
     }),
+
+    /* Outbound proxies (src/IPAHub.Contracts/ProxyContracts.cs). Reading is admin.read; every change is Owner only. A
+       proxy's login is write-only. */
+    proxyRoutes: Object.freeze({ proxies: '/admin/proxies' }),
+    proxySchemes: Object.freeze(['http', 'https', 'socks4', 'socks4a', 'socks5']),
+    proxyRunKinds: Object.freeze(['import', 'check', 'prune']),
+    proxyImportTextMaxLength: 1048576,
+    proxyImportUrlsMax: 10,
+
+    /* GitHub API tokens (src/IPAHub.Contracts/GitHubTokenContracts.cs). The token is write-only; changes are Owner only. */
+    gitHubTokenRoutes: Object.freeze({ tokens: '/admin/github-tokens' }),
+    gitHubTokenPattern: '^(ghp_|github_pat_)[A-Za-z0-9_]{20,240}$',
+    gitHubTokenNameMaxLength: 100,
+    gitHubTokenMaxLength: 255,
+
+    /* Telegram channels as sources (src/IPAHub.Contracts/TelegramContracts.cs). The sign-in and the storage keys are
+       write-only; changes are Owner only. */
+    telegramRoutes: Object.freeze({ telegram: '/admin/telegram' }),
+    telegramSignInSteps: Object.freeze(['code', 'password', 'done']),
+    telegramJoinResults: Object.freeze(['joined', 'already-joined', 'requested']),
+    telegramFileStates: Object.freeze(['waiting', 'unreadable', 'linked', 'stored', 'to-copy', 'not-copied', 'too-large', 'storage-full']),
+    telegramStorageModes: Object.freeze(['Telegram', 'Cloudflare', 'Both']),
+    telegramPaces: Object.freeze(['Smart', 'Fixed', 'Rapid']),
+    telegramStorageSetting: 'Telegram:Storage',
+    telegramSecretMaxLength: 200,
+    telegramApiHashPattern: '^[0-9a-f]{32}$',
+    telegramAccountIdPattern: '^[0-9a-f]{32}$',
+    telegramBucketPattern: '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$',
+    telegramKeyPattern: '^[A-Za-z0-9]{16,128}$',
 
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
     notificationKinds: Object.freeze(['Telegram', 'Discord']),
@@ -252,10 +286,10 @@
     passwordMinLength: 12,
     passwordMaxLength: 256,
 
-    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub releases needs
+    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub and GitLab releases need
        bundleId; the UI also asks for name). */
     sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
-    sourceSettingsFormat: 'GitHubReleases',
+    sourceSettingsFormats: Object.freeze(['GitHubReleases', 'GitLabReleases']),
 
     /* IngestionService.SuspiciousShrink: the AdminFetchSampleDto.errorCode of a fetch whose document was not applied because
        it lost too many listings. An Owner accepts it with POST /admin/sources/{id}/accept-shrink (admin.owner)

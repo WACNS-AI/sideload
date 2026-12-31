@@ -18,6 +18,7 @@ public sealed record SettingsResult<T>(AdminStatus Status, T? Value, string? Err
     public static SettingsResult<T> Invalid(string error, string field) => new(AdminStatus.Invalid, default, error, field);
     public static SettingsResult<T> NotFound(string error) => new(AdminStatus.NotFound, default, error, null);
     public static SettingsResult<T> Conflict(string error) => new(AdminStatus.Conflict, default, error, null);
+    public static SettingsResult<T> Forbidden(string error) => new(AdminStatus.Forbidden, default, error, null);
 }
 
 /// <summary>
@@ -92,12 +93,14 @@ public sealed class SettingsService(
 
     // ------------------------------------------------------------------ save
 
-    /// <summary>Stores a database value. ExpectedVersion is the row version (0 when there is no row yet).</summary>
-    public async Task<SettingsResult<SettingDefinitionDto>> SaveAsync(SaveSettingRequest? req, AdminActor actor, CancellationToken ct)
+    /// <summary>Stores a database value. ExpectedVersion is the row version (0 when there is no row yet).
+    /// Without <paramref name="isOwner"/> (an API key) an owner-only setting is refused.</summary>
+    public async Task<SettingsResult<SettingDefinitionDto>> SaveAsync(SaveSettingRequest? req, AdminActor actor, bool isOwner, CancellationToken ct)
     {
         if (req is null) return SettingsResult<SettingDefinitionDto>.Invalid("A request body is required.", "body");
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return SettingsResult<SettingDefinitionDto>.Invalid(reasonError, "reason");
         if (registry.Find(req.Key) is not { } d) return SettingsResult<SettingDefinitionDto>.NotFound(UnknownKey(req.Key));
+        if (d.OwnerOnly && !isOwner) return SettingsResult<SettingDefinitionDto>.Forbidden($"Only a signed-in owner can change '{d.Key}'.");
         if (req.ExpectedVersion < 0)
             return SettingsResult<SettingDefinitionDto>.Invalid("expectedVersion must be 0 (no stored value yet) or the current version.", "expectedVersion");
         var check = SettingsRegistry.Check(d, req.Value);
@@ -152,11 +155,12 @@ public sealed class SettingsService(
     /// <summary>Deletes the database value; the setting returns to its configuration or default value. Resetting a setting
     /// that has no database value (ExpectedVersion 0) changes nothing. Like a save, the value it returns to must satisfy
     /// the cross-setting rules (<see cref="SettingsRegistry.Relations"/>); otherwise 400 on the field <c>key</c>.</summary>
-    public async Task<SettingsResult<SettingDefinitionDto>> ResetAsync(ResetSettingRequest? req, AdminActor actor, CancellationToken ct)
+    public async Task<SettingsResult<SettingDefinitionDto>> ResetAsync(ResetSettingRequest? req, AdminActor actor, bool isOwner, CancellationToken ct)
     {
         if (req is null) return SettingsResult<SettingDefinitionDto>.Invalid("A request body is required.", "body");
         if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return SettingsResult<SettingDefinitionDto>.Invalid(reasonError, "reason");
         if (registry.Find(req.Key) is not { } d) return SettingsResult<SettingDefinitionDto>.NotFound(UnknownKey(req.Key));
+        if (d.OwnerOnly && !isOwner) return SettingsResult<SettingDefinitionDto>.Forbidden($"Only a signed-in owner can change '{d.Key}'.");
         if (req.ExpectedVersion < 0)
             return SettingsResult<SettingDefinitionDto>.Invalid("expectedVersion must be 0 (no stored value) or the current version.", "expectedVersion");
 
@@ -215,7 +219,7 @@ public sealed class SettingsService(
         var effective = EffectiveValue(d, row);
         return new SettingDefinitionDto(d.Key, d.Group, d.Label, d.Description, d.TypeName, d.Sensitive ? SettingValues.Hidden : d.DefaultValue, d.Min,
             d.Max, d.AllowedValues, d.Applies, d.Sensitive ? SettingValues.Hidden : effective.Value, effective.Source, row?.Version ?? 0,
-            row is null ? null : AdminSupport.Utc(row.UpdatedAt), row?.UpdatedBy, d.Sensitive);
+            row is null ? null : AdminSupport.Utc(row.UpdatedAt), row?.UpdatedBy, d.Sensitive, d.OwnerOnly);
     }
 
     /// <summary>The value a setting has with <paramref name="row"/> as its database value: a valid row (clamped like the

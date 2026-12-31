@@ -39,8 +39,8 @@ Each setting is marked one of two ways:
 
 | Marking | Meaning |
 |---|---|
-| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 68 settings work this way. |
-| No badge (live) | The value takes effect without a restart. Only **Download checks on** and **Checks per hour** are live. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
+| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 101 settings work this way. |
+| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (23) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
 
 While at least one saved "after restart" value is not yet in use, the page shows a **Restart pending** badge on
 those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-and-restart-sideload-now)).
@@ -64,7 +64,7 @@ those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-a
 |---|---|
 | **Owner** | See every value, save, reset to default, and restart Sideload. |
 | **Operator**, **Moderator**, **Auditor** | See every value, read-only. The page shows the note "Only owners can change settings or restart Sideload. You can view every value." In place of the input and buttons, each setting shows **Current value:**. |
-| API keys | A key with any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) can read the settings through the admin API. No API key can save, reset or restart, whatever its scopes. |
+| API keys | A key with any admin scope (`admin.read`, `admin.operate`, `admin.moderate`, `admin.publish` or `admin.settings`) can read the settings through the admin API. Only a key with `admin.settings` can save and reset them, except the five marked **Not by API key**: the two in the group Security, **Suspicious shrink threshold** and the two **Auto-accept a shrink after** settings. No API key can restart Sideload, so a setting marked **Applies after restart** that a key saves waits for the next restart. |
 
 The server enforces these rules whatever the browser shows.
 
@@ -80,7 +80,7 @@ The server enforces these rules whatever the browser shows.
 ### 5.2.3 Groups
 
 Settings are shown in collapsible groups, in this order: **Limits**, **Polling**, **Health and alerts**,
-**Publication**, **Discovery**, **Download checks**, **Retention**, **Notifications**, **Network**, **Caching**,
+**Publication**, **Discovery**, **Download checks**, **Retention**, **Notifications**, **Network**, **Proxies**, **Caching**,
 **Worker**, **Security**. Click a group's name to open or close it. The number beside the name is how many settings
 it holds. When the page first loads, only the first group (Limits) is open.
 
@@ -168,7 +168,7 @@ Pitfalls:
 - If someone changed the setting while the dialog was open, the dialog shows their value. If they saved a newer
   value, click **Reset to default** again to remove it too. If they already reset it, there is nothing left to reset:
   the button is disabled and the dialog says "Cancel to close this dialog."
-- For the two live settings (**Download checks on**, **Checks per hour**): after a reset, the card shows the
+- For the two live download-check settings (**Download checks on**, **Checks per hour**): after a reset, the card shows the
   configuration or default value, but the running app falls back to the value it started with, which may be the value
   that was saved here at that time. No **Restart pending** badge or banner appears for these two settings, so nothing
   on the page warns you. The configuration or default value is fully in use only after the next restart. To be sure
@@ -268,7 +268,7 @@ after value, the source, the version, the user and the reason.
 
 ## 5.4 Reference: every setting on the page
 
-68 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
+101 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
 built-in defaults (the shipped configuration file uses the same values). Byte sizes use 1 MiB = 1,048,576 bytes.
 
 Lists (**Auto-approved hosts**): separate items with commas, semicolons, spaces or line breaks; empty items and
@@ -316,7 +316,7 @@ and may not contain line breaks or control characters.
 | Repository name | `Publication:RepositoryName` | `Sideload` | Text, up to 100 characters; required | After restart | Name written into every published repository file. Custom repositories add " (custom)". |
 | Repository identifier | `Publication:RepositoryIdentifier` | `com.wacns.sideload` | Text, up to 100 characters; required. Letters, digits, dots and hyphens only. | After restart | Base identifier of repo.json; other editions add a suffix. Changing it makes installers treat the repository as a new source. |
 | Repository description | `Publication:Description` | `Sideload by WACNS: an aggregated iOS app repository. Listings link to their original, authorized upstream downloads.` | Text, up to 1,000 characters; may be empty | After restart | Description written into the published files (AltStore subtitle and description, ESign message). May be empty. |
-| Repository icon URL | `Publication:IconUrl` | (empty) | Text, up to 2,000 characters; may be empty. Must be an https URL without a user name or password. | After restart | Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty or an https URL. |
+| Repository icon URL | `Publication:IconUrl` | (empty) | Text, up to 2,000 characters; may be empty. Must be an https URL without a user name or password. | After restart | Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty (the Sideload logo; a private feed shows its first listing's icon) or an https URL. |
 | Repository website | `Publication:Website` | (empty) | Text, up to 2,000 characters; may be empty. Must be an https URL without a user name or password. | After restart | Website link written into the AltStore-format files. Empty or an https URL. |
 | Generations kept for rollback | `Publication:KeepGenerations` | 10 | 2 to 100 | After restart | Published generations kept on disk so you can roll back; older ones are deleted after each publication. |
 | Quiet time before publishing | `Publication:CoalesceSeconds` | 60 s (1 min) | 0 s to 3,600 s (1 h) | After restart | Seconds the catalog must stay unchanged after a change before a publication is queued, so bursts of changes are published together. Must not exceed the longest wait. |
@@ -375,6 +375,54 @@ and may not contain line breaks or control characters.
 | Requests at once | `Fetcher:GlobalConcurrency` | 4 | 1 to 64 | After restart | Most upstream requests in flight at the same time, across all hosts. |
 | Requests at once per host | `Fetcher:PerHostConcurrency` | 2 | 1 to 16 | After restart | Most requests in flight at the same time to any one upstream host. |
 | Wait for a free slot | `Fetcher:QueueTimeoutSeconds` | 120 s (2 min) | 1 s to 600 s (10 min) | After restart | Seconds a request may wait for a free slot before it fails locally (the upstream is not contacted). |
+
+#### Proxies (10)
+
+The proxies themselves are managed on the **Proxies and tokens** page ([section 4](04-operations.md#proxies-and-tokens)). Without a stored
+proxy only the attempts and rest settings matter, for GitHub tokens.
+
+| Label | Key | Default | Allowed values | Applies | What it means |
+|---|---|---|---|---|---|
+| Hosts that use proxies | `Proxies:Hosts` | `api.github.com` | Comma-separated host names, up to 1000 characters; may be empty. | Live | Source fetches of these hosts go through the stored proxies; every other host is fetched directly. Empty turns the proxies off. |
+| Also use the direct connection | `Proxies:UseDirect` | On | On or Off | Live | Whether the server's own connection takes turns with the proxies. |
+| Connections tried per request | `Proxies:MaxAttempts` | 3 | 1 to 10 | Live | Most connections tried for one request when a proxy fails or is rate limited. |
+| Time limit per proxied try | `Proxies:AttemptSeconds` | 15 s | 3 s to 120 s (2 min) | Live | Seconds one try through a proxy may take. All tries together also stay within the fetch deadline. |
+| First rest after a problem (minutes) | `Proxies:RestMinutes` | 5 | 1 to 1,440 | Live | Rest of a connection after a problem, doubling with each further problem in a row. Must not be more than the longest rest. |
+| Longest rest (minutes) | `Proxies:MaxRestMinutes` | 60 | 1 to 1,440 | Live | Longest rest after repeated problems. |
+| Check address | `Proxies:CheckUrl` | `https://api.github.com/` | An https address, up to 300 characters; required. | Live | The address a proxy check asks through each proxy. Any HTTP answer means the proxy works. |
+| Check time limit | `Proxies:CheckSeconds` | 15 s | 3 s to 60 s (1 min) | Live | Seconds a proxy check waits for an answer. |
+| Checks at once | `Proxies:CheckParallel` | 10 | 1 to 50 | Live | Proxy checks running at the same time. |
+| Most proxies in the list | `Proxies:MaxProxies` | 50 | 1 to 1,000 | Live | Most proxies stored. An import stops checking once the list is full. |
+
+#### Telegram (23)
+
+The account, the Cloudflare bucket and the channels are managed on the **Telegram** page ([section 4](04-operations.md#telegram)).
+
+| Label | Key | Default | Allowed values | Applies | What it means |
+|---|---|---|---|---|---|
+| Where files are kept | `Telegram:Storage` | Telegram | Telegram, Cloudflare, Both | Live | Where the files of approved channels are kept, unless a channel has its own choice. Links stay the same. |
+| Time between looks at a channel (minutes) | `Telegram:ScanMinutes` | 15 | 5 to 1,440 | Live | Minutes between two looks at the same channel. |
+| Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Highest versions of each app whose uploaded files are stored, whatever was posted last. Older copies are deleted. |
+| Reading and copying speed | `Telegram:Pace` | Smart | Smart, Fixed, Rapid | Live | How long Sideload pauses between two steps in Telegram. See [section 4](04-operations.md#speed). |
+| Smart: first pause (seconds) | `Telegram:SmartStartSeconds` | 3 | 1 to 120 | Live | The pause between two steps until Smart has learned another. |
+| Smart: smallest pause (seconds) | `Telegram:SmartMinSeconds` | 1 | 1 to 60 | Live | Smart does not go faster than this. |
+| Smart: longest pause (seconds) | `Telegram:SmartMaxSeconds` | 120 | 60 to 600 | Live | Smart does not go slower than this. |
+| Smart: steps before going faster | `Telegram:SmartCalmSteps` | 20 | 5 to 1,000 | Live | Steps in a row without a wait before the pause gets shorter. |
+| Smart: how much faster (%) | `Telegram:SmartFasterPercent` | 25 | 5 to 75 | Live | How much shorter the pause gets after those steps. |
+| Smart: how much slower (%) | `Telegram:SmartSlowerPercent` | 100 | 10 to 400 | Live | How much longer the pause gets when Telegram asks to wait. 100 doubles it. |
+| Smart: remember the safe speed | `Telegram:SmartRemember` | On | On, Off | Live | Smart stays slower than the speed at which Telegram asked to wait, also after a restart. |
+| Smart: distance from the unsafe speed (%) | `Telegram:SmartMarginPercent` | 25 | 0 to 200 | Live | How much longer than the pause that led to a wait the pause stays. |
+| Smart: try faster again after (days) | `Telegram:SmartForgetDays` | 7 | 0 to 365 | Live | Days without a wait after which Smart may go faster than the remembered safe speed. 0 is never. |
+| Fixed: pause (seconds) | `Telegram:PauseSeconds` | 3 | 1 to 60 | Live | Used only when the speed is Fixed. |
+| Most reading steps per day | `Telegram:MaxReadsPerDay` | 5,000 | 0 to 100,000 | Live | A step reads 100 posts or the details of one file. A big channel is then spread over several days. The last tenth is kept for new posts. The day starts at midnight UTC. 0 is no limit. |
+| Most files copied per day | `Telegram:MaxCopiesPerDay` | 300 | 0 to 10,000 | Live | Files copied to Telegram or Cloudflare. The day starts at midnight UTC. 0 is no limit. |
+| Rest after this many waits | `Telegram:RestAfterWaits` | 3 | 0 to 100 | Live | When Telegram asks to wait this often within the time below, Sideload stops reading and copying for some hours. Downloads go on. 0 turns this off. |
+| Rest: time in which waits count (minutes) | `Telegram:RestWindowMinutes` | 30 | 5 to 1,440 | Live | Waits further apart than this do not lead to a rest. |
+| Rest: length (hours) | `Telegram:RestHours` | 6 | 1 to 168 | Live | How long Sideload rests. An owner can end it early on the Telegram page. |
+| Rest: alert me | `Telegram:AlertOnRest` | On | On, Off | Live | A rest opens an incident, which is sent to the notification channels. |
+| Largest file (MB) | `Telegram:MaxFileMegabytes` | 2,048 | 10 to 4,096 | Live | Larger files are not copied. |
+| Downloads at once | `Telegram:MaxDownloads` | 8 | 1 to 100 | Live | Most files streamed from Telegram at the same time. One visitor gets at most half of them. |
+| Most space in Cloudflare (GB) | `Telegram:MaxCloudGigabytes` | 100 | 1 to 10,000 | Live | Nothing more is copied to Cloudflare beyond it, so it also caps the bill. |
 
 #### Caching (6)
 
@@ -468,4 +516,5 @@ These are not read by the app as settings at all; the deploy and Docker use them
 | `ADMIN_INITIAL_PASSWORD` | Becomes `Admin:InitialPassword` (above). | A secret. |
 | `TELEGRAM_BOT_TOKEN`, `DISCORD_WEBHOOK_URL` | Become the two notification secrets (above). | Secrets. |
 | `SIDELOAD_SUBNET` | The private Docker network; becomes `ForwardedHeaders:KnownNetworks`. | Network setup. |
+| `APP_MEMORY_LIMIT` | The app container's memory limit (default 3g). A GitHub variable, applied by the next deploy. | Deployment, not app behaviour. |
 | `IMAGE_TAG`, `MYSQL_IMAGE`, `CLOUDFLARED_TAG` | Which versions of the app, MySQL and the tunnel run. Written by the deploy. | Deployment, not app behaviour. |

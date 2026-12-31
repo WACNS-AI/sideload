@@ -19,7 +19,8 @@ public sealed class SystemMetricsOptions
 }
 
 /// <summary>
-/// CPU from /proc/stat (delta of two samples), memory from cgroup v2 (memory.current / memory.max) when present,
+/// CPU from /proc/stat (delta of two samples), memory from cgroup v2 (memory.current without the file cache that can be
+/// freed, as "docker stats" counts it, and memory.max) when present,
 /// otherwise the process working set and the GC's view of available memory; disk from <see cref="DriveInfo"/> of the
 /// storage root. Singleton: keeps the previous CPU sample so repeated calls measure the interval between them.
 /// </summary>
@@ -123,7 +124,7 @@ public sealed class SystemMetrics(IOptions<StorageOptions> storage, IOptions<Sys
         var current = TryRead(Path.Combine(root, "memory.current"));
         if (current is not null)
         {
-            var (used, limit) = ParseCgroupMemory(current, TryRead(Path.Combine(root, "memory.max")));
+            var (used, limit) = ParseCgroupMemory(current, TryRead(Path.Combine(root, "memory.max")), TryRead(Path.Combine(root, "memory.stat")));
             if (used is not null)
                 return (used, limit ?? GcLimit());
         }
@@ -139,11 +140,19 @@ public sealed class SystemMetrics(IOptions<StorageOptions> storage, IOptions<Sys
         }
     }
 
-    /// <summary>cgroup v2: memory.current is bytes used; memory.max is bytes or "max" (no limit → null).</summary>
-    public static (long? Used, long? Limit) ParseCgroupMemory(string? current, string? max)
+    /// <summary>cgroup v2: memory.current is bytes used; memory.max is bytes or "max" (no limit → null). memory.current
+    /// also counts the cache of files read and written, which the kernel frees when memory is needed. Every publication
+    /// writes hundreds of megabytes of files, so without taking off <c>inactive_file</c> of memory.stat the figure stands
+    /// near the limit whatever the app needs.</summary>
+    public static (long? Used, long? Limit) ParseCgroupMemory(string? current, string? max, string? stat = null)
     {
         long? used = long.TryParse(current?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var u) ? u : null;
         long? limit = long.TryParse(max?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var m) && m > 0 ? m : null;
+        const string cacheKey = "inactive_file ";
+        var cache = stat?.Split('\n').FirstOrDefault(l => l.StartsWith(cacheKey, StringComparison.Ordinal));
+        if (used is { } all && cache is not null && long.TryParse(cache[cacheKey.Length..].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var freeable)
+            && freeable <= all)
+            used = all - freeable;
         return (used, limit);
     }
 

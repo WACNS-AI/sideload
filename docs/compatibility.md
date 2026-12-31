@@ -11,7 +11,7 @@ A repository that imports cleanly says nothing about whether the apps it lists r
 
 | Installer | File | Format reference | Fields we write | Unique bundle ids required | Real-device import tested |
 |---|---|---|---|---|---|
-| AltStore Classic | `repo.json`, `repo.altstore.json`, category editions | [AltStore "Make a Source"][altstore] (official docs) | Source: `name`, `identifier`, `subtitle`, `description`, `iconURL`, `website`, `tintColor`, `sourceURL`, `apps`, `news` (empty). App: `name`, `bundleIdentifier`, `developerName`, `subtitle`, `localizedDescription`, `iconURL`, `category`, `screenshots`, `versions[]` (`version`, `buildVersion`, `date`, `localizedDescription`, `downloadURL`, `size`, `minOSVersion`, `sha256`), legacy flat `version`, `versionDate`, `downloadURL`, `size`, empty `appPermissions` | Yes. The docs say a bundle identifier must be unique within a source. We keep the most recently updated variant. (`identifier` and `sourceURL` are not on the current docs page. We write them for older AltStore Classic clients and for SideStore, which reads `identifier`.) | Not tested |
+| AltStore Classic | `repo.json`, `repo.altstore.json`, category editions | [AltStore "Make a Source"][altstore] (official docs) | Source: `name`, `identifier`, `subtitle`, `description`, `iconURL`, `website`, `tintColor`, `sourceURL`, `apps`, `news` (empty). App: `name`, `bundleIdentifier`, `developerName`, `subtitle`, `localizedDescription`, `iconURL`, `category`, `screenshots`, `versions[]` (`version`, `buildVersion`, `date`, `localizedDescription`, `downloadURL`, `size`, `minOSVersion`, `sha256`), legacy flat `version`, `versionDate`, `downloadURL`, `size`, empty `appPermissions` | Yes. The docs say a bundle identifier must be unique within a source. We keep the variant of the official source, then of any verified publisher, then a build that is not marked beta, then a numbered version over a bare tag such as `nightly`, then the highest version (the newest one between equal versions). (`identifier` and `sourceURL` are not on the current docs page. We write them for older AltStore Classic clients and for SideStore, which reads `identifier`.) | Not tested |
 | AltStore (all variants) | `repo.full.json` | Same as above | Same as AltStore | No, deliberately. Every variant is kept, so installers that enforce uniqueness may reject or collapse this file | Not tested |
 | SideStore | `repo.sidestore.json` | SideStore source code [`StoreApp.swift`][ss-app], [`AppVersion.swift`][ss-ver], [`FetchSourceOperation.swift`][ss-fetch] | Same as AltStore | Yes. SideStore keeps the first app per bundle ID and drops the rest. We apply the AltStore rule first, so which variant survives is decided by us, not by file order | Not tested |
 | LiveContainer | `repo.livecontainer.json` | LiveContainer source code [`LCAltStoreSourcesView.swift`][lc] | AltStore fields plus `screenshotURLs` (the only screenshot key LiveContainer reads) and `buildNumber` in each version (the key it reads the build from). `size` is left out when unknown | No. Each app gets its own UUID, so every variant is kept | Not tested |
@@ -51,7 +51,11 @@ each app, and `date`, `downloadURL` and `size` on each version. A missing requir
 
 - A version with no known release date is left out of this file. A listing with no dated version is left out
   entirely. Dates are never invented.
-- An app with no icon gets the repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
+- The repository's own icon is `Publication:IconUrl`. When that is empty it is the Sideload logo,
+  `{Publication:BaseUrl}/img/logo-512.png` (`src/IPAHub.Host/wwwroot/img/logo-512.png`, a square PNG drawn from
+  `logo.svg`), or, in the private feed of one source, the icon of the first listing by name that has one (every format that has
+  a repository icon field).
+- An app with no icon gets the configured repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
   configured, it gets `{Publication:BaseUrl}/img/app-placeholder.png` instead, so the listing is not dropped. That file
   is a **placeholder**: a plain indigo rounded square with no text (`src/IPAHub.Host/wwwroot/img/app-placeholder.png`,
   128x128 PNG). It stands for "icon unknown" and is not the app's icon.

@@ -23,29 +23,36 @@ internal static class AdminNotificationEndpoints
     internal static void MapNotifications(RouteGroupBuilder g)
     {
         // The original read-only route, kept as an alias of the channel list.
-        g.MapGet("/notifications", async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)));
+        g.MapGet("/notifications", async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)))
+            .Doc<IReadOnlyList<ChannelDto>>("The same list as /notifications/channels, kept for older clients.");
 
-        g.MapGet(Channels, async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)));
+        g.MapGet(Channels, async (HttpContext ctx, CancellationToken ct) => Results.Ok(await Service(ctx).ListAsync(ct)))
+            .Doc<IReadOnlyList<ChannelDto>>("List notification channels. Secrets are never returned.");
 
         // One channel, the target of the Location header that POST returns. Read access like the list (the group's admin.read).
         g.MapGet(Channels + "/{id:long}", async (long id, HttpContext ctx, CancellationToken ct) =>
-            AdminHttp.ToHttp(await Service(ctx).GetAsync(id, ct)));
+            AdminHttp.ToHttp(await Service(ctx).GetAsync(id, ct)))
+            .Doc<ChannelDto>("One notification channel.", problems: [404]);
 
         g.MapPost(Channels, async (CreateChannelRequest body, HttpContext ctx, CancellationToken ct) =>
                 AdminHttp.ToHttp(await Service(ctx).CreateAsync(body, AdminHttp.Actor(ctx), ct),
                     dto => Results.Created($"{AdminEndpoints.Prefix}{Channels}/{dto.Id}", dto)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<ChannelDto>("Add a Telegram or Discord channel.", StatusCodes.Status201Created, 400);
 
         g.MapPatch(Channels + "/{id:long}", async (long id, UpdateChannelRequest body, HttpContext ctx, CancellationToken ct) =>
                 AdminHttp.ToHttp(await Service(ctx).UpdateAsync(id, body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<ChannelDto>("Change a channel. Fields left out or null stay as they are.", problems: [400, 404]);
 
         g.MapDelete(Channels + "/{id:long}", async (long id, string? reason, HttpContext ctx, CancellationToken ct) =>
                 AdminHttp.ToHttp(await Service(ctx).DeleteAsync(id, reason, AdminHttp.Actor(ctx), ct), _ => Results.NoContent()))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .DocNoContent("Delete a channel.", 400, 404);
 
         g.MapPost(Channels + "/{id:long}/test", async (long id, ReasonRequest body, HttpContext ctx, CancellationToken ct) =>
                 AdminHttp.ToHttp(await Service(ctx).TestAsync(id, body?.Reason, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner);
+            .RequireAuthorization(Policies.Owner)
+            .Doc<ChannelTestResultDto>("Send a test message and say whether it arrived.", problems: [400, 404]);
     }
 }

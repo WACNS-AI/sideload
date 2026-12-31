@@ -2,12 +2,15 @@ using System.Text.RegularExpressions;
 using IPAHub.Application.Ingestion;
 using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.Custom;
+using IPAHub.Contracts.Admin;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Http.Proxies;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.ReadModels;
 using IPAHub.Infrastructure.Storage;
+using IPAHub.Infrastructure.Telegram;
 using static IPAHub.Infrastructure.Settings.SettingDefinitions;
 
 namespace IPAHub.Infrastructure.Settings;
@@ -18,7 +21,8 @@ namespace IPAHub.Infrastructure.Settings;
 /// the database is reachable stay in configuration and are not listed. Internal SystemSettings rows (the rollback pin
 /// <c>Publication:PinnedGeneration</c>, shrink acceptances <c>Ingestion:AcceptShrink:*</c>) are not settings.
 /// Every consumer reads these through <c>IOptions&lt;T&gt;</c> (computed once per process), so they apply after a
-/// restart, except the two download-check settings that are read from SystemSettings on every scheduling pass.
+/// restart, except the two download-check settings that are read from SystemSettings on every scheduling pass and the
+/// proxy and Telegram settings, which are read through <c>IOptionsMonitor</c> on every use.
 /// </summary>
 public static partial class SettingsCatalog
 {
@@ -31,7 +35,9 @@ public static partial class SettingsCatalog
     public const string Retention = "Retention";
     public const string Notifications = "Notifications";
     public const string Network = "Network";
+    public const string Proxies = "Proxies";
     public const string Caching = "Caching";
+    public const string Telegram = "Telegram";
 
     private const long MiB = 1024 * 1024;
 
@@ -42,6 +48,7 @@ public static partial class SettingsCatalog
     [
         new("Ingestion:MaxResponseBytes", "Ingestion:MaxDecompressedBytes", Strict: false),
         new("Ingestion:DegradedAfterFailures", "Ingestion:OfflineAfterFailures", Strict: true),
+        new("Proxies:RestMinutes", "Proxies:MaxRestMinutes", Strict: false),
         new("Publication:CoalesceSeconds", "Publication:MaxDelaySeconds", Strict: false),
     ];
 
@@ -57,7 +64,9 @@ public static partial class SettingsCatalog
         const string note = NotificationOptions.Section;
         const string cat = CatalogOptions.Section;
         const string fetch = FetcherOptions.Section;
+        const string proxy = ProxyOptions.Section;
         const string rm = ReadModelOptions.Section;
+        const string tg = TelegramOptions.Section;
 
         return
         [
@@ -75,14 +84,15 @@ public static partial class SettingsCatalog
                 "Most app entries read from one source document; further entries are ignored.", 100, 100_000),
             Seconds<IngestionOptions>(ing, o => o.FetchDeadlineSeconds, Polling, "Fetch time limit",
                 "Seconds allowed for one source fetch (connect, download and decompress) before it fails.", 5, 300),
+            // The shrink rules are owner-only: loosening them would accept a shrink, which no API key may do.
             Double<IngestionOptions>(ing, o => o.MinRetainedShare, Health, "Suspicious shrink threshold",
                 "When a new fetch keeps less than this share of a source's previous app count (0 to 1), the drop is treated as suspicious and the last good data is kept. 0 turns the check off. Only applies to sources that had at least 20 apps.",
-                0, 1),
+                0, 1) with { OwnerOnly = true },
             Int<IngestionOptions>(ing, o => o.ShrinkAutoAcceptObservations, Health, "Auto-accept a shrink after (fetches)",
                 "Identical fetches of the same shrunken document after which the drop is accepted automatically. 0 turns automatic acceptance off.",
-                0, 50),
+                0, 50) with { OwnerOnly = true },
             Int<IngestionOptions>(ing, o => o.ShrinkAutoAcceptHours, Health, "Auto-accept a shrink after (hours)",
-                "Hours the same shrunken document must have been seen before it is accepted automatically.", 0, 720),
+                "Hours the same shrunken document must have been seen before it is accepted automatically.", 0, 720) with { OwnerOnly = true },
             Int<IngestionOptions>(ing, o => o.DegradedAfterFailures, Health, "Degraded after failures",
                 "Failed fetches in a row after which an active source is marked Degraded. Must be less than the Offline threshold.", 1, 50),
             Int<IngestionOptions>(ing, o => o.OfflineAfterFailures, Health, "Offline after failures",
@@ -98,7 +108,7 @@ public static partial class SettingsCatalog
                 "Description written into the published files (AltStore subtitle and description, ESign message). May be empty.", 1000,
                 required: false),
             Text<PublicationOptions>(pub, o => o.IconUrl, Publishing, "Repository icon URL",
-                "Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty or an https URL.", 2000,
+                "Icon of the repository itself, also the fallback icon of AltStore listings without one. Empty (the Sideload logo; a private feed shows its first listing's icon) or an https URL.", 2000,
                 required: false, HttpsUrlCheck),
             Text<PublicationOptions>(pub, o => o.Website, Publishing, "Repository website",
                 "Website link written into the AltStore-format files. Empty or an https URL.", 2000, required: false, HttpsUrlCheck),
@@ -208,6 +218,79 @@ public static partial class SettingsCatalog
             Seconds<FetcherOptions>(fetch, o => o.QueueTimeoutSeconds, Network, "Wait for a free slot",
                 "Seconds a request may wait for a free slot before it fails locally (the upstream is not contacted).", 1, 600),
 
+            // Outbound proxies (the list itself is managed on the Proxies page)
+            Text<ProxyOptions>(proxy, o => o.Hosts, Proxies, "Hosts that use proxies",
+                "Comma-separated host names whose source fetches go through the stored proxies. Every other host is fetched directly. Empty turns the proxies off.",
+                1000, required: false, HostListCheck, live: true),
+            Bool<ProxyOptions>(proxy, o => o.UseDirect, Proxies, "Also use the direct connection",
+                "Whether the server's own connection takes turns with the proxies. It is always used when no proxy is stored.", live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxAttempts, Proxies, "Connections tried per request",
+                "Most connections tried for one request when a proxy fails or is rate limited.", 1, 10, live: true),
+            Seconds<ProxyOptions>(proxy, o => o.AttemptSeconds, Proxies, "Time limit per proxied try",
+                "Seconds one try through a proxy may take. All tries together also stay within the fetch deadline.", 3, 120, live: true),
+            Int<ProxyOptions>(proxy, o => o.RestMinutes, Proxies, "First rest after a problem (minutes)",
+                "Minutes a connection rests after a problem, doubling with each further problem in a row. A rate limit that names its end rests until then.", 1, 1440, live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxRestMinutes, Proxies, "Longest rest (minutes)",
+                "Longest rest after repeated problems, in minutes.", 1, 1440, live: true),
+            Text<ProxyOptions>(proxy, o => o.CheckUrl, Proxies, "Check address",
+                "The https address a proxy check asks through each proxy. Any HTTP answer means the proxy works.", 300, required: true, HttpsUrlCheck, live: true),
+            Seconds<ProxyOptions>(proxy, o => o.CheckSeconds, Proxies, "Check time limit",
+                "Seconds a proxy check waits for an answer.", 3, 60, live: true),
+            Int<ProxyOptions>(proxy, o => o.CheckParallel, Proxies, "Checks at once",
+                "Proxy checks running at the same time.", 1, 50, live: true),
+            Int<ProxyOptions>(proxy, o => o.MaxProxies, Proxies, "Most proxies in the list",
+                "Most proxies stored. An import stops checking once the list is full.", 1, 1000, live: true),
+
+            // Telegram (the account and the channels are managed on the Telegram page)
+            Choice<TelegramOptions>(tg, o => o.Storage, Telegram, "Where files are kept",
+                "Telegram: a private Telegram channel, streamed through this server. Cloudflare: the bucket set up on the Telegram page. Both: a copy in each, with Telegram as the reserve. A channel can have its own choice on the Telegram page. Download links stay the same.",
+                TelegramStorageModes.All, live: true),
+            Int<TelegramOptions>(tg, o => o.ScanMinutes, Telegram, "Time between looks at a channel (minutes)",
+                "Minutes between two looks at the same Telegram channel.", 5, 1440, live: true),
+            Int<TelegramOptions>(tg, o => o.KeepVersions, Telegram, "Versions kept per app",
+                "Highest versions of each app whose uploaded files are kept, whatever was posted last. Older copies are deleted.", 1, 20, live: true),
+            Choice<TelegramOptions>(tg, o => o.Pace, Telegram, "Reading and copying speed",
+                "Smart: slows down when Telegram asks to wait and speeds up again. Fixed: always the pause below. Rapid: no pause, with more risk that Telegram limits the account. When Telegram asks to wait, Sideload always does.",
+                TelegramPaces.All, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartStartSeconds, Telegram, "Smart: first pause (seconds)",
+                "The pause between two steps until Smart has learned another.", 1, 120, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartMinSeconds, Telegram, "Smart: smallest pause (seconds)",
+                "Smart does not go faster than this.", 1, 60, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartMaxSeconds, Telegram, "Smart: longest pause (seconds)",
+                "Smart does not go slower than this.", 60, 600, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartCalmSteps, Telegram, "Smart: steps before going faster",
+                "Steps in a row without a wait before the pause gets shorter.", 5, 1000, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartFasterPercent, Telegram, "Smart: how much faster (%)",
+                "How much shorter the pause gets after those steps.", 5, 75, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartSlowerPercent, Telegram, "Smart: how much slower (%)",
+                "How much longer the pause gets when Telegram asks to wait. 100 doubles it.", 10, 400, live: true),
+            Bool<TelegramOptions>(tg, o => o.SmartRemember, Telegram, "Smart: remember the safe speed",
+                "Smart stays slower than the speed at which Telegram asked to wait, also after a restart.", live: true),
+            Int<TelegramOptions>(tg, o => o.SmartMarginPercent, Telegram, "Smart: distance from the unsafe speed (%)",
+                "How much longer than the pause that led to a wait the pause stays.", 0, 200, live: true),
+            Int<TelegramOptions>(tg, o => o.SmartForgetDays, Telegram, "Smart: try faster again after (days)",
+                "Days without a wait after which Smart may go faster than the remembered safe speed. 0 is never.", 0, 365, live: true),
+            Int<TelegramOptions>(tg, o => o.PauseSeconds, Telegram, "Fixed: pause (seconds)",
+                "Used only when the speed is Fixed.", 1, 60, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxReadsPerDay, Telegram, "Most reading steps per day",
+                "A step reads 100 posts or the details of one file. A big channel is then spread over several days. The last tenth is kept for new posts. The day starts at midnight UTC. 0 is no limit.", 0, 100000, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxCopiesPerDay, Telegram, "Most files copied per day",
+                "Files copied to Telegram or Cloudflare. The day starts at midnight UTC. 0 is no limit.", 0, 10000, live: true),
+            Int<TelegramOptions>(tg, o => o.RestAfterWaits, Telegram, "Rest after this many waits",
+                "When Telegram asks to wait this often within the time below, Sideload stops reading and copying for some hours. Downloads go on. 0 turns this off.", 0, 100, live: true),
+            Int<TelegramOptions>(tg, o => o.RestWindowMinutes, Telegram, "Rest: time in which waits count (minutes)",
+                "Waits further apart than this do not lead to a rest.", 5, 1440, live: true),
+            Int<TelegramOptions>(tg, o => o.RestHours, Telegram, "Rest: length (hours)",
+                "How long Sideload rests. An owner can end it early on the Telegram page.", 1, 168, live: true),
+            Bool<TelegramOptions>(tg, o => o.AlertOnRest, Telegram, "Rest: alert me",
+                "A rest opens an incident, which is sent to the notification channels.", live: true),
+            Int<TelegramOptions>(tg, o => o.MaxFileMegabytes, Telegram, "Largest file (MB)",
+                "Larger files are not copied.", 10, 4096, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxDownloads, Telegram, "Downloads at once",
+                "Most files streamed from Telegram to visitors at the same time. One visitor gets at most half of them. Every download uses this server's traffic.", 1, 100, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxCloudGigabytes, Telegram, "Most space in Cloudflare (GB)",
+                "No more files are copied to Cloudflare once they reach this size. Cloudflare charges for space above its free amount.", 1, 10000, live: true),
+
             // Read models (public API caching)
             Seconds<ReadModelOptions>(rm, o => o.CacheSeconds, Caching, "Catalog answer cache time",
                 "Seconds whole-catalog answers (statistics, category and tag counts, the first updates page) are reused while the catalog is unchanged. 0 turns the cache off.",
@@ -247,6 +330,10 @@ public static partial class SettingsCatalog
             ? null
             : $"'{(value.Length > 60 ? value[..60] + "…" : value)}' is not a host name.";
     }
+
+    /// <summary>Comma-separated DNS host names; empty is allowed.</summary>
+    public static string? HostListCheck(string value) =>
+        value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(HostCheck).FirstOrDefault(e => e is not null);
 
     /// <summary>A value HttpClient accepts as a User-Agent header.</summary>
     public static string? UserAgentCheck(string value)

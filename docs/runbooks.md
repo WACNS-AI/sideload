@@ -480,5 +480,7 @@ A rights holder, the publisher or the owner asks for an entry or a source to be 
    (Cloudflare dashboard -> Caching -> Purge by URL) if that is too long.
 5. Record the request, the action and the time (the audit log records the admin action); answer the requester.
 
-Sideload never hosted the binary, so there is no file to delete on our side; the upstream link simply disappears from
-every export.
+For almost every source Sideload never hosted the binary; the upstream link simply disappears from every export. A file of a
+Telegram channel is stored by us: after a takedown (not an exclusion) its link stops at once, and the copy is deleted within about a minute. Check
+**Telegram** -> **Files** in the admin site: the file must say *Not copied*. If it still says *Stored*, read the error beside
+it; a copy can also be deleted by hand, in the Cloudflare dashboard or in the account's channel "Sideload storage" ([ADR 0016](adr/0016-telegram-channels.md)).

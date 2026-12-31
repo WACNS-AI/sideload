@@ -48,10 +48,24 @@ public static partial class CustomRepoEndpoints
     {
         app.MapMethods("/custom/{installer}.json", [HttpMethods.Get, HttpMethods.Head], HandleQueryAsync)
             .RequireRateLimiting(RateLimits.CustomRepo)
-            .WithSummary("Installer-specific repository filtered by category, freshness, score, sources and verification.");
+            .WithSummary("Installer-specific repository filtered by category, freshness, score, sources and verification.")
+            .WithTags(ApiDocs.CustomTag)
+            .Produces(StatusCodes.Status200OK, contentType: "application/json")
+            .Produces(StatusCodes.Status304NotModified)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
         app.MapMethods("/custom/{installer}/{filters}.json", [HttpMethods.Get, HttpMethods.Head], HandlePathAsync)
             .RequireRateLimiting(RateLimits.CustomRepo)
-            .WithSummary("The same repository with its filters in the path (name=value pairs separated by '_'), the canonical URL.");
+            .WithSummary("The same repository with its filters in the path (name=value pairs separated by '_'), the canonical URL.")
+            .WithTags(ApiDocs.CustomTag)
+            .Produces(StatusCodes.Status200OK, contentType: "application/json")
+            .Produces(StatusCodes.Status304NotModified)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests)
+            .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
     }
 
     private static Task<IResult> HandleQueryAsync(string installer, HttpContext ctx, [FromServices] CustomExportService service,

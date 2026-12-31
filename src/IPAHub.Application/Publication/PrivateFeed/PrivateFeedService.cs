@@ -110,13 +110,17 @@ public sealed class PrivateFeedService
     /// identifier (Feather, KSign) keep it apart from the public feeds and from other private feeds. The website is the
     /// public site, never the feed URL. The description is never empty: <c>Publication:Description</c>, or the source's name
     /// when that is not set. The AltStore family writes it as the source's <c>subtitle</c>, and without one AltStore and
-    /// SideStore show the stored source URL there, which carries the token.
+    /// SideStore show the stored source URL there, which carries the token. Without <c>Publication:IconUrl</c> the feed shows
+    /// its own app's icon, not the Sideload logo.
     /// </summary>
     public static RepositoryIdentity Identity(PublicationOptions o, SourceRecord source, string installer)
     {
         var baseUrl = o.BaseUrl.TrimEnd('/');
         var description = string.IsNullOrWhiteSpace(o.Description) ? source.Name : o.Description;
         return new RepositoryIdentity(source.Name, $"{o.RepositoryIdentifier}.private.{source.Id}.{installer}", baseUrl, o.IconUrl, description,
-            string.IsNullOrWhiteSpace(o.Website) ? baseUrl : o.Website);
+            string.IsNullOrWhiteSpace(o.Website) ? baseUrl : o.Website)
+        {
+            IconFromListings = true,
+        };
     }
 }

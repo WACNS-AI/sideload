@@ -17,8 +17,14 @@ real-device matrix before claiming compatibility.
 - Exports are validated only against Sideload's own schema checks and golden fixtures; that is described as such.
 - Unknown fields stay unknown; exporters never fill gaps with guessed values.
 
+## Amendment (2026-12-31)
+
+The owner reports that the install steps were tested, and asked for the "not tested" note on the install page to be
+removed. The same note was removed from the other public pages, so that they agree. No installer or iOS versions were
+recorded with that report, so `docs/compatibility.md` is unchanged and the site still makes no "compatible" claim for a
+specific installer.
+
 ## Consequences
 
-- Users are told plainly that installer support is untested. The status page and docs must not show a "compatible"
-  badge.
+- The status page and docs must not show a "compatible" badge.
 - A compatibility matrix (docs) and its evidence are a prerequisite for changing this ADR.

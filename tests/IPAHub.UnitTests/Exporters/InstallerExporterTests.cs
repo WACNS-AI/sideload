@@ -144,7 +144,7 @@ public class InstallerExporterTests
     // ------------------------------------------------------------------ bundle-ID uniqueness and variants
 
     [Fact]
-    public void Sidestore_keeps_only_the_most_recently_updated_variant_per_bundle_id()
+    public void Sidestore_keeps_one_variant_per_bundle_id()
     {
         var root = ExportFixtures.Parse(ExportFixtures.Export(new SideStoreExporter()));
         var youtube = root.GetProperty("apps").EnumerateArray()
@@ -268,6 +268,39 @@ public class InstallerExporterTests
         var withIcon = ExportFixtures.Apps.First(a => !string.IsNullOrEmpty(a.IconUrl));
         var own = without.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("bundleIdentifier").GetString() == withIcon.BundleId);
         Assert.NotEqual("https://hub.example.com/img/app-placeholder.png", own.GetProperty("iconURL").GetString());
+    }
+
+    [Theory]
+    [InlineData("altstore", "iconURL")]
+    [InlineData("altstore-full", "iconURL")]
+    [InlineData("sidestore", "iconURL")]
+    [InlineData("livecontainer", "iconURL")]
+    [InlineData("feather", "iconURL")]
+    [InlineData("ksign", "iconURL")]
+    [InlineData("esign", "sourceicon")]
+    [InlineData("scarlet", "repoIcon")]
+    public void Repository_without_an_icon_uses_the_logo_and_a_private_feed_its_first_listing_with_one(string key, string field)
+    {
+        string? Icon(IReadOnlyList<ExportApp> apps, RepositoryIdentity identity)
+        {
+            var root = ExportFixtures.Parse(ExportFixtures.Export(Exporter(key), apps, identity));
+            if (key == "scarlet") root = root.GetProperty("META");
+            return root.TryGetProperty(field, out var v) ? v.GetString() : null;
+        }
+
+        var noIcon = ExportFixtures.Apps.First(a => string.IsNullOrEmpty(a.IconUrl));
+        IReadOnlyList<ExportApp> apps = [noIcon, .. ExportFixtures.Apps];
+        const string logo = "https://hub.example.com/img/logo-512.png";
+        Assert.Equal(logo, Icon(apps, ExportFixtures.IdentityWithoutIcon));
+        Assert.Equal(logo, Icon([noIcon], ExportFixtures.IdentityWithoutIcon));
+        Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity));
+
+        var ownIcon = ExportFixtures.IdentityWithoutIcon with { IconFromListings = true };
+        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps, ownIcon));
+        // The order of the feed (most recently updated first) does not decide the icon, so an app update never changes it.
+        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps.Reverse().ToList(), ownIcon));
+        Assert.Null(Icon([noIcon], ownIcon));
+        Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity with { IconFromListings = true }));
     }
 
     [Fact]

@@ -169,6 +169,16 @@ public sealed record UpdateSettingRequest(string Key, string Value, int Expected
 public sealed record DownloadHealthDto(long LinkId, long VersionId, string AppName, string Version, long SourceId, string SourceName, string UrlRedacted,
     string State, DateTimeOffset? LastCheckedAt, int ConsecutiveFailures);
 
+/// <summary>An app file found in the releases of a GitHub or GitLab source. <c>State</c> is an AppFileState name and <c>Reason</c>
+/// says why; <c>InList</c>: the project still offers the file. <c>OwnApp</c>: the app the source's settings describe, which needs no
+/// decision. <c>Sign</c>: what in the file looks copied or modified, also when the app is listed.</summary>
+public sealed record AppFileDto(long Id, long SourceId, string SourceName, string FileName, string UrlRedacted, string ReleaseTag, long? SizeBytes,
+    DateTimeOffset? PublishedAt, string? BundleId, string? AppName, string? AppVersion, string State, string? Reason, bool InList, bool OwnApp,
+    DateTimeOffset FirstSeenAt, DateTimeOffset UpdatedAt, string? Sign = null);
+
+/// <summary><c>Approve</c>: true lists the app of the file, false rejects it. It holds for every file of that app in the same source.</summary>
+public sealed record DecideAppFileRequest(bool? Approve, string Reason);
+
 public sealed record PublicationFileDto(string Path, string Format, string FilterKey, long SizeBytes, string Sha256, int EntryCount);
 
 /// <summary><c>MustChangePassword</c>: the user has to choose a new password at their next sign-in (set by an owner's
@@ -470,7 +480,7 @@ public static class RestoreStatuses
 }
 
 /// <summary>API key scopes (exact, lower-case). Every admin scope allows read-only admin access; admin.operate,
-/// admin.moderate and admin.publish each also allow only the policy of the same name (scopes never include one another).
+/// admin.moderate, admin.publish and admin.settings each also allow only the policy of the same name (scopes never include one another).
 /// quota.high only raises public rate limits. Keys carry no roles and never satisfy the owner policy
 /// (see IPAHub.Infrastructure.Identity.ApiKeyScopes.Grants).</summary>
 public static class ApiKeyScopeNames
@@ -480,8 +490,9 @@ public static class ApiKeyScopeNames
     public const string AdminOperate = "admin.operate";
     public const string AdminModerate = "admin.moderate";
     public const string AdminPublish = "admin.publish";
+    public const string AdminSettings = "admin.settings";
 
-    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish];
+    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish, AdminSettings];
 }
 
 /// <summary>NotificationChannelDto.Kind. Stored names are matched case-insensitively and reported in this spelling.</summary>
@@ -542,7 +553,7 @@ public static class ListingEligibilities
 
 /// <summary>Keys accepted in a source's SettingsJson (docs/formats/source-formats.md): exactly the settings the
 /// adapters read (<c>AdapterContext.FromSettings</c>), under their canonical names. bundleId is required by the
-/// GitHubReleases adapter; includePrereleases is a boolean, every other value a non-empty string. <see cref="All"/> is
+/// GitHubReleases and GitLabReleases adapters; includePrereleases is a boolean, every other value a non-empty string. <see cref="All"/> is
 /// also the order of the stored form.</summary>
 public static class SourceSettingsKeys
 {

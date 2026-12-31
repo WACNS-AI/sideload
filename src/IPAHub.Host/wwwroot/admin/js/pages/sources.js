@@ -7,9 +7,9 @@
   'use strict';
   var h = IH.h;
   var C = IH.C;
-  var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/;
+  var bundlePattern = /^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 
-  /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub releases. */
+  /** One input per SettingsJson key (same order as C.sourceSettingsKeys). bundleId and name are required for GitHub and GitLab releases. */
   var textLimitedKeys = ['name', 'developer', 'assetPattern'];
 
   /** The longest value the server accepts for a text setting (a description is bounded by the whole settings size). */
@@ -20,18 +20,18 @@
     return null;
   }
   var settingsFields = [
-    { key: 'bundleId', label: 'Bundle ID', placeholder: 'com.example.app', requiredForGitHub: true,
-      help: 'GitHub release lists carry no bundle ID, so it must be stated here.' },
-    { key: 'name', label: 'App name', requiredForGitHub: true },
+    { key: 'bundleId', label: 'Bundle ID', placeholder: 'com.example.app', requiredForReleases: true,
+      help: 'GitHub and GitLab release lists carry no bundle ID, so it must be stated here.' },
+    { key: 'name', label: 'App name', requiredForReleases: true },
     { key: 'developer', label: 'Developer', help: 'Only if the publisher says so; a build is never labelled with a guessed developer.' },
     { key: 'subtitle', label: 'Subtitle', help: 'One line shown under the app name, at most ' + C.sourceSettingsSubtitleMax + ' characters.' },
-    { key: 'description', label: 'Description', type: 'textarea', rows: 4, help: 'Several lines are fine. GitHub release lists carry no app description.' },
+    { key: 'description', label: 'Description', type: 'textarea', rows: 4, help: 'Several lines are fine. GitHub and GitLab release lists carry no app description.' },
     { key: 'iconUrl', label: 'Icon URL', type: 'url', placeholder: 'https://' },
     { key: 'category', label: 'Category', type: 'select', options: C.categories },
     { key: 'modification', label: 'Modification', type: 'select', options: C.modifications, help: 'An explicit statement about the builds this source publishes.' },
     { key: 'includePrereleases', label: 'Prereleases', type: 'select', options: [{ value: 'true', label: 'Listed as a beta variant' }, { value: 'false', label: 'Not listed' }],
       unsetLabel: 'Default (listed as a beta variant)' },
-    { key: 'assetPattern', label: 'Asset name pattern', placeholder: 'Example-*.ipa', help: 'Picks the .ipa asset when a release has several. * and ? are wildcards.' }
+    { key: 'assetPattern', label: 'Asset name pattern', placeholder: 'Example-*.ipa', help: 'The file to prefer when a release has several of the same app. * and ? are wildcards.' }
   ];
 
   function parseSettings(json) {
@@ -60,11 +60,13 @@
     return JSON.stringify(ordered);
   }
 
+  function needsSettings(format) { return C.sourceSettingsFormats.indexOf(format) !== -1; }
+
   /** Client-side mirror of the server rules (the server re-validates everything). */
   function settingsProblem(obj, format) {
-    if (format === C.sourceSettingsFormat) {
-      if (!obj.bundleId) return 'A GitHub releases source needs a bundle ID.';
-      if (!obj.name) return 'A GitHub releases source needs an app name.';
+    if (needsSettings(format)) {
+      if (!obj.bundleId) return 'A GitHub or GitLab releases source needs a bundle ID.';
+      if (!obj.name) return 'A GitHub or GitLab releases source needs an app name.';
     }
     if (obj.bundleId && !bundlePattern.test(obj.bundleId)) return 'The bundle ID must look like com.example.app.';
     if (obj.iconUrl && !/^https:\/\/\S+$/i.test(obj.iconUrl)) return 'The icon URL must start with https://.';
@@ -367,12 +369,12 @@
         ];
         settingsFields.forEach(function (f) {
           fields.push({
-            name: 'settings_' + f.key, label: f.label + (f.requiredForGitHub ? ' (required for GitHub releases)' : ''), optionalHint: !f.requiredForGitHub,
+            name: 'settings_' + f.key, label: f.label + (f.requiredForReleases ? ' (required for GitHub and GitLab releases)' : ''), optionalHint: !f.requiredForReleases,
             type: f.type || 'text', options: f.options, placeholderOption: f.type === 'select' ? (f.unsetLabel || 'Not set') : undefined,
             placeholder: f.placeholder, help: f.help, rows: f.rows, maxLength: settingMaxLength(f.key), spellcheck: f.type === 'textarea' ? undefined : false,
             validate: function (v, all) {
-              if (all.format !== C.sourceSettingsFormat) return null;
-              if (f.requiredForGitHub && IH.isBlank(v)) return 'Required for GitHub releases sources.';
+              if (!needsSettings(all.format)) return null;
+              if (f.requiredForReleases && IH.isBlank(v)) return 'Required for GitHub and GitLab releases sources.';
               if (f.key === 'bundleId' && !bundlePattern.test(v)) return 'Enter a bundle ID such as com.example.app.';
               if (f.key === 'iconUrl' && v && !/^https:\/\/\S+$/i.test(v)) return 'Enter an https:// URL or leave it empty.';
               if (f.key === 'subtitle' && v && /[\u0000-\u001f\u007f]/.test(v)) return 'Keep the subtitle to a single line.';
@@ -383,12 +385,12 @@
         IH.formDialog({
           title: 'Add a source',
           size: 'lg',
-          intro: 'The source enters review (Pending approval) and is not published until its rights are set to Permitted and it is approved. A GitHub releases source also needs adapter settings.',
+          intro: 'The source enters review (Pending approval) and is not published until its rights are set to Permitted and it is approved. A GitHub or GitLab releases source also needs adapter settings.',
           fields: fields,
           submitLabel: 'Add source',
           onShown: function (ctx) {
             function toggle() {
-              var show = ctx.field('format').get() === C.sourceSettingsFormat;
+              var show = needsSettings(ctx.field('format').get());
               settingsFields.forEach(function (f) { ctx.field('settings_' + f.key).wrap.hidden = !show; });
             }
             $(ctx.field('format').control).on('change', toggle);
@@ -396,7 +398,7 @@
           },
           onSubmit: function (v) {
             var settingsJson = null;
-            if (v.format === C.sourceSettingsFormat) {
+            if (needsSettings(v.format)) {
               var raw = {};
               settingsFields.forEach(function (f) { raw[f.key] = v['settings_' + f.key]; });
               var obj = settingsObject(raw);
@@ -590,7 +592,7 @@
         var currentSettings = parseSettings(s.settingsJson);
         var settingInputs = {};
         var settingsBox = h('fieldset', { 'class': 'ih-card mb-3' }, h('legend', { 'class': 'h6', text: 'Adapter settings' }),
-          h('p', { 'class': 'small ih-muted', text: 'Values the upstream feed does not carry. GitHub releases sources need at least a bundle ID and an app name. Leave a field empty to unset it.' }));
+          h('p', { 'class': 'small ih-muted', text: 'Values the upstream feed does not carry. GitHub and GitLab releases sources need at least a bundle ID and an app name. Leave a field empty to unset it.' }));
         settingsFields.forEach(function (f) {
           var control;
           var current = currentSettings[f.key];
@@ -610,7 +612,7 @@
           settingInputs[f.key] = control;
           settingsBox.appendChild(field('settings-' + f.key, f.label, control, f.help));
         });
-        function settingsShown() { return format.value === C.sourceSettingsFormat || Object.keys(currentSettings).length > 0; }
+        function settingsShown() { return needsSettings(format.value) || Object.keys(currentSettings).length > 0; }
         settingsBox.hidden = !settingsShown();
         $(format).on('change', function () { settingsBox.hidden = !settingsShown(); });
         var clearPoll = h('input', { 'class': 'form-check-input', type: 'checkbox', id: base + '-clearpoll', name: 'clearPollOverride' });

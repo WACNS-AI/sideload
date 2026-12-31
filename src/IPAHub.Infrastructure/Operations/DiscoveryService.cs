@@ -85,8 +85,8 @@ public sealed class DiscoveryService(
         if (linked.Count == 0) return empty;
 
         // Never the source itself or any ancestor (aggregation cycles, spec §5).
-        var excluded = new HashSet<string>(StringComparer.Ordinal) { UrlCanonicalizer.Hash(source.CanonicalUrl) };
-        foreach (var url in await AncestorUrlsAsync(c, source, ct)) excluded.Add(UrlCanonicalizer.Hash(url));
+        var excluded = new HashSet<string>(StringComparer.Ordinal) { SourceUrlIdentity.Key(source.CanonicalUrl) };
+        foreach (var url in await AncestorUrlsAsync(c, source, ct)) excluded.Add(SourceUrlIdentity.Key(url));
 
         var allowHttp = fetcherOptions.Value.AllowHttp;
         var candidates = new Dictionary<string, string>(StringComparer.Ordinal); // hash → canonical url, first wins
@@ -102,7 +102,7 @@ public sealed class DiscoveryService(
             }
 
             var hash = UrlCanonicalizer.Hash(canonical);
-            if (excluded.Contains(hash))
+            if (excluded.Contains(SourceUrlIdentity.Key(canonical)))
             {
                 skipped++;
                 continue;
@@ -111,7 +111,7 @@ public sealed class DiscoveryService(
             candidates.TryAdd(hash, canonical);
         }
 
-        var known = await KnownHashesAsync(c, candidates.Keys.ToList(), ct);
+        var known = await KnownHashesAsync(c, candidates, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var knownCandidates = candidates.Keys.Where(known.Candidates.Contains).ToArray();
         foreach (var chunk in knownCandidates.Chunk(500))
@@ -164,17 +164,17 @@ public sealed class DiscoveryService(
         return urls;
     }
 
-    private static async Task<(HashSet<string> Sources, HashSet<string> Candidates)> KnownHashesAsync(MySqlConnection c, IReadOnlyList<string> hashes,
+    private static async Task<(HashSet<string> Sources, HashSet<string> Candidates)> KnownHashesAsync(MySqlConnection c,
+        IReadOnlyDictionary<string, string> candidates,
         CancellationToken ct)
     {
-        var src = new HashSet<string>(StringComparer.Ordinal);
+        if (candidates.Count == 0) return ([], []);
+        // A source is known under any equivalent address (SourceUrlIdentity), a candidate under its own.
+        var keys = await SourceDuplicates.KeysAsync(c, null, ct);
+        var src = candidates.Where(x => keys.ContainsKey(SourceUrlIdentity.Key(x.Value))).Select(x => x.Key).ToHashSet(StringComparer.Ordinal);
         var cand = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var chunk in hashes.Chunk(500))
+        foreach (var chunk in candidates.Keys.Chunk(500))
         {
-            src.UnionWith(await c.QueryAsync<string>(new CommandDefinition("""
-                SELECT UrlHash FROM Sources WHERE UrlHash IN @chunk
-                UNION SELECT UrlHash FROM SourceAliases WHERE UrlHash IN @chunk
-                """, new { chunk }, cancellationToken: ct)));
             cand.UnionWith(await c.QueryAsync<string>(new CommandDefinition(
                 "SELECT UrlHash FROM DiscoveryCandidates WHERE UrlHash IN @chunk", new { chunk }, cancellationToken: ct)));
         }
@@ -197,6 +197,9 @@ public sealed class DiscoveryService(
 
     /// <summary>Evidence reason of a candidate waiting for another validation attempt (state Discovered).</summary>
     internal const string RetryPendingReason = "retry_pending";
+
+    /// <summary>Evidence reason of a candidate whose document is byte for byte the current one of a source.</summary>
+    public const string IdenticalContentReason = "identical_content";
 
     /// <summary>Code of a validation that failed with an unexpected error (a bug or an infrastructure fault, not the candidate).</summary>
     public const string ValidationErrorCode = "validation_error";
@@ -255,11 +258,13 @@ public sealed class DiscoveryService(
             return new CandidateValidationResult(CandidateValidationOutcome.NotApplicable, "already_" + state.ToString().ToLowerInvariant());
 
         var now = clock.GetUtcNow();
-        if (await sources.FindByUrlHashAsync(cand.UrlHash, ct) is { } existing)
+        long? existing;
+        await using (var c = await db.OpenAsync(ct)) existing = await SourceDuplicates.FindByUrlAsync(c, null, cand.Url, ct);
+        if (existing is not null)
         {
-            await SetResultAsync(cand.Id, CandidateState.Duplicate, null, null, null, Evidence(now, ("reason", "already_a_source"), ("sourceId", existing.Id)),
+            await SetResultAsync(cand.Id, CandidateState.Duplicate, null, null, null, Evidence(now, ("reason", "already_a_source"), ("sourceId", existing)),
                 null, now, ct);
-            return new CandidateValidationResult(CandidateValidationOutcome.Duplicate, "already_a_source", existing.Id);
+            return new CandidateValidationResult(CandidateValidationOutcome.Duplicate, "already_a_source", existing);
         }
 
         var progress = ValidationProgress.Parse(cand.Evidence);
@@ -286,7 +291,7 @@ public sealed class DiscoveryService(
         if (response.Status != FetchStatus.Ok || response.Body is null)
         {
             var code = response.ErrorCode ?? (response.Status == FetchStatus.NotModified ? "unexpected_not_modified" : "fetch_failed");
-            if (code == FetchErrorCodes.LocalQueueTimeout)
+            if (FetchErrorCodes.IsLocal(code))
             {
                 // The upstream was never contacted: not a validation attempt.
                 await RetryPendingAsync(cand.Id, progress with { Deferrals = progress.Deferrals + 1 }, code, null, now, ct);
@@ -330,6 +335,19 @@ public sealed class DiscoveryService(
             await SetResultAsync(cand.Id, CandidateState.Rejected, parsed.Format, name, 0,
                 Evidence(now, [("reason", "no_valid_entries"), .. evidenceBase]), null, now, ct);
             return new CandidateValidationResult(CandidateValidationOutcome.Rejected, "no_valid_entries");
+        }
+
+        // Another address of a document a source already serves (a mirror, a CDN, another branch).
+        if (response.ContentHash is { } contentHash)
+        {
+            long? twin;
+            await using (var c = await db.OpenAsync(ct)) twin = await SourceDuplicates.FindByContentAsync(c, contentHash, null, ct);
+            if (twin is not null)
+            {
+                await SetResultAsync(cand.Id, CandidateState.Duplicate, parsed.Format, name, parsed.Entries.Count,
+                    Evidence(now, [("reason", IdenticalContentReason), ("sourceId", twin), .. evidenceBase]), null, now, ct);
+                return new CandidateValidationResult(CandidateValidationOutcome.Duplicate, IdenticalContentReason, twin);
+            }
         }
 
         var host = new Uri(cand.Url).IdnHost.ToLowerInvariant();
@@ -414,11 +432,7 @@ public sealed class DiscoveryService(
                     return new AutoApprovalResult(AutoApproval.StateChanged, State: state);
 
                 var hash = UrlCanonicalizer.Hash(cand.Url);
-                var existing = await c.ExecuteScalarAsync<long?>(new CommandDefinition("""
-                    SELECT Id FROM Sources WHERE UrlHash = @hash
-                    UNION ALL SELECT SourceId FROM SourceAliases WHERE UrlHash = @hash
-                    LIMIT 1
-                    """, new { hash }, tx, cancellationToken: ct));
+                var existing = await SourceDuplicates.FindByUrlAsync(c, tx, cand.Url, ct);
                 if (existing is { } existingId) return new AutoApprovalResult(AutoApproval.AlreadyASource, existingId);
 
                 // Rights never inferred: an allowlisted host still needs a human to state the rights before anything publishes.

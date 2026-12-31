@@ -13,7 +13,7 @@ public sealed partial class StaticSiteTests
 {
     private static readonly string[] SharedUi_Classes =
     [
-        "feed-panel", "feed-scope", "feed-no-link", "feed-help", "feed-untested", "feed-quick", "label-legend", "chip", "chip-count", "chip-row",
+        "feed-panel", "feed-scope", "feed-no-link", "feed-help", "feed-quick", "label-legend", "chip", "chip-count", "chip-row",
         "fact-line", "clamp-2", "clamp-3", "break-anywhere", "sticky-actions", "has-sticky-actions",
     ];
 
@@ -281,7 +281,7 @@ public sealed partial class StaticSiteTests
         // The shared block's hooks, as the pages and the end-to-end tests select them.
         foreach (var hook in new[]
                  {
-                     "feed-panel", "feed-scope", "feed-no-link", "feed-help", "feed-untested", "feed-quick", "label-legend", "data-feed-installer",
+                     "feed-panel", "feed-scope", "feed-no-link", "feed-help", "feed-quick", "label-legend", "data-feed-installer",
                      "data-feed-add", "data-feed-url", "data-feed-copy", "data-feed-count", "data-feed-json", "data-feed-builder", "data-feed-more",
                  })
             Assert.Contains("'" + hook, js, StringComparison.Ordinal);

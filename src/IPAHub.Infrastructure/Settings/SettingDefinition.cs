@@ -47,6 +47,10 @@ public sealed record SettingDefinition
     /// <summary>The value is never shown or audited.</summary>
     public bool Sensitive { get; init; }
 
+    /// <summary>Only a signed-in owner may change it, not an API key with <c>admin.settings</c>: it concerns sign-in or API
+    /// keys, or it does what an owner-only action does (ADR 0018). Always true for a <see cref="Sensitive"/> one.</summary>
+    public bool OwnerOnly { get => field || Sensitive; init; }
+
     /// <summary>Longest accepted text (strings and lists).</summary>
     public int MaxLength { get; init; } = SettingDefinitions.DefaultMaxLength;
 
@@ -145,6 +149,21 @@ public static class SettingDefinitions
             Required = required,
             EmptyMeansNull = IsNullable(property),
             Check = check,
+            Live = live,
+        };
+
+    /// <summary>One of a few fixed words.</summary>
+    public static SettingDefinition Choice<T>(string section, Expression<Func<T, string>> property, string group, string label, string description,
+        IReadOnlyList<string> choices, bool live = false) where T : class, new() =>
+        new()
+        {
+            Key = KeyOf(section, property),
+            Group = group,
+            Label = label,
+            Description = description,
+            Type = SettingType.Enum,
+            DefaultValue = property.Compile()(new T()),
+            AllowedValues = choices,
             Live = live,
         };
 

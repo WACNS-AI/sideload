@@ -3,7 +3,7 @@
 Sideload by WACNS (https://sideload.wacns.com, repository WACNS-AI/sideload; deployed to `/opt/sideload` as the
 compose project `sideload`, image `ghcr.io/wacns-ai/sideload`) aggregates iOS app *repository metadata*
 (AltStore/ESign/Scarlet-style source JSON) into one canonical catalog and publishes installer-specific static exports.
-It never stores or proxies IPA binaries. The design spec is `docs/spec.md`; architecture decisions are in `docs/adr/`.
+It never stores or proxies IPA binaries, except files of approved Telegram channels (ADR 0016). The design spec is `docs/spec.md`; architecture decisions are in `docs/adr/`.
 
 User-visible text says "Sideload"; the code keeps its internal names (`IPAHub.*` projects and namespaces,
 `IPAHUB_TEST_*` variables, the MySQL database and user `ipahub`). Do not rename those.
@@ -28,7 +28,7 @@ Domain ← Application ← Infrastructure ← Host. Never reference upward.
 - **SQL**: Dapper with parameters only. Never interpolate values into SQL. Enums are stored as their names.
   Times are UTC `DATETIME(6)`; pass `DateTimeOffset.UtcDateTime` or `DateTime` UTC.
 - **Migrations**: never edit an applied migration file; add a new `NNNN_*.sql`. The runner refuses edited files.
-- **Outbound HTTP**: only through `ISafeFetcher`. Never `new HttpClient()` for upstream URLs.
+- **Outbound HTTP**: only through `ISafeFetcher` (ADR 0016 has the one exception, with fixed hosts). Never `new HttpClient()` for upstream URLs.
 - **Unknown is valid**: never invent sizes, dates, categories, licenses or modification types. Null means unknown.
 - **Publication eligibility** lives in `PublicationPolicy` and `CatalogReader` (SQL copy: `PublishedFilter`). A listing
   is public only if its source is approved (Active/Degraded/Offline), not quarantined/blocked, rights `Permitted`,

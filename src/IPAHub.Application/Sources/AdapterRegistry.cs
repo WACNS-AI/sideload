@@ -12,7 +12,7 @@ public sealed class AdapterRegistry(IEnumerable<ISourceAdapter> adapters)
     // Registration order is not stable across modules, so ties are broken by a fixed format order: the most specific
     // and most common schema first.
     private static readonly SourceFormat[] TieBreakOrder =
-        [SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases];
+        [SourceFormat.AltStore, SourceFormat.ESign, SourceFormat.Scarlet, SourceFormat.GitHubReleases, SourceFormat.GitLabReleases, SourceFormat.Telegram];
 
     private readonly ISourceAdapter[] _adapters = adapters
         .GroupBy(a => a.Format)

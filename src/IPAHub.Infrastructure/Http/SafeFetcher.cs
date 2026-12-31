@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using IPAHub.Application.Ingestion;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
+using IPAHub.Infrastructure.Http.Proxies;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -44,7 +45,10 @@ public sealed class FetcherOptions
 ///   exactly that size, so a fetch holds the compressed bytes plus one copy of the document, never a growing buffer
 ///   plus its copy. A leading UTF-8 BOM is dropped while reading (uncompressed) or decoding (compressed), never by
 ///   copying the document.
-/// - No cookies, no credentials, no Authorization headers are ever sent.
+/// - No cookies and no credentials are ever sent, except a stored GitHub token to GitHub's API itself: it belongs to the
+///   one request (<see cref="OutboundExit.Token"/>), so a redirect to another host never carries it.
+/// - Fetches of the hosts listed in <see cref="ProxyOptions.Hosts"/> may go through the owner's proxies
+///   (<see cref="IOutboundExits"/>); the same checks, caps and redirect rules apply. Link probes are always direct.
 /// - Query strings are redacted from logs.
 /// </summary>
 public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisposable
@@ -57,9 +61,14 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
     private readonly SemaphoreSlim _global;
     private readonly Dictionary<string, SemaphoreSlim> _perHost = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _hostLock = new();
+    private readonly IOutboundExits? _exits;
+    private readonly IOptionsMonitor<ProxyOptions>? _proxyOptions;
 
-    public SafeFetcher(IOptions<FetcherOptions> options, ILogger<SafeFetcher> log)
+    public SafeFetcher(IOptions<FetcherOptions> options, ILogger<SafeFetcher> log, IOutboundExits? exits = null,
+        IOptionsMonitor<ProxyOptions>? proxyOptions = null)
     {
+        _exits = exits;
+        _proxyOptions = proxyOptions;
         _o = options.Value;
         _log = log;
         _global = new SemaphoreSlim(Math.Max(1, _o.GlobalConcurrency));
@@ -73,22 +82,10 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
             ConnectTimeout = TimeSpan.FromSeconds(15),
             MaxResponseHeadersLength = 64,
-            ConnectCallback = ConnectAsync,
+            ConnectCallback = (ctx, ct) => ProxyConnections.ConnectAsync(ctx.DnsEndPoint, _o.AllowPrivateHosts, ct),
         };
         _client = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
         _client.DefaultRequestHeaders.UserAgent.ParseAdd(_o.UserAgent);
-    }
-
-    private async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext ctx, CancellationToken ct)
-    {
-        var host = ctx.DnsEndPoint.Host;
-        IPAddress[] addresses = IPAddress.TryParse(host, out var literal) ? [literal] : await Dns.GetHostAddressesAsync(host, ct);
-        var allowPrivate = _o.AllowPrivateHosts.Contains(host, StringComparer.OrdinalIgnoreCase);
-        var permitted = addresses.Where(a => allowPrivate || NetworkGuard.IsPublic(a)).ToArray();
-        if (permitted.Length == 0) throw new BlockedDestinationException(host);
-
-        return await ConnectFirstAsync(permitted, ctx.DnsEndPoint.Port,
-            a => new Socket(a.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true }, ct);
     }
 
     /// <summary>Connects to the first reachable address. A socket that does not become the returned stream is always
@@ -151,75 +148,12 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
                 active.Start();
                 try
                 {
-                    using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
-                    msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
-                    msg.Headers.AcceptEncoding.ParseAdd("gzip");
-                    msg.Headers.AcceptEncoding.ParseAdd("br");
-                    msg.Headers.AcceptEncoding.ParseAdd("deflate");
-                    if (hop == 0 && request.ETag is not null) msg.Headers.TryAddWithoutValidation("If-None-Match", request.ETag);
-                    if (hop == 0 && request.LastModified is not null) msg.Headers.TryAddWithoutValidation("If-Modified-Since", request.LastModified);
-
-                    using var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-                    var status = (int)resp.StatusCode;
-
-                    if (status is >= 300 and < 400 && status != 304)
-                    {
-                        var loc = resp.Headers.Location;
-                        if (loc is null) return Fail(sw, "redirect_without_location", null, status: status);
-                        url = (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString();
-                        pendingRedirect = (canonical, status);
-                        continue;
-                    }
-
-                    var rateLimited = IsRateLimited(resp);
-                    var retryAfter = RetryAfter(resp, DateTimeOffset.UtcNow);
-                    if (status == 304)
-                        return new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304, Duration = sw.Elapsed, RetryAfter = retryAfter };
-                    if (status is 429 or 503)
-                        return Fail(sw, $"http_{status}", resp.ReasonPhrase, status: status, retryAfter: retryAfter);
-                    // GitHub (and others) answer rate limits with 403 plus Retry-After or x-ratelimit-remaining: 0. That is
-                    // a "come back later", not a permanent refusal.
-                    if (status == 403 && rateLimited)
-                        return Fail(sw, FetchErrorCodes.RateLimited, $"403 {resp.ReasonPhrase} (rate limited)", status: status, retryAfter: retryAfter);
-                    if (status is 401 or 403 or 404 or 410 or 451)
-                        return Fail(sw, $"http_{status}", resp.ReasonPhrase, permanent: true, status: status, retryAfter: retryAfter);
-                    if (status >= 400)
-                        return Fail(sw, status >= 500 ? "http_5xx" : "http_4xx", $"{status} {resp.ReasonPhrase}", status: status, retryAfter: retryAfter);
-
-                    if (resp.Content.Headers.ContentLength is { } len && len > request.MaxBytes)
-                        return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
-
-                    await using var raw = await resp.Content.ReadAsStreamAsync(deadline.Token);
-                    // A leading UTF-8 byte-order mark is not part of a JSON document (RFC 8259 §8.1) and JsonDocument.Parse
-                    // over bytes rejects it. An uncompressed body drops it while being read (never a gzip body: the gzip
-                    // magic is not a BOM); a compressed one while being decoded. The hash then describes the document.
-                    var read = await ReadCappedAsync(raw, resp.Content.Headers.ContentLength, request.MaxBytes,
-                        dropUtf8Bom: IsIdentity(resp.Content.Headers.ContentEncoding), deadline.Token);
-                    if (read is not { } wire) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
-                    var compressed = wire.Bytes;
-
-                    byte[] body;
-                    try
-                    {
-                        body = await DecompressAsync(compressed, resp.Content.Headers.ContentEncoding, request.MaxDecompressedBytes, deadline.Token);
-                    }
-                    // Corrupt input: GZip/ZLib report InvalidDataException, Brotli reports InvalidOperationException.
-                    catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException && ex is not ObjectDisposedException)
-                    {
-                        return Fail(sw, "bad_encoding", ex.Message, status: status);
-                    }
-
-                    return new FetchResponse
-                    {
-                        Status = FetchStatus.Ok,
-                        HttpStatus = status,
-                        Body = body,
-                        ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
-                        ETag = resp.Headers.ETag?.ToString(),
-                        LastModified = resp.Content.Headers.LastModified?.ToString("R"),
-                        BytesRead = wire.WireLength,
-                        Duration = sw.Elapsed,
-                    };
+                    var hopResult = UsesExits(uri) && await _exits!.AppliesToAsync(uri.Host, deadline.Token)
+                        ? await ProxiedHopAsync(uri, request, hop == 0, sw, deadline.Token, ct)
+                        : await HopAsync(_client, uri, request, hop == 0, sw, deadline.Token);
+                    if (hopResult.Response is { } response) return response;
+                    pendingRedirect = (canonical, hopResult.RedirectStatus);
+                    url = hopResult.Location!;
                 }
                 finally
                 {
@@ -277,6 +211,208 @@ public sealed class SafeFetcher : ISafeFetcher, IRedirectReportingFetcher, IDisp
         {
             throw new OperationCanceledException(ct);
         }
+    }
+
+    /// <summary>One request: a final answer, or the redirect target to follow.</summary>
+    private readonly record struct Hop(FetchResponse? Response, string? Location, int RedirectStatus)
+    {
+        public static implicit operator Hop(FetchResponse response) => new(response, null, 0);
+    }
+
+    /// <summary>Only TLS destinations use a proxy or token: plain http would let others read or change what is sent
+    /// (test hosts in <see cref="FetcherOptions.AllowPrivateHosts"/> aside).</summary>
+    private bool UsesExits(Uri uri) =>
+        _exits is not null && (uri.Scheme == Uri.UriSchemeHttps || _o.AllowPrivateHosts.Contains(uri.Host, StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The hop over the exits (<see cref="IOutboundExits"/>): an exit that is rate limited or fails rests, and the next
+    /// one is tried, up to <see cref="ProxyOptions.MaxAttempts"/>. A failing proxy says nothing about the upstream, so
+    /// when no try reached it the result is one of <see cref="FetchErrorCodes.IsLocal"/>. A 403, 429 or 451 through a
+    /// proxy may be about the proxy's address, so it is never a permanent failure of the source. <paramref name="ct"/> is
+    /// the fetch deadline; when it ends during or after a failing proxy, the proxy is to blame, not the source. Only
+    /// <paramref name="caller"/> stops the fetch itself.
+    /// </summary>
+    private async Task<Hop> ProxiedHopAsync(Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct,
+        CancellationToken caller)
+    {
+        // The proxy resolves the name itself; check it here too, so a source cannot name an internal destination.
+        await ProxyConnections.PublicAddressesAsync(uri.Host, _o.AllowPrivateHosts, ct);
+        var o = _proxyOptions?.CurrentValue ?? new ProxyOptions();
+        var tried = new HashSet<string>(StringComparer.Ordinal);
+        FetchResponse? refused = null;
+        string? exitError = null;
+        while (!ct.IsCancellationRequested && tried.Count < Math.Max(1, o.MaxAttempts) && _exits!.Next(uri.Host, tried) is { } exit)
+        {
+            tried.Add(exit.Key);
+            if (exit.Token is not null)
+            {
+                var hop = await HopAsync(_client, uri, request, conditional, sw, ct, exit.Token);
+                if (hop.Response is not { HttpStatus: 401 or 403 or 429 or 451 } r)
+                {
+                    _exits.Succeeded(exit, uri.Host);
+                    return hop;
+                }
+
+                if (r.HttpStatus == 401) _exits.Failed(exit, exitError = "GitHub refused the token (HTTP 401)");
+                else if (!r.Permanent) _exits.Refused(exit, uri.Host, Describe(r), r.RetryAfter);
+                // Not a limit: this document is refused to this token (an organization's rule); it may be open without it.
+                else _exits.Succeeded(exit, uri.Host);
+                if (r.HttpStatus != 401) refused = r with { Permanent = false };
+                continue;
+            }
+
+            if (!exit.IsProxy)
+            {
+                // Errors of the direct connection are about the upstream: they are reported like any other fetch.
+                Hop direct;
+                try
+                {
+                    direct = await HopAsync(_client, uri, request, conditional, sw, ct);
+                }
+                catch (OperationCanceledException) when (!caller.IsCancellationRequested && exitError is not null)
+                {
+                    break; // a failing proxy used up the time
+                }
+
+                if (direct.Response is not { } r || !IsRefusal(r) || r.Permanent)
+                {
+                    _exits.Succeeded(exit, uri.Host);
+                    return direct;
+                }
+
+                _exits.Refused(exit, uri.Host, Describe(r), r.RetryAfter);
+                refused = r;
+                continue;
+            }
+
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            attempt.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, o.AttemptSeconds)));
+            try
+            {
+                var hop = await HopAsync(exit.Client!, uri, request, conditional, sw, attempt.Token);
+                if (hop.Response is not { } r || !IsRefusal(r))
+                {
+                    _exits.Succeeded(exit, uri.Host);
+                    return hop;
+                }
+
+                _exits.Refused(exit, uri.Host, Describe(r), r.RetryAfter);
+                refused = r with { Permanent = false };
+            }
+            catch (OperationCanceledException) when (!caller.IsCancellationRequested)
+            {
+                exitError = "No complete answer in time";
+                _exits.Failed(exit, exitError);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or SocketException or BlockedDestinationException && !caller.IsCancellationRequested)
+            {
+                exitError = ProxyChecker.Describe(ex);
+                _exits.Failed(exit, exitError);
+            }
+        }
+
+        var readyIn = _exits!.ReadyIn(uri.Host);
+        // Another exit may be ready long before the refused one: come back for that one.
+        if (refused is not null) return refused with { RetryAfter = readyIn };
+        return exitError is not null
+            ? Fail(sw, FetchErrorCodes.ProxyError, $"No connection worked ({tried.Count} tried): {exitError}.", retryAfter: readyIn)
+            : Fail(sw, FetchErrorCodes.ExitsResting, "Every connection for this host is resting after a rate limit or an error; the upstream was not contacted.",
+                retryAfter: readyIn);
+    }
+
+    private static bool IsRefusal(FetchResponse r) => r.Status == FetchStatus.Failed && r.HttpStatus is 403 or 429 or 451;
+
+    private static string Describe(FetchResponse r) => r.ErrorCode == FetchErrorCodes.RateLimited ? "Rate limited (HTTP 403)" : $"HTTP {r.HttpStatus}";
+
+    private async Task<Hop> HopAsync(HttpClient client, Uri uri, FetchRequest request, bool conditional, Stopwatch sw, CancellationToken ct,
+        string? token = null)
+    {
+        using var msg = new HttpRequestMessage(HttpMethod.Get, uri);
+        if (token is not null) msg.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        msg.Headers.Accept.ParseAdd("application/json, text/plain;q=0.8, */*;q=0.5");
+        if (request.Range is { } range)
+        {
+            // A range counts the bytes of the file itself, so no content coding is accepted.
+            msg.Headers.Range = new RangeHeaderValue(range.From, range.From + range.Length - 1);
+        }
+        else
+        {
+            msg.Headers.AcceptEncoding.ParseAdd("gzip");
+            msg.Headers.AcceptEncoding.ParseAdd("br");
+            msg.Headers.AcceptEncoding.ParseAdd("deflate");
+        }
+
+        if (conditional && request.ETag is not null) msg.Headers.TryAddWithoutValidation("If-None-Match", request.ETag);
+        if (conditional && request.LastModified is not null) msg.Headers.TryAddWithoutValidation("If-Modified-Since", request.LastModified);
+
+        using var resp = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct);
+        var status = (int)resp.StatusCode;
+
+        if (status is >= 300 and < 400 && status != 304)
+        {
+            var loc = resp.Headers.Location;
+            if (loc is null) return Fail(sw, "redirect_without_location", null, status: status);
+            return new Hop(null, (loc.IsAbsoluteUri ? loc : new Uri(uri, loc)).ToString(), status);
+        }
+
+        var rateLimited = IsRateLimited(resp);
+        var retryAfter = RetryAfter(resp, DateTimeOffset.UtcNow);
+        if (status == 304)
+            return new FetchResponse { Status = FetchStatus.NotModified, HttpStatus = 304, Duration = sw.Elapsed, RetryAfter = retryAfter };
+        if (status is 429 or 503)
+            return Fail(sw, $"http_{status}", resp.ReasonPhrase, status: status, retryAfter: retryAfter);
+        // GitHub (and others) answer rate limits with 403 plus Retry-After or x-ratelimit-remaining: 0. That is
+        // a "come back later", not a permanent refusal.
+        if (status == 403 && rateLimited)
+            return Fail(sw, FetchErrorCodes.RateLimited, $"403 {resp.ReasonPhrase} (rate limited)", status: status, retryAfter: retryAfter);
+        if (status is 401 or 403 or 404 or 410 or 451)
+            return Fail(sw, $"http_{status}", resp.ReasonPhrase, permanent: true, status: status, retryAfter: retryAfter);
+        if (status >= 400)
+            return Fail(sw, status >= 500 ? "http_5xx" : "http_4xx", $"{status} {resp.ReasonPhrase}", status: status, retryAfter: retryAfter);
+
+        long? totalLength = null;
+        if (request.Range is { } asked)
+        {
+            totalLength = resp.Content.Headers.ContentRange?.Length;
+            if (status != 206 || totalLength is null || resp.Content.Headers.ContentRange?.From != asked.From)
+                return Fail(sw, "range_unsupported", "The server does not send parts of the file.", permanent: true, status: status);
+        }
+
+        if (resp.Content.Headers.ContentLength is { } len && len > request.MaxBytes)
+            return Fail(sw, "too_large", $"Declared {len} bytes, limit {request.MaxBytes}.", status: status);
+
+        await using var raw = await resp.Content.ReadAsStreamAsync(ct);
+        // A leading UTF-8 byte-order mark is not part of a JSON document (RFC 8259 §8.1) and JsonDocument.Parse
+        // over bytes rejects it. An uncompressed body drops it while being read (never a gzip body: the gzip
+        // magic is not a BOM); a compressed one while being decoded. The hash then describes the document.
+        var read = await ReadCappedAsync(raw, resp.Content.Headers.ContentLength, request.MaxBytes,
+            dropUtf8Bom: request.Range is null && IsIdentity(resp.Content.Headers.ContentEncoding), ct);
+        if (read is not { } wire) return Fail(sw, "too_large", $"Body exceeds {request.MaxBytes} bytes.", status: status);
+        var compressed = wire.Bytes;
+
+        byte[] body;
+        try
+        {
+            body = await DecompressAsync(compressed, resp.Content.Headers.ContentEncoding, request.MaxDecompressedBytes, ct);
+        }
+        // Corrupt input: GZip/ZLib report InvalidDataException, Brotli reports InvalidOperationException.
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException && ex is not ObjectDisposedException)
+        {
+            return Fail(sw, "bad_encoding", ex.Message, status: status);
+        }
+
+        return new FetchResponse
+        {
+            Status = FetchStatus.Ok,
+            HttpStatus = status,
+            Body = body,
+            ContentHash = Convert.ToHexStringLower(SHA256.HashData(body)),
+            TotalLength = totalLength,
+            ETag = resp.Headers.ETag?.ToString(),
+            LastModified = resp.Content.Headers.LastModified?.ToString("R"),
+            BytesRead = wire.WireLength,
+            Duration = sw.Elapsed,
+        };
     }
 
     public async Task<LinkProbeResult> ProbeAsync(string url, TimeSpan deadline, CancellationToken ct)

@@ -4,7 +4,7 @@ using IPAHub.Domain;
 namespace IPAHub.Application.Sources;
 
 /// <summary>
-/// Per-source settings an adapter may need when the upstream document does not carry them (GitHub release lists have
+/// Per-source settings an adapter may need when the upstream document does not carry them (GitHub and GitLab release lists have
 /// no bundle ID or app name). Built from the source's <c>SettingsJson</c> column plus the source's own name and URL.
 /// Every value is optional; adapters that need one fail with <see cref="SourceFormatException"/> when it is missing.
 /// </summary>
@@ -25,9 +25,12 @@ public sealed record AdapterContext
     public ModificationType Modification { get; init; } = ModificationType.Unknown;
     /// <summary>Whether GitHub prereleases are listed (as a "beta" variant). Default true.</summary>
     public bool IncludePrereleases { get; init; } = true;
-    /// <summary>Optional asset-name pattern (<c>*</c> and <c>?</c> wildcards, case-insensitive) that picks the .ipa asset
-    /// when a release has several.</summary>
+    /// <summary>Optional asset-name pattern (<c>*</c> and <c>?</c> wildcards, case-insensitive): the file to prefer when a
+    /// release has several of the same app. It decides alone only where the files were not opened (ADR 0017).</summary>
     public string? AssetPattern { get; init; }
+    /// <summary>The app of each release file to list, by <see cref="Releases.AppFile.Key"/>, as read from the files
+    /// themselves. Null: the files were not opened, and names decide. Never read from the settings.</summary>
+    public IReadOnlyDictionary<string, Releases.ListedApp>? Apps { get; init; }
 
     public static AdapterContext Empty { get; } = new();
 

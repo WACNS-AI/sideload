@@ -6,7 +6,7 @@ using MySqlConnector;
 
 namespace IPAHub.Infrastructure.Persistence;
 
-public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore, ISourceFeedTokenStore
+public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasStore, ISourceContentLookup, ISourceFeedTokenStore
 {
     /// <summary>The columns of a <see cref="SourceRecord"/>. Never <c>FeedTokenHash</c>: the hash of a private feed token is
     /// only ever compared in SQL (<see cref="FindByFeedTokenHashAsync"/>), it is not read back.</summary>
@@ -114,6 +114,12 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         return row?.ToRecord();
     }
 
+    public async Task<long?> FindOtherWithContentAsync(long sourceId, string contentHash, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await SourceDuplicates.FindByContentAsync(c, contentHash, sourceId, ct);
+    }
+
     public async Task<long> InsertAsync(SourceRecord s, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
@@ -191,6 +197,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
         await db.InTransactionAsync(async (c, tx) =>
         {
             // Status: never overwrite an administrative state set concurrently by an admin (re-checked in SQL).
+            // Name: a source added without one is named after its host; the document's own name replaces only that.
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE Sources SET
                   Status = CASE WHEN Status IN ('Disabled','Quarantined','Retired','PendingApproval') THEN Status ELSE @Status END,
@@ -206,8 +213,10 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
                   LastSchemaVersion = COALESCE(@SchemaVersion, LastSchemaVersion),
                   EntryCount = COALESCE(@EntryCount, EntryCount),
                   Format = CASE WHEN Format = 'Unknown' AND @DetectedFormat IS NOT NULL THEN @DetectedFormat ELSE Format END,
+                  Name = CASE WHEN @Name IS NOT NULL AND Name = SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(CanonicalUrl, '/', 3), '/', -1), ':', 1)
+                    THEN @Name ELSE Name END,
                   Description = COALESCE(Description, @Description),
-                  IconUrl = COALESCE(IconUrl, @Icon),
+                  IconUrl = COALESCE(@Icon, IconUrl),
                   UpdatedAt = @FetchedAt,
                   RowVersion = RowVersion + 1
                 WHERE Id = @SourceId
@@ -227,6 +236,7 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
                 SchemaVersion = Cap(u.SchemaVersion, 32),
                 u.EntryCount,
                 DetectedFormat = u.DetectedFormat?.ToString(),
+                Name = Cap(string.IsNullOrWhiteSpace(u.NameFromDocument) ? null : u.NameFromDocument.Trim(), 200),
                 Description = Cap(u.DescriptionFromDocument, 4000),
                 Icon = u.IconFromDocument,
             }, tx, cancellationToken: ct));

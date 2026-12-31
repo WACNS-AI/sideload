@@ -21,11 +21,15 @@ public sealed class SourceFacets
     private readonly FrozenDictionary<long, IReadOnlyList<SourceCategoryCount>> _bySource;
     private readonly FrozenDictionary<long, int> _appCounts;
     private readonly FrozenDictionary<string, IReadOnlyList<long>> _byCategory;
+    private readonly FrozenDictionary<long, long> _iconApps;
 
     /// <param name="categories">Every known category (slug, name) in display order.</param>
     /// <param name="counts">Published applications per source and category slug; a pair may repeat (summed).</param>
-    public SourceFacets(IReadOnlyList<(string Slug, string Name)> categories, IEnumerable<(long SourceId, string Slug, int AppCount)> counts)
+    /// <param name="iconApps">The first published application (lowest id) with an icon, per source.</param>
+    public SourceFacets(IReadOnlyList<(string Slug, string Name)> categories, IEnumerable<(long SourceId, string Slug, int AppCount)> counts,
+        IReadOnlyDictionary<long, long>? iconApps = null)
     {
+        _iconApps = (iconApps ?? new Dictionary<long, long>()).ToFrozenDictionary();
         var totals = new Dictionary<(long SourceId, string Slug), int>();
         foreach (var (sourceId, slug, appCount) in counts)
         {
@@ -63,6 +67,11 @@ public sealed class SourceFacets
     /// <summary>Distinct published applications the source lists; 0 when it lists none (or is not public).</summary>
     public int AppCount(long sourceId) => _appCounts.GetValueOrDefault(sourceId);
 
+    /// <summary>The application whose icon stands in for a source that states none: its first published one with a public
+    /// icon; null when there is none. Only the id is kept: this object can be older than the catalog, so whether the icon
+    /// may still be shown is decided when it is read (<see cref="SourceQueries"/>).</summary>
+    public long? IconApp(long sourceId) => _iconApps.TryGetValue(sourceId, out var id) ? id : null;
+
     /// <summary>The source's categories with at least one published application, in display order.</summary>
     public IReadOnlyList<SourceCategoryCount> CategoriesOf(long sourceId) => _bySource.GetValueOrDefault(sourceId, None);
 
@@ -92,6 +101,7 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
         public long SourceId { get; set; }
         public string Category { get; set; } = "";
         public long AppCount { get; set; }
+        public long? IconAppId { get; set; }
     }
 
     private sealed class CategoryRow
@@ -106,10 +116,12 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
     /// (<see cref="SourceVisibilityTransitions.NoPlaceholderSql"/>, which the reader also drops), so the counts equal what
     /// GET /sources/{id}/apps lists. A variant's application is resolved along its merge chain
     /// (<see cref="PublishedFilter.ListedUnder"/>): a merged application counts under its target, a cyclic or too long
-    /// chain under nothing.
+    /// chain under nothing. <c>IconAppId</c> is the first of them (lowest id) whose icon is set and may be shown
+    /// (<see cref="CatalogQueries.DisplayPublishable"/>).
     /// </summary>
     internal static readonly string CountsSql = $"""
-        SELECT vs.SourceId, a.Category, COUNT(DISTINCT a.Id) AS AppCount
+        SELECT vs.SourceId, a.Category, COUNT(DISTINCT a.Id) AS AppCount,
+               MIN(CASE WHEN a.IconUrl IS NOT NULL AND {CatalogQueries.DisplayPublishable("a")} THEN a.Id END) AS IconAppId
         FROM VersionSources vs
         JOIN Sources s ON s.Id = vs.SourceId
         JOIN DownloadLinks l ON l.VersionId = vs.VersionId AND l.SourceId = vs.SourceId
@@ -132,13 +144,15 @@ public sealed class SourceFacetQueries(CatalogQueries catalog, ReadModelCache ca
     private Task<SourceFacets> ComputeAsync(CancellationToken ct) =>
         catalog.ReadAsync(async (c, tx) =>
         {
-            var counts = (await c.QueryAsync<CountRow>(new CommandDefinition(CountsSql, new { grace = catalog.Grace() }, tx, cancellationToken: ct)))
+            var rows = (await c.QueryAsync<CountRow>(new CommandDefinition(CountsSql, new { grace = catalog.Grace() }, tx, cancellationToken: ct))).ToList();
+            var counts = rows
                 .Select(r => (r.SourceId, CatalogQueries.CategorySlug(r.Category), (int)r.AppCount))
                 .ToList();
             var categories = (await c.QueryAsync<CategoryRow>(new CommandDefinition(
                     "SELECT Slug, Name FROM Categories ORDER BY SortOrder, Slug", transaction: tx, cancellationToken: ct)))
                 .Select(r => (r.Slug, r.Name))
                 .ToList();
-            return new SourceFacets(categories, counts);
+            var iconApps = rows.Where(r => r.IconAppId is not null).GroupBy(r => r.SourceId).ToDictionary(g => g.Key, g => g.Min(r => r.IconAppId!.Value));
+            return new SourceFacets(categories, counts, iconApps);
         }, ct);
 }

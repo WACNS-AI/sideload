@@ -3,10 +3,14 @@ using IPAHub.Application.Publication;
 using IPAHub.Application.Sources;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
+using IPAHub.Infrastructure.Http.Proxies;
+using IPAHub.Infrastructure.Icons;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.Storage;
+using IPAHub.Infrastructure.Telegram;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace IPAHub.Infrastructure;
 
@@ -17,6 +21,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddOptions<DatabaseOptions>().Bind(config.GetSection(DatabaseOptions.Section));
         services.AddOptions<StorageOptions>().Bind(config.GetSection(StorageOptions.Section));
         services.AddOptions<FetcherOptions>().Bind(config.GetSection(FetcherOptions.Section));
+        services.AddOptions<ProxyOptions>().Bind(config.GetSection(ProxyOptions.Section));
         services.AddOptions<CatalogOptions>().Bind(config.GetSection(CatalogOptions.Section));
 
         services.AddSingleton<Db>();
@@ -39,7 +44,28 @@ public static class InfrastructureServiceCollectionExtensions
         // serialized across instances (spec §11 rollback).
         services.AddSingleton<IPublicationControl, MySqlPublicationControl>();
         services.AddSingleton<ISnapshotStore, FileSnapshotStore>();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<OutboundProxyStore>();
+        services.AddSingleton<IOutboundProxyStore>(sp => sp.GetRequiredService<OutboundProxyStore>());
+        services.AddSingleton<GitHubTokenStore>();
+        services.AddSingleton<IGitHubTokenStore>(sp => sp.GetRequiredService<GitHubTokenStore>());
+        services.AddSingleton<OutboundExits>();
+        services.AddSingleton<IOutboundExits>(sp => sp.GetRequiredService<OutboundExits>());
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
+        services.AddSingleton<AppIconFiles>();
+        services.AddSingleton<IAppIconReader, AppIconReader>();
+        services.AddSingleton<IAppFileReader, AppFileReader>();
+        // Telegram channels as sources (ADR 0016).
+        services.AddOptions<TelegramOptions>().Bind(config.GetSection(TelegramOptions.Section));
+        services.AddSingleton<IntegrationSecretStore>();
+        services.AddSingleton<TelegramStore>();
+        services.AddSingleton<TelegramPace>();
+        services.AddSingleton<TelegramSyncService>();
+        services.TryAddSingleton<ITelegramGateway, WTelegramGateway>();
+        services.TryAddSingleton<IFileStorage>(sp => new R2FileStorage(sp.GetRequiredService<ISafeFetcher>()));
+        services.AddSingleton<TelegramConnection>();
+        services.AddSingleton<TelegramDownloads>();
+        services.AddSingleton<ITelegramDocuments, TelegramDocuments>();
 
         services.AddInfrastructureModules(config);
         return services;

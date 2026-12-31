@@ -19,7 +19,8 @@ public class IngestionContextTests
     {
         public SourceFetchUpdate? Update { get; private set; }
         public FetchHistoryRecord? History { get; private set; }
-        public Task<SourceRecord?> GetAsync(long id, CancellationToken ct) => Task.FromResult<SourceRecord?>(record);
+        public SourceRecord Stored { get; set; } = record;
+        public Task<SourceRecord?> GetAsync(long id, CancellationToken ct) => Task.FromResult<SourceRecord?>(Stored);
         public Task<SourceRecord?> FindByUrlHashAsync(string urlHash, CancellationToken ct) => throw new NotSupportedException();
         public Task<long> InsertAsync(SourceRecord source, CancellationToken ct) => throw new NotSupportedException();
 
@@ -88,13 +89,14 @@ public class IngestionContextTests
         Status = SourceStatus.Active,
     };
 
-    private static (IngestionService Service, Sources Repo, Catalog Catalog) Build(SourceFormat format, ISourceSettingsReader? settings)
+    private static (IngestionService Service, Sources Repo, Catalog Catalog) Build(SourceFormat format, ISourceSettingsReader? settings,
+        IAppIconReader? icons = null, IIngestionStateStore? state = null)
     {
         var repo = new Sources(Record(format));
         var catalog = new Catalog();
         var service = new IngestionService(repo, new Fetcher(AdapterFixtures.Text("github", "releases.json")), new Snapshots(), catalog,
             AdapterFixtures.Registry(), new ListingNormalizer(new Classifier()), Options.Create(new IngestionOptions()),
-            new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)), NullLogger<IngestionService>.Instance, settings);
+            new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero)), NullLogger<IngestionService>.Instance, settings, state, icons);
         return (service, repo, catalog);
     }
 
@@ -132,6 +134,79 @@ public class IngestionContextTests
         Assert.Equal("unsupported_format", result.ErrorCode);
         Assert.Contains("bundle ID", repo.History!.ErrorMessage);
         Assert.Null(catalog.Listings);
+    }
+
+    private sealed class Icons(params AppIconResult[] answers) : IAppIconReader
+    {
+        public List<string?> Asked { get; } = [];
+
+        public Task<AppIconResult> ReadAsync(long sourceId, ParsedVersion newest, CancellationToken ct)
+        {
+            Asked.Add(newest.DownloadUrl);
+            return Task.FromResult(answers[Math.Min(Asked.Count, answers.Length) - 1]);
+        }
+    }
+
+    private sealed class State : IIngestionStateStore
+    {
+        private string? _fingerprint;
+        public Task<string?> GetParseFingerprintAsync(long sourceId, CancellationToken ct) => Task.FromResult(_fingerprint);
+
+        public Task SaveParseFingerprintAsync(long sourceId, string fingerprint, string adapterVersion, DateTimeOffset now, CancellationToken ct)
+        {
+            _fingerprint = fingerprint;
+            return Task.CompletedTask;
+        }
+
+        public Task<ShrinkStreak> GetShrinkStreakAsync(long sourceId, string contentHash, CancellationToken ct) => Task.FromResult(ShrinkStreak.None);
+        public Task<string?> GetShrinkAcceptanceAsync(long sourceId, CancellationToken ct) => Task.FromResult<string?>(null);
+    }
+
+    private const string Icon = "https://sideload.example/icons/a.png";
+
+    [Fact]
+    public async Task Github_source_without_an_icon_setting_gets_the_icon_of_its_newest_app_file()
+    {
+        var icons = new Icons(new AppIconResult(Icon, false));
+        var (service, repo, catalog) = Build(SourceFormat.GitHubReleases, new Settings("""{"bundleId":"org.example.sampleapp"}"""), icons);
+
+        await service.RunAsync(77, null, CancellationToken.None);
+
+        Assert.Equal("https://github.com/example-org/sample-app/releases/download/v2.0.0/SampleApp-NoExtensions.IPA", Assert.Single(icons.Asked));
+        Assert.Equal(2, catalog.Listings!.Count);
+        Assert.All(catalog.Listings, l => Assert.Equal(Icon, l.IconUrl));
+        Assert.Equal(Icon, repo.Update!.IconFromDocument);
+    }
+
+    [Fact]
+    public async Task An_icon_in_the_settings_wins_and_the_app_file_is_not_read()
+    {
+        var icons = new Icons(new AppIconResult(Icon, false));
+        var (service, _, catalog) = Build(SourceFormat.GitHubReleases,
+            new Settings("""{"bundleId":"org.example.sampleapp","iconUrl":"https://example.org/own.png"}"""), icons);
+
+        await service.RunAsync(77, null, CancellationToken.None);
+
+        Assert.Empty(icons.Asked);
+        Assert.All(catalog.Listings!, l => Assert.Equal("https://example.org/own.png", l.IconUrl));
+    }
+
+    [Fact]
+    public async Task An_app_file_that_could_not_be_reached_is_asked_again_although_the_document_did_not_change()
+    {
+        var icons = new Icons(new AppIconResult(null, true), new AppIconResult(Icon, false));
+        var state = new State();
+        var settings = new Settings("""{"bundleId":"org.example.sampleapp"}""");
+        var (service, repo, _) = Build(SourceFormat.GitHubReleases, settings, icons, state);
+        var first = await service.RunAsync(77, null, CancellationToken.None);
+        Assert.Equal(FetchOutcome.Changed, first.Outcome); // a missing icon never fails the fetch
+
+        // The source as stored after a fetch: the same document is only parsed again while the icon is pending.
+        repo.Stored = Record(SourceFormat.GitHubReleases) with { LastContentHash = repo.Update!.ContentHash };
+        await service.RunAsync(77, null, CancellationToken.None);
+        await service.RunAsync(77, null, CancellationToken.None);
+
+        Assert.Equal(2, icons.Asked.Count);
     }
 
     [Fact]

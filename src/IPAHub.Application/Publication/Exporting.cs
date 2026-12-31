@@ -64,6 +64,11 @@ public sealed record ExportFilter
 
         if (MinScore is { } min) q = q.Where(a => a.QualityScore is { } s && s >= min);
 
+        // A listing that only repeats another one's files is left out where that one is present with them, before the limit counts.
+        var passed = q.ToList();
+        var present = passed.Select(a => a.VariantId).ToHashSet();
+        q = passed.Where(a => a.DuplicateOfVariantId is not { } original || !present.Contains(original) || !StillRepeats(a.RepeatedLinks, SourceIds));
+
         // Unknown recency (a trimmed listing whose remaining builds have no known date) sorts last.
         q = ExportOrder.MostRecentFirst(q, RecencyOf);
         if (Limit is { } limit) q = q.Take(limit);
@@ -86,6 +91,11 @@ public sealed record ExportFilter
     /// </summary>
     public static DateTimeOffset? Recency(ExportApp app, bool versionsRemoved) =>
         versionsRemoved ? app.Versions.Max(v => v.KnownDate) : app.Latest.KnownDate ?? app.UpdatedAt;
+
+    /// <summary>Whether every file a repeated listing keeps under the source allowlist is also one its original keeps.</summary>
+    public static bool StillRepeats(IReadOnlyList<RepeatedLink>? links, IReadOnlySet<long>? allowed) =>
+        links is null || allowed is not { Count: > 0 }
+        || links.All(l => !allowed.Contains(l.SourceId) || l.OriginalSourceIds.Any(allowed.Contains));
 
     /// <summary>The listing with only the versions linked from <paramref name="sources"/>, or null when none are.</summary>
     private static ExportApp? RestrictToSources(ExportApp app, IReadOnlySet<long> sources)

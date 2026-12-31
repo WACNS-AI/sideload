@@ -18,6 +18,13 @@ public class LatestVersionOrderTests
         Assert.Equal(2, LatestId(V(1, "1.0"), V(2, "2.0", released: new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc))));
 
     [Fact]
+    public void An_official_version_is_the_latest_whatever_number_another_source_states()
+    {
+        Assert.Equal(1, LatestId(V(1, "2.10.1") with { Official = true }, V(2, "2.10.11", released: Today), V(3, "Latest")));
+        Assert.Equal(2, LatestId(V(1, "2.10.1") with { Official = true }, V(2, "2.10.2") with { Official = true }));
+    }
+
+    [Fact]
     public void Version_ordering_decides_before_any_date()
     {
         Assert.Equal(1, LatestId(V(1, "1.10", released: Today.AddYears(-1)), V(2, "1.9", released: Today)));

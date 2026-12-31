@@ -4,11 +4,13 @@ using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Ingestion;
 using IPAHub.Contracts.Admin;
+using IPAHub.Host;
 using IPAHub.Host.Workers;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Settings;
 using IPAHub.IntegrationTests.Infrastructure;
+using IPAHub.IntegrationTests.Security;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
@@ -255,6 +257,80 @@ public sealed class SettingsApiTests(MySqlFixture db) : IClassFixture<MySqlFixtu
             (await host.Operator.PostAsJsonAsync(Base + "/settings/reset", new { key = Depth, expectedVersion = 0, reason = "operator" })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await host.Operator.PostJson("/system/restart", new { reason = "operator restart" })).StatusCode);
         Assert.Equal(0, host.Restarter.Requests);
+    }
+
+    [Fact]
+    public void Settings_about_sign_in_api_keys_secrets_and_shrinks_are_owner_only()
+    {
+        var all = SettingsCatalog.Definitions.Concat(HostSettingDefinitions.All).ToList();
+        Assert.Equal(
+            [
+                "Ingestion:MinRetainedShare", "Ingestion:ShrinkAutoAcceptHours", "Ingestion:ShrinkAutoAcceptObservations",
+                "Security:ApiKeyTouchSeconds", "Security:TotpIssuer",
+            ],
+            all.Where(d => d.OwnerOnly).Select(d => d.Key).Order(StringComparer.Ordinal).ToList());
+        // A new setting of these kinds must be marked too.
+        Assert.All(all.Where(d => d.Sensitive || d.Key.StartsWith("Security:", StringComparison.Ordinal)), d => Assert.True(d.OwnerOnly, d.Key));
+        Assert.True((all[0] with { Sensitive = true }).OwnerOnly);
+    }
+
+    [MySqlFact]
+    public async Task A_key_with_the_settings_scope_changes_settings_but_not_the_owner_only_ones_and_nothing_else()
+    {
+        const string pause = "Telegram:PauseSeconds";
+        const string issuer = "Security:TotpIssuer";
+        await ClearAsync(pause, issuer);
+        using var f = new SecurityHostFactory(db);
+        using var owner = f.NewClient();
+        await owner.SignInAsync("owner", SecurityHostFactory.OwnerPassword);
+        using var key = await KeyAsync(f, owner, "admin.settings");
+        using var others = await KeyAsync(f, owner, "admin.read", "admin.operate", "admin.moderate", "admin.publish");
+
+        var body = new { key = pause, value = "3", expectedVersion = 0, reason = "slower" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Put(others, body)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await others.PostAsJsonAsync(Base + "/settings/reset", new { key = pause, expectedVersion = 0, reason = "reset" })).StatusCode);
+
+        var saved = await (await Put(key, body)).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("3", saved.GetProperty("currentValue").GetString());
+        Assert.StartsWith("apikey:", saved.GetProperty("updatedBy").GetString(), StringComparison.Ordinal);
+        Assert.Equal(1, await ScalarAsync<long>(db.Db,
+            "SELECT COUNT(*) FROM AuditLogs WHERE Action = 'settings.update' AND TargetId = @k AND ActorName LIKE 'apikey:%'", new { k = pause }));
+        await (await key.PostAsJsonAsync(Base + "/settings/reset", new { key = pause, expectedVersion = 1, reason = "back" })).JsonAsync(HttpStatusCode.OK);
+
+        // Owner-only settings: listed as such, refused for the key in any spelling, still open to the owner.
+        var page = await (await key.GetAsync(Base + "/settings")).JsonAsync(HttpStatusCode.OK);
+        Assert.True(Setting(page, issuer).GetProperty("ownerOnly").GetBoolean());
+        Assert.False(Setting(page, pause).GetProperty("ownerOnly").GetBoolean());
+        foreach (var spelling in new[] { issuer, " security:totpissuer " })
+        {
+            var refused = await (await Put(key, new { key = spelling, value = "Other", expectedVersion = 0, reason = "by key" })).JsonAsync(HttpStatusCode.Forbidden);
+            Assert.Contains("signed-in owner", refused.GetProperty("detail").GetString(), StringComparison.Ordinal);
+        }
+
+        await (await Put(owner, new { key = issuer, value = "Other", expectedVersion = 0, reason = "by owner" })).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await key.PostAsJsonAsync(Base + "/settings/reset", new { key = issuer, expectedVersion = 1, reason = "by key" })).StatusCode);
+        Assert.Equal("Other", await ScalarAsync<string>(db.Db, "SELECT Value FROM SystemSettings WHERE `Key` = @k", new { k = issuer }));
+        await ClearAsync(pause, issuer);
+
+        // Everything else stays closed: keys, users, restart, secrets, sources.
+        var reason = new ReasonRequest("by key");
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.PostAsJsonAsync(Base + "/apikeys", new CreateApiKeyRequest("x", ["admin.settings"], 1, "by key"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.GetAsync(Base + "/users")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.PostAsJsonAsync(Base + "/system/restart", reason)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.PostAsJsonAsync(Base + "/telegram/resume", reason)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.DeleteAsync(Base + "/telegram/account?reason=bykey")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await key.PostAsJsonAsync(Base + "/jobs/999999999/retry", reason)).StatusCode);
+    }
+
+    private static async Task<HttpClient> KeyAsync(SecurityHostFactory f, HttpClient owner, params string[] scopes)
+    {
+        var created = await owner.PostAsJsonAsync(Base + "/apikeys", new CreateApiKeyRequest("settings test", scopes, 1, "integration test"));
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var c = f.NewClient();
+        c.DefaultRequestHeaders.Add("X-Api-Key", (await created.Content.ReadFromJsonAsync<CreatedApiKeyDto>())!.Secret);
+        return c;
     }
 
     [MySqlFact]

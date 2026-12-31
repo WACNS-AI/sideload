@@ -451,7 +451,17 @@ svg.icon-inline { width: 1em; height: 1em; }
 .op-patch, .op-put { background: #B45309; }
 .op-delete { background: #B91C1C; }
 .op-path { font-size: .95rem; }
-.op-responses { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
+.op-link { text-decoration: none; overflow-wrap: anywhere; }
+.op-title, .op-group h3, #api-keys { scroll-margin-top: calc(var(--ih-header-h) + 1rem); }
+.op-fields { margin-bottom: .5rem; font-size: .9rem; }
+.op-fields summary { min-height: 44px; display: flex; align-items: center; gap: .35rem; cursor: pointer; }
+.op-fields summary::before { content: "+"; content: "+" / ""; font-weight: 700; width: 1em; text-align: center; }
+.op-fields[open] summary::before { content: "\2212"; content: "\2212" / ""; }
+.api-guide h2:not(:first-child) { margin-top: 1.75rem; }
+.api-guide p, .api-guide ul { max-width: 72ch; }
+.api-guide pre { padding: .75rem 1rem; border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm); background: var(--ih-surface-2); overflow-x: auto; }
+.api-guide pre code { padding: 0; background: none; }
+.op-responses { list-style: none; padding: 0; margin: 0; font-size: .85rem; display: flex; flex-wrap: wrap; gap: .15rem 1rem; }
 .op-group + .op-group { margin-top: 1.5rem; }
 .toc { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600; }
@@ -528,8 +538,8 @@ table caption { caption-side: top; color: var(--ih-text-muted); font-weight: 600
   .feed-url .form-control { flex: 1 1 auto; }
   .feed-url .btn { flex: 0 0 auto; }
 }
-.feed-help, .feed-no-link, .feed-invalid, .feed-untested, .feed-count, .feed-links { font-size: .875rem; overflow-wrap: anywhere; }
-.feed-help, .feed-untested { color: var(--ih-text-muted); }
+.feed-help, .feed-no-link, .feed-invalid, .feed-count, .feed-links { font-size: .875rem; overflow-wrap: anywhere; }
+.feed-help { color: var(--ih-text-muted); }
 .feed-no-link, .feed-invalid {
   flex: 1 1 auto; padding: .6rem .75rem;
   border: 1px solid var(--ih-border); border-radius: var(--ih-radius-sm);

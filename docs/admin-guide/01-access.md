@@ -135,7 +135,7 @@ user**, **Roles…**).
 
 | Role | Intended for | Help text shown in the UI |
 |---|---|---|
-| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels and restarts. | "Everything, including users, API keys, settings, notification channels and restarts." |
+| **Owner** | The site owner. Can do everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts. | "Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts." |
 | **Operator** | Day-to-day running: sources, discovery, jobs, incidents, publications, and also catalog moderation and reports. | "Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas." |
 | **Moderator** | Catalog moderation and reports only. Can read the other operational pages. | "Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys." |
 | **Auditor** | Read-only. | "Read-only access to the admin pages, except Catalog and Users and API keys." |
@@ -162,14 +162,15 @@ There are two layers:
 2. **The server.** Every action is checked again on the server, whatever the page shows. If something slips through,
    the server answers "Your role does not allow this" and the page shows "Ask an owner if you need this permission."
 
-The server has five permission levels. The matrix below uses them:
+The server has six permission levels. The matrix below uses them:
 
 | Permission | Who has it (users) | Which API key scope grants it |
 |---|---|---|
-| read | Owner, Operator, Moderator, Auditor | any admin scope: `admin.read`, `admin.operate`, `admin.moderate` or `admin.publish` |
+| read | Owner, Operator, Moderator, Auditor | any admin scope: `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish` or `admin.settings` |
 | operate | Owner, Operator | `admin.operate` only |
 | moderate | Owner, Operator, Moderator | `admin.moderate` only |
 | publish | Owner, Operator | `admin.publish` only |
+| settings | Owner | `admin.settings` only, and not for a setting marked **Not by API key** |
 | owner | Owner | none: no API key can ever do owner actions |
 
 ### Permissions matrix: pages
@@ -185,9 +186,11 @@ have access to this page".
 | Catalog | `/admin/catalog.html` | Yes | Yes | Yes | **No** |
 | Reports | `/admin/reports.html` | Yes | Yes | Yes | Yes |
 | Download health | `/admin/downloads.html` | Yes | Yes | Yes | Yes |
+| App files | `/admin/files.html` | Yes | Yes | Yes | Yes |
 | Publications | `/admin/publications.html` | Yes | Yes | Yes | Yes |
 | Jobs | `/admin/jobs.html` | Yes | Yes | Yes | Yes |
 | Notifications | `/admin/notifications.html` | Yes | Yes | Yes | Yes |
+| Proxies and tokens | `/admin/proxies.html` | Yes | Yes | Yes | Yes |
 | Incidents | `/admin/incidents.html` | Yes | Yes | Yes | Yes |
 | Audit log | `/admin/audit.html` | Yes | Yes | Yes | Yes |
 | Backups | `/admin/backups.html` | Yes | Yes | Yes | Yes |
@@ -225,12 +228,15 @@ to the roles marked "Yes"; the others do not see it.
 | Jobs | **Retry…**, **Cancel…** | operate | Yes | Yes | No | No | `admin.operate` |
 | Notifications | View channels | read | Yes | Yes | Yes | Yes | any admin scope |
 | Notifications | **Add channel**, **Send test message…**, **Edit…**, **Replace secret…**, **Disable…**, **Enable…**, **Delete…** | owner | Yes | No | No | No | none |
+| Proxies and tokens | View | read | Yes | Yes | Yes | Yes | any admin scope |
+| Proxies and tokens | **Add token**, **Check…**, **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** | owner | Yes | No | No | No | none |
 | Incidents | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Incidents | **Resolve…** | operate | Yes | Yes | No | No | `admin.operate` |
 | Audit log | View, **Filter**, **Clear** | read | Yes | Yes | Yes | Yes | any admin scope |
 | Backups | View | read | Yes | Yes | Yes | Yes | any admin scope |
 | Settings | View, **Expand all**, **Collapse all** | read | Yes | Yes | Yes | Yes | any admin scope |
-| Settings | **Save**, **Reset to default**, **Restart Sideload now** | owner | Yes | No | No | No | none |
+| Settings | **Save**, **Reset to default** | settings | Yes | No | No | No | `admin.settings`, except settings marked **Not by API key** |
+| Settings | **Restart Sideload now** | owner | Yes | No | No | No | none |
 | Users and API keys | Everything: view users and keys, **Create user**, **Roles…**, **Reset password…**, **Reset two-factor…**, **Enable…**, **Disable…**, **Create API key**, **Revoke…** | owner | Yes | No | No | No | none |
 | Your account | View, **Change password** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
 | Two-factor sign-in | **Set up an authenticator app**, **Turn on two-factor sign-in**, **Turn off two-factor sign-in…** | signed-in user | Yes | Yes | Yes | Yes | none (keys are refused) |
@@ -259,6 +265,7 @@ carry a role.
 | `admin.operate` | Read, plus the operate actions in the matrix (sources, discovery approval, jobs, incidents). **Not** moderation and **not** publishing. |
 | `admin.moderate` | Read, plus the moderate actions (catalog moderation and corrections, resolving reports). |
 | `admin.publish` | Read, plus the publish actions (generate, roll back, resume automatic publishing). **Not** the operate actions. |
+| `admin.settings` | Read, plus saving and resetting settings. **Not** the settings marked **Not by API key** (sign-in, API keys and the shrink check), and **not** a restart. |
 
 Points to know:
 
@@ -266,8 +273,8 @@ Points to know:
   sources or retry jobs needs `admin.operate` as well. The dialog help says each scope's own actions "plus read-only
   admin access", and nothing more.
 - Unlike the Operator role, `admin.operate` does not include moderation or publishing. Give a key each scope it needs.
-- No key can do anything that needs the Owner permission (settings changes, notification channel changes, users and
-  keys, restart, accept-shrink).
+- No key can do anything that needs the Owner permission (notification channel changes, users and
+  keys, proxies, GitHub tokens, the Telegram account, restart, accept-shrink).
 - A key cannot change a password or manage two-factor sign-in (refused with "Only signed-in users can change their
   password" or "MFA is managed by signed-in users only").
 - A key stops working at once if it is revoked or has expired, **or if the owner who created it is disabled, deleted

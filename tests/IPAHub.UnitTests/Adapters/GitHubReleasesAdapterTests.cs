@@ -65,6 +65,21 @@ public class GitHubReleasesAdapterTests
     }
 
     [Fact]
+    public void Without_a_configured_icon_the_icon_is_unknown_and_never_the_owners_picture()
+    {
+        const string json = """
+            {"tag_name":"v1","html_url":"https://github.com/example-org/app/releases/tag/v1","author":{"avatar_url":"https://avatars.githubusercontent.com/u/1"},
+             "assets":[{"name":"a.ipa","browser_download_url":"https://github.com/example-org/app/releases/download/v1/a.ipa"}]}
+            """;
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        ParsedSource With(string? configured) => new GitHubReleasesAdapter().Parse(doc.RootElement, ParseLimits.Default,
+            new AdapterContext { BundleId = "org.example.app", Name = "App", IconUrl = configured });
+
+        Assert.Equal((null, null), (With(null).Meta.IconUrl, Assert.Single(With(null).Entries).IconUrl));
+        Assert.Equal("https://example.org/own.png", With("https://example.org/own.png").Meta.IconUrl);
+    }
+
+    [Fact]
     public void Prereleases_are_a_beta_variant_with_digest()
     {
         var beta = Parse(AdapterFixtures.GitHubContext).Entries.Single(e => e.VariantHint == GitHubReleasesAdapter.BetaVariant);

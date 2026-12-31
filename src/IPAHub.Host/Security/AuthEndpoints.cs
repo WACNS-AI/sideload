@@ -19,17 +19,30 @@ public static class AuthEndpoints
         g.MapGet("/csrf", (HttpContext ctx) => CsrfProtection.IssueToken(ctx) is { } token
             ? Results.Ok(new CsrfTokenDto(token))
             : Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "HTTPS required",
-                detail: "CSRF tokens are only issued over HTTPS.")).AllowAnonymous();
+                detail: "CSRF tokens are only issued over HTTPS.")).AllowAnonymous()
+            .Doc<CsrfTokenDto>("Get the CSRF token that a signed-in session sends with every change.", problems: [400]);
 
-        g.MapPost("/login", LoginAsync).AllowAnonymous().RequireRateLimiting(RateLimits.Login);
+        g.MapPost("/login", LoginAsync).AllowAnonymous().RequireRateLimiting(RateLimits.Login)
+            .Doc<LoginResponse>("Sign in with a user name, password and, when two-factor is on, a code. Sets the session cookie.", problems: [400, 429])
+            .Produces<LoginResponse>(StatusCodes.Status401Unauthorized);
 
-        g.MapPost("/logout", LogoutAsync).AllowAnonymous();
+        g.MapPost("/logout", LogoutAsync).AllowAnonymous()
+            .DocNoContent("Sign out everywhere: ends every session of this user.", 400);
 
-        g.MapGet("/me", MeAsync).RequireAuthorization();
-        g.MapPost("/password", ChangePasswordAsync).RequireAuthorization().RequireRateLimiting(RateLimits.Login);
-        g.MapPost("/mfa/setup", MfaSetupAsync).RequireAuthorization();
-        g.MapPost("/mfa/enable", MfaEnableAsync).RequireAuthorization();
-        g.MapPost("/mfa/disable", MfaDisableAsync).RequireAuthorization();
+        g.MapGet("/me", MeAsync).RequireAuthorization()
+            .Doc<MeDto>("Who you are signed in as, with your roles or the scopes of your API key.", problems: [401]);
+        g.MapPost("/password", ChangePasswordAsync).RequireAuthorization().RequireRateLimiting(RateLimits.Login)
+            .Doc<MeDto>("Change your own password. Your other sessions end.", problems: [400, 401, 403, 429])
+            .WithMetadata(new ApiDocs.SessionOnlyMetadata());
+        g.MapPost("/mfa/setup", MfaSetupAsync).RequireAuthorization()
+            .Doc<MfaSetupDto>("Start two-factor sign-in: returns the secret for an authenticator app, once.", problems: [400, 401, 403, 409])
+            .WithMetadata(new ApiDocs.SessionOnlyMetadata());
+        g.MapPost("/mfa/enable", MfaEnableAsync).RequireAuthorization()
+            .DocNoContent("Turn on two-factor sign-in with a code from the authenticator app.", 400, 401, 403, 409)
+            .WithMetadata(new ApiDocs.SessionOnlyMetadata());
+        g.MapPost("/mfa/disable", MfaDisableAsync).RequireAuthorization()
+            .DocNoContent("Turn off two-factor sign-in.", 400, 401, 403, 409)
+            .WithMetadata(new ApiDocs.SessionOnlyMetadata());
         return app;
     }
 

@@ -21,8 +21,12 @@ public class IngestionServiceTests
 
     // ------------------------------------------------------------------ fakes
 
-    private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore
+    private sealed class Sources(SourceRecord record) : ISourceRepository, ISourceAliasStore, ISourceContentLookup
     {
+        /// <summary>The other source that serves the same document, if any.</summary>
+        public long? Twin { get; set; }
+        public Task<long?> FindOtherWithContentAsync(long sourceId, string contentHash, CancellationToken ct) => Task.FromResult(Twin);
+
         public SourceRecord Record { get; set; } = record;
         /// <summary>The source's alias rows, as ReconcileAliasesAsync leaves them.</summary>
         public List<string> Aliases { get; } = [];
@@ -242,6 +246,20 @@ public class IngestionServiceTests
         return new Harness(service, repo, catalog, snapshots, clock);
     }
 
+    [Fact]
+    public async Task A_document_another_source_already_serves_is_applied_and_noted_in_the_history()
+    {
+        var h = Build(Source(), new Fetcher(_ => Ok(Doc(2))));
+        h.Repo.Twin = 3;
+        var r = await h.Service.RunAsync(5, null, CancellationToken.None);
+        Assert.Equal(FetchOutcome.Changed, r.Outcome);
+        Assert.Equal(1, h.Catalog.Applied);
+        Assert.Equal(IngestionService.DuplicateContent, h.Repo.History!.ErrorCode);
+        Assert.Contains("source 3", h.Repo.History.ErrorMessage);
+        Assert.Equal(0, h.Repo.Update!.ConsecutiveFailures);
+        Assert.Equal(SourceStatus.Active, h.Repo.Update.Status);
+    }
+
     // ------------------------------------------------------------------ unexpected exceptions
 
     [Fact]
@@ -433,13 +451,16 @@ public class IngestionServiceTests
 
     // ------------------------------------------------------------------ local queue timeout
 
-    [Fact]
-    public async Task Local_queue_timeout_does_not_count_against_the_source()
+    [Theory]
+    [InlineData(FetchErrorCodes.LocalQueueTimeout)]
+    [InlineData(FetchErrorCodes.ExitsResting)]
+    [InlineData(FetchErrorCodes.ProxyError)]
+    public async Task Local_failures_do_not_count_against_the_source(string code)
     {
         var h = Build(Source(failures: 1), new Fetcher(_ => new FetchResponse
         {
             Status = FetchStatus.Failed,
-            ErrorCode = FetchErrorCodes.LocalQueueTimeout,
+            ErrorCode = code,
             ErrorMessage = "queued",
         }));
 
@@ -468,7 +489,7 @@ public class IngestionServiceTests
         Assert.Equal(1, h.Catalog.Applied); // but it was re-applied with the current adapter
         Assert.False(h.Repo.Update!.ContentChanged);
         Assert.Equal(3, h.Repo.Update.EntryCount);
-        Assert.Equal("AltStore/altstore/2", state.SavedAdapterVersion);
+        Assert.Equal("AltStore/altstore/3", state.SavedAdapterVersion);
         Assert.NotEqual(new string('0', 64), state.Fingerprint);
 
         var second = await h.Service.RunAsync(5, null, CancellationToken.None);

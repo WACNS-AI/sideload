@@ -55,6 +55,9 @@ public enum SourceFormat
     ESign,
     Scarlet,
     GitHubReleases,
+    GitLabReleases,
+    /// <summary>A Telegram channel (ADR 0016). Not a document on the web: Sideload builds it from the channel's posts.</summary>
+    Telegram,
 }
 
 public enum ModificationType
@@ -103,6 +106,26 @@ public enum Eligibility
     TakenDown,
 }
 
+/// <summary>What became of one app file found in a project's releases (ADR 0017). Every file found has a state: none is dropped
+/// without a record.</summary>
+public enum AppFileState
+{
+    /// <summary>Found, not opened yet, or it could not be reached just now.</summary>
+    Waiting,
+    /// <summary>Its app is listed with it.</summary>
+    Listed,
+    /// <summary>Another build of an app that the same release already gives a file for.</summary>
+    SameApp,
+    /// <summary>Another source of the same project lists its app.</summary>
+    OtherSource,
+    /// <summary>It looks modified, or like someone else's app: nothing of it is listed until an administrator approves it.</summary>
+    Quarantined,
+    /// <summary>An administrator rejected its app.</summary>
+    Rejected,
+    /// <summary>Not a readable app file.</summary>
+    Unreadable,
+}
+
 public enum FetchOutcome
 {
     Changed,
@@ -133,6 +156,7 @@ public enum JobType
     Retention,
     NotificationDelivery,
     QualityScore,
+    TelegramSync,
 }
 
 public enum PublicationState

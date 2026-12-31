@@ -1,6 +1,6 @@
-# 4. Operations: Publications, Jobs, Incidents, Backups
+# 4. Operations: Publications, Jobs, Incidents, Backups, Proxies and tokens
 
-This section covers the four pages that show how Sideload runs day to day:
+This section covers the five pages that show how Sideload runs day to day:
 
 | Page | Sidebar label | What it is for |
 |---|---|---|
@@ -8,17 +8,20 @@ This section covers the four pages that show how Sideload runs day to day:
 | Jobs | **Jobs** | The background work queue: fetches, discovery, publication, link checks and more. Retry or cancel a job. |
 | Incidents | **Incidents** | Problems found by the health checks. They open and close by themselves; you can also close one by hand. |
 | Backups | **Backups** | Read-only history of database backups and restore tests. Restoring is done on the server, not here. |
+| Proxies and tokens | **Proxies and tokens** | GitHub tokens, and outbound proxies that source fetches of chosen hosts take turns with. |
+| Telegram | **Telegram** | The Telegram account, where files are kept, and the channels that are read as sources. |
 
 ## Who can see and use these pages
 
-All four pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
+All six pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
 
 | Action | Owner | Operator | Moderator | Auditor | API key scope needed |
 |---|---|---|---|---|---|
-| Open the four pages, read every table, open **Files**, **Show error**, **Show evidence** | Yes | Yes | Yes | Yes | any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) |
+| Open the five pages, read every table, open **Files**, **Show error**, **Show evidence** | Yes | Yes | Yes | Yes | any admin scope (`admin.read`, `admin.operate`, `admin.moderate` or `admin.publish`) |
 | **Generate now**, **Roll back…**, **Resume automatic publishing…** | Yes | Yes | No | No | `admin.publish` |
 | **Retry…** and **Cancel…** a job | Yes | Yes | No | No | `admin.operate` |
 | **Resolve…** an incident | Yes | Yes | No | No | `admin.operate` |
+| **Add token**, **Check…**, **Add proxies**, **Check all**, **Remove not working**, **Stop**, **Remove all**, **Remove…** on **Proxies and tokens** | Yes | No | No | No | none |
 | Anything on **Backups** | There are no actions on this page for any role. | | | | |
 
 An API key's scope grants exactly one capability. A key with only `admin.publish` can generate and roll back publications, but it cannot retry jobs or resolve incidents; a key with only `admin.operate` cannot generate or roll back. Tick each scope the key needs.
@@ -402,6 +405,7 @@ The kind is shown as a code under the title.
 | `disk_usage` | Warning at 75 %, Major at 85 %, Critical at 95 % | The storage disk is at least 75 % full. At 85 % discovery and download checks pause. At 95 % source fetching and scheduled publication also pause; takedowns still publish. | "Storage disk 87.0% used; discovery and download checks paused" |
 | `dead_jobs` | Warning | At least one job is **Dead**. | "3 background job(s) failed permanently" |
 | `backup_stale` | Major | The last successful backup is older than **Backup overdue after (hours)** (default 36), or no successful backup was ever recorded. | "Last successful backup is 2.1 days old" / "No successful backup recorded" |
+| `telegram_rest` | Major | Telegram asked for a wait several times in a short time, so reading and copying Telegram channels rests. It closes when the rest is over. | "Telegram asked for several waits, so reading and copying rests until 2026-12-31 18:00 UTC" |
 | `database_unavailable` | Critical | The database could not be reached. Messages are sent directly during the outage. The incident is written afterwards, already **Resolved**. | "Database unreachable for 4.5 minutes" |
 
 **Aggregation details.** "Started failing" means the first failed fetch after the source's last success. Sources that have been failing for longer, or whose start is unknown, keep their own incidents. While the aggregate incident is open, a source that starts failing much later gets its own incident (and its own message). A source whose own incident was already open keeps it. The evidence of the aggregate lists the source IDs (up to 200). The limits of 5 sources and 12 hours are set in the server configuration; they are not on the Settings page.
@@ -536,3 +540,153 @@ If no backup has succeeded for **Backup overdue after (hours)** (default 36), a 
 
 **Restore the database**
 Not possible here. Follow `../runbooks.md`, section "Database failure / restore", on the server.
+
+---
+
+## Proxies and tokens
+
+### GitHub tokens
+
+GitHub's API answers 60 requests per hour from one address without a token, and 5,000 per hour with one. **For GitHub, a token is the recommended way**: one is enough, and no proxy is needed. The limit counts per GitHub account, so a second token of the same account does not raise it.
+
+| Button (Owner only) | What it does |
+|---|---|
+| **Add token** | Asks for a name and the token, checks it with GitHub, and stores it encrypted. At most 10. Audit action `github-token.add`. |
+| **Check…** | Checks it again, for example after you changed it on GitHub. If it fails it stays in the list but is not used. Audit action `github-token.check`. |
+| **Remove…** | Removes it from Sideload. It stays valid on GitHub until you revoke it there. Audit action `github-token.remove`. |
+
+To create one: GitHub › Settings › Developer settings › Personal access tokens › Fine-grained tokens. Choose **Public repositories** and add no permissions. A classic token works only without any scope. A token that can read private repositories is refused, because what Sideload fetches can become public.
+
+The token is sent only to `api.github.com`, over the server's own connection, never through a proxy and never along a redirect to another host. Fetches there use the tokens first. If GitHub refuses one or its limit is used up, it rests and the fetch goes on with the server's own connection and the proxies.
+
+### What the proxies are for
+
+Some services limit how many requests one address may make. GitHub's API, for example, answers at most 60 requests per hour from one address without a sign-in, and Sideload's GitHub sources share that. With proxies stored here, fetches of the listed hosts take turns between the proxies and the server's own connection.
+
+- Only hosts in the setting **Hosts that use proxies** (default `api.github.com`) are affected. Everything else, and every download-link check, stays direct.
+- Without a stored proxy, every fetch uses the server's own connection.
+- **Before you use this, check the terms of the service you fetch from.** Using several addresses to get past a rate limit can break them. Fetching less often (a source's own poll interval, section 2) has no such risk.
+
+### How a connection is chosen
+
+1. The connection with the fewest problems in a row goes first; equal ones take turns.
+2. When the host answers "too many requests" or refuses (HTTP 403, 429 or 451), that connection rests for that host: until the time the host gives, otherwise 5 minutes, doubling up to 60.
+3. When a proxy itself fails (no connection, refused login, no answer in 15 seconds), it rests for every host in the same way.
+4. The next connection is tried at once, up to 3 per request.
+
+If every connection is resting, the source is not contacted and its fetch history shows `exits_resting`; if every proxy tried failed, it shows `proxy_error`. Neither counts towards Degraded or Offline, and the source is read again once a connection is ready. The numbers above are settings (group **Proxies**, [section 5](05-settings.md)).
+
+### Buttons (Owner only)
+
+| Button | What it does |
+|---|---|
+| **Add proxies** | Opens a dialog for pasted proxies, a text or CSV file, and up to 10 https addresses of proxy lists. Each proxy is checked first and only working ones are added, until the list is full. Audit action `proxy.import`. |
+| **Check all** | Checks every stored proxy and shows the result. Removes nothing. Audit action `proxy.check`. |
+| **Remove not working** | Checks every stored proxy, then removes the ones that do not work. If you stop it part way, it removes nothing. Audit action `proxy.prune`. |
+| **Remove all** | Removes every proxy. Audit action `proxy.clear`. |
+| **Remove…** (one row) | Removes that proxy. Audit action `proxy.remove`. |
+| **Stop** (while a run is going) | Ends the run. An import keeps the working proxies it had found. |
+
+Adding, checking and removing not-working proxies run in the background, one at a time, and the page shows the progress by itself. A restart of Sideload ends a run.
+
+A check asks the **Check address** (default `https://api.github.com/`) through the proxy. Any HTTP answer counts as working, also 403: the proxy did its job, and the message shows the code.
+
+### Accepted formats
+
+`host:port`, `host:port:user:password`, `user:password:host:port`, `user:password@host:port`, `host:port@user:password`, and any of them with `http://`, `https://`, `socks4://`, `socks4a://` or `socks5://` in front. Separate proxies with new lines, spaces, commas or semicolons. A CSV table with a header (host, port, username, password, type) also works. Lines starting with `#` are ignored. A line that cannot be read is reported by its number only, because it may hold a password.
+
+### Logins
+
+A proxy's user name and password are stored encrypted and never shown, logged or put in the audit log. Do not type them into the **Reason** box. If the page says **Login not readable**, the server's encryption keys were lost: remove the proxy and add it again.
+
+The proxy's operator sees which host is contacted, but not the address or the content, because the connection is encrypted from Sideload to the source.
+
+---
+
+## Telegram
+
+Telegram channels can be sources, public and private. Files uploaded to an approved channel are stored and served by Sideload, because a Telegram file has no web address of its own; posts that link to an `.ipa` elsewhere are listed by that link ([ADR 0016](../adr/0016-telegram-channels.md)).
+
+### Set it up (Owner only)
+
+1. **Account.** Use a separate Telegram account: the stored sign-in gives full access to it. At my.telegram.org create an application, then choose **Sign in** and enter its API ID, API hash and the phone number. Enter the code Telegram sends, and the password if the account has one. Audit action `telegram.sign-in`.
+2. **Cloudflare (optional).** In Cloudflare create an R2 bucket (automatic location), connect a custom domain to it, and create an API token with **Object Read & Write** for that bucket only. Choose **Set up Cloudflare** and enter the values. Sideload stores, reads and deletes a test file before it saves them. Audit action `telegram.cloud`.
+
+### Choose where files are kept (Owner only)
+
+**Choose for all channels** sets it for every channel; **Storage** beside a channel sets it for that one. Both can be changed at any time, and download links stay the same.
+
+| Choice | What happens |
+|---|---|
+| Telegram (default) | Files are in a private channel of the account, "Sideload storage". Sideload streams downloads, which uses the server's traffic. |
+| Cloudflare | Files are in the bucket. Downloads do not touch the server. Above 10 GB Cloudflare charges for space. |
+| Both | A copy in each. Downloads come from Cloudflare; Sideload streams the one in Telegram when Cloudflare's cannot be reached. |
+
+The files move at the next look at the channels. An old copy is deleted only after the new one is there. Moving from Cloudflare back to Telegram needs the original post: a file whose post is gone stays in Cloudflare.
+
+### Speed
+
+Telegram limits how fast an account may read and copy, and does not say how fast that is. Settings, group Telegram, **Reading and copying speed** decides how long Sideload pauses between two steps: 100 posts, one file read or one file copied. The Telegram page shows the pause now and how often Telegram asked for a wait in the last 24 hours.
+
+| Choice | What happens |
+|---|---|
+| Smart (default) | Starts with 3 seconds. Every 20 steps without trouble it gets a quarter faster, down to **Smart: smallest pause**. When Telegram asks to wait, the pause doubles, up to 2 minutes. Smart then stays a quarter slower than the speed that led to the wait, for 7 days and also after a restart. |
+| Fixed | Always the seconds in **Fixed: pause**. |
+| Rapid | No pause. Good for one small channel; with a large one Telegram is more likely to limit the account. |
+
+When Telegram asks to wait, Sideload always does, at every speed, and then continues by itself where it stopped. The page says **Waiting** and until when. A wait of more than 20 seconds also stops downloads streamed from Telegram for that time.
+
+Two more limits protect the account at every speed. The page shows how much of them is used:
+
+- **A daily limit**: 5,000 reading steps and 300 copied files. A big channel is then spread over several days. The last tenth of the reading steps is kept for new posts. A new day starts at midnight UTC.
+- **A rest**: after 3 waits within 30 minutes Sideload stops reading and copying for 6 hours, and an incident `telegram_rest` tells you ([incidents](#incidents)). Downloads go on. An owner can choose **Continue now** on the page. Audit action `telegram.resume`.
+
+Every number here can be changed in Settings, and each limit can be turned off there.
+
+### Add a channel
+
+1. **Add channel**, with an address such as `https://t.me/name`. It waits for approval.
+2. After a minute or two open its **Files**. Look at what it really offers. A channel with pirated apps must be set to **Quarantined** on the Sources page: it is then no longer read, and nothing of it is stored or public.
+3. To approve it, open **Source**, set the rights to **Permitted** with the evidence, and the status to **Active**. You also approve that Sideload hosts these files. If the channel offers modified apps, state that in the source's settings (`{"modification": "Modified"}`).
+
+### Add a private channel (Owner only)
+
+The account Sideload uses must be a member. Approving the channel makes its files public on your site, so get its owner's permission first and note it in the rights evidence.
+
+1. Choose **Join with a link** and paste the invitation link, or join in the Telegram app with the same account. The link is not stored. Audit action `telegram.join`.
+2. Choose **Add private channel** and pick it from the list. From there it is like any other channel.
+
+| Message | What to do |
+|---|---|
+| Its admins must accept the account first | Wait. Once they accept, the channel is in the list under **Add private channel**. |
+| Telegram limits how often an account may join | Wait for the time shown. Reading channels and downloads go on. |
+| The link has expired or is not valid | Ask the channel's owner for a new one. |
+| Telegram asks for an extra check | Join in the Telegram app. |
+| The account is not a member of this private channel | It left or was removed. Updates stop, and files already stored stay. Join again to go on. |
+
+Groups and paid invitations are refused. Visitors see the channel's name and files, but not its description, its address or invitation links in its posts.
+
+### What the file states mean
+
+| State | Meaning |
+|---|---|
+| Waiting to be read | The bundle ID, version and icon have not been read yet. |
+| Not readable | Not a usable app file, or it could not be read five times. |
+| Linked | Hosted elsewhere; listed by its own address, not copied. |
+| To be copied / Stored | The copy is waiting / is public. |
+| Not copied | The source is not approved, newer versions replaced the file, or it was taken down. |
+| Too large | Above the setting **Largest file**. |
+| Cloudflare limit reached | Kept in Cloudflare only, and the setting **Most space in Cloudflare** is used up. |
+
+### Good to know
+
+- **Take down, do not exclude, when a file must go.** A takedown stops the link at once and deletes the copy within about a minute; an exclusion only hides the listing.
+- A post that was edited or deleted is noticed within about an hour. In a channel with thousands of files it takes longer: each look checks up to 2,000 of them, and starts with that only after the whole channel has been read.
+- An app stays when its original post is deleted. It goes when newer versions replace it, it is taken down, or the channel is put away.
+- Leave the channel "Sideload storage" alone in the Telegram app: deleting a post there deletes the app's file.
+- The limits are in Settings, group Telegram. **Most space in Cloudflare** also caps the bill.
+- The bucket can be changed or removed only while no file is kept in it. To empty it, set every channel to Telegram and wait until **In Cloudflare** shows 0 files.
+- If Telegram ends the sign-in, a **Problem** shows here. Then streamed downloads and updates stop until you sign in again; downloads from Cloudflare go on.
+- The account's phone number is partly hidden, so the page can be shared in a screenshot. An owner can choose **Show**.
+- Signing in with another account starts a new storage channel, and the files are copied again.
+- Cloudflare may limit a site that streams many large files. Keep busy channels in Cloudflare.

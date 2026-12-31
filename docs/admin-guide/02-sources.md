@@ -125,7 +125,7 @@ A tile with a red alert style needs attention.
 | Tile | What it shows | Link | Notes |
 |---|---|---|---|
 | "CPU" | CPU use in percent, with a bar from 0 to 100. | none | Measured for the whole machine, so other programs on the same machine count too. A dash where the server cannot read CPU figures. |
-| "Memory used" | Memory in use, with a bar and "of X limit" below. | none | The container's own figures when the server can read them; otherwise the Sideload process's figures. A dash when it cannot be measured. |
+| "Memory used" | Memory in use, with a bar and "of X limit" below. | none | The container's own figures when the server can read them, without the file cache that the system frees when needed; otherwise the Sideload process's figures. A dash when it cannot be measured. |
 | "Disk free" | Free space, with a bar of used space and "of X total" below. | none | Only the disk that holds Sideload's stored files, not the database or backup disks. |
 | "Publication age" | Time since the current publication finished, with "since the current publication" below. Shows "No current publication" when there is none. | "Publications" | A large age alone does not mean a fault. Sideload publishes only after something changes, and not at all while a rollback pin is held. |
 | "Queue depth" | Number of jobs in the Pending state, with "jobs due now" below. | "Jobs" (opens Jobs filtered to Pending) | **The label is misleading.** The count includes every pending job, including jobs scheduled for later, such as each source's next poll. A large number is normal. |
@@ -216,7 +216,7 @@ The list shows 50 sources per page, newest first. Use "Previous" and "Next" belo
 | "Status" | Status badge (see 2.1). |
 | "Trust" | Trust badge. |
 | "Rights" | Rights badge. |
-| "Format" | The repository format: AltStore, ESign, Scarlet, GitHubReleases, or Unknown before the first successful read. |
+| "Format" | The repository format: AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases, Telegram, or Unknown before the first successful read. |
 | "Entries" | Number of apps found by the last read that was applied. |
 | "Score" | The quality score, 0 to 100. A dash means "No score yet" (2.3.5). |
 | "Last success" | When the source was last read successfully. A dash means never. |
@@ -272,10 +272,10 @@ Owner and Operator only. Press **"Add source"**. The dialog "Add a source" says 
 | Field | Required | What it does |
 |---|---|---|
 | "Repository URL" | yes | The address of the repository file. Must start with `https://` and must not contain a user name or password. If the URL, or an address the source is known to redirect to, is already registered, you get the error "This URL is already registered as source N." |
-| "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used. The name stays the same after reads. |
-| "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases. "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
+| "Source name (optional)" | no | Display name, at most 200 characters. When empty, the host name of the URL is used until the first read, which replaces it with the name the source gives itself. A name you enter stays the same after reads. |
+| "Format (optional)" | no | "Detect automatically" (the default) or one of Unknown, AltStore, ESign, Scarlet, GitHubReleases, GitLabReleases, Telegram. A `t.me` address is always a Telegram channel ([section 4](04-operations.md#telegram)). "Detect automatically" and "Unknown" both mean the format is detected at the first successful read. **Choose GitHubReleases for a GitHub releases list**; only then do the adapter settings appear. |
 | "Visibility" | no (Listed is preselected) | "Listed: shown on the public site and feeds when its rights allow it" (the default) or "Unlisted: never shown publicly; exported only through its private feed address". Choose Unlisted for a source that must never appear on the public site and is given out only through its private feed address (2.3.9). |
-| Adapter settings | only for GitHubReleases | Shown only when the format is GitHubReleases. See the table below. |
+| Adapter settings | only for GitHubReleases and GitLabReleases | Shown only when the format is one of these two. See the table below. |
 | "Reason" | yes | Written to the audit log. |
 
 Press **"Add source"** to create it. Sideload then:
@@ -288,14 +288,14 @@ It does **not** read the repository yet and publishes nothing. A Pending Approva
 
 There is no "Approve" button for sources added here. To approve one, follow "Approve a source you added" under Common tasks (2.5).
 
-#### Adapter settings for GitHub releases
+#### Adapter settings for GitHub and GitLab releases
 
-A GitHub releases list (the GitHub address that ends in `/releases`) contains no app name, bundle ID or description. You provide them here. Each release with an `.ipa` file becomes one version.
+A GitHub or GitLab releases list (the API address that ends in `/releases`) contains no app name, bundle ID or description. You provide them here. Each release with an `.ipa` file becomes one version.
 
 | Field | Meaning |
 |---|---|
-| "Bundle ID (required for GitHub releases)" | The app's bundle identifier, for example `com.example.app`. **Without it every read of the source fails.** |
-| "App name (required for GitHub releases)" | The app's name. At most 200 characters. |
+| "Bundle ID (required for GitHub and GitLab releases)" | The app's bundle identifier, for example `com.example.app`. **Without it every read of the source fails.** |
+| "App name (required for GitHub and GitLab releases)" | The app's name. At most 200 characters. |
 | "Developer (optional)" | Only if the publisher states it. Help text: "Only if the publisher says so; a build is never labelled with a guessed developer." |
 | "Subtitle (optional)" | One line under the app name, at most 300 characters. |
 | "Description (optional)" | Several lines are allowed. |
@@ -303,11 +303,11 @@ A GitHub releases list (the GitHub address that ends in `/releases`) contains no
 | "Category (optional)" | "Not set", Unknown, Games, Apps, Emulators, Utilities or Developer Tools. |
 | "Modification (optional)" | "Not set", Unknown, Original, Open Source or Modified: an explicit statement about the builds this source publishes. |
 | "Prereleases (optional)" | "Default (listed as a beta variant)", "Listed as a beta variant" or "Not listed". Controls whether GitHub prereleases appear, as a separate beta variant. |
-| "Asset name pattern (optional)" | Picks the `.ipa` file when a release has several, for example `Example-*.ipa`. `*` matches any text and `?` matches one character. At most 200 characters. |
+| "Asset name pattern (optional)" | The file to prefer when a release has several of the same app, for example `Example-*.ipa`. `*` matches any text and `?` matches one character. At most 200 characters. |
 
 All settings together must fit in 4096 bytes. A long description is the usual reason for hitting this limit.
 
-Only the first page of a GitHub releases list is read. By default GitHub returns 30 releases. To cover up to 100, add `?per_page=100` to the URL.
+Only the first page of a GitHub releases list is read. By default GitHub returns 30 releases. To cover up to 100, add `?per_page=100` to the URL. GitLab returns 20 by default and accepts the same parameter.
 
 ### 2.3.5 The source panel
 
@@ -368,7 +368,7 @@ The newest 100 read attempts, newest first. "No fetches recorded yet." means the
 | "Duration" | How long the read took, in milliseconds. |
 | "Size" | Bytes downloaded. |
 | "Entries" | Apps in the applied content. On a `suspicious_shrink` row: apps in the rejected content (rows recorded before this was added show none). |
-| "Error" | A short error code. Two codes matter for this page: `suspicious_shrink` (2.3.8) and `shrink_accepted` (a shrink was applied). |
+| "Error" | A short error code. Three codes matter for this page: `suspicious_shrink` (2.3.8), `shrink_accepted` (a shrink was applied) and `duplicate_content` (the read succeeded, but another source, named in the message, serves the same document; you can retire one of them). |
 | "Content hash" | The first 12 characters of the SHA-256 hash of the content received; hover to see all 64. Empty when no content was received. Two rows with the same hash received exactly the same content. |
 
 Only the error code is shown here. The full error message is stored but not shown on any admin page. The content hash is shown only to signed-in admins: the public source health page and API do not include it.
@@ -385,8 +385,8 @@ The form is inside the source panel, for Owner and Operator only. Change only wh
 | "Rights" | The rights state. | Only Permitted publishes. |
 | "Visibility" | Listed or Unlisted. | Sent only when you change it. When you pick the other value, the line under the field says what the change does (the same text as the confirmation, below). See "Changing the visibility" below and 2.3.9. |
 | "Rights evidence" | Free text, at most 2000 characters: a link, a licence, a message. | Help text: "Required in practice for Permitted." Neither the page nor the server enforces it, but always fill it in when you set Permitted. Emptying the field removes the evidence. |
-| "Format" | The format used to read the source. | Used from the next read. Changing it to GitHubReleases shows the adapter settings. |
-| "Adapter settings" (box) | The same fields as in 2.3.4. | Shown when the format is GitHubReleases or the source already has settings. Help text: "Leave a field empty to unset it." The settings are checked only when they or the format change, so a source with incomplete settings can still be renamed or disabled. If they are wrong, the cursor goes to "Bundle ID" whichever field is wrong; read the error message. |
+| "Format" | The format used to read the source. | Used from the next read. Changing it to GitHubReleases or GitLabReleases shows the adapter settings. |
+| "Adapter settings" (box) | The same fields as in 2.3.4. | Shown when the format is GitHubReleases or GitLabReleases, or the source already has settings. Help text: "Leave a field empty to unset it." The settings are checked only when they or the format change, so a source with incomplete settings can still be renamed or disabled. If they are wrong, the cursor goes to "Bundle ID" whichever field is wrong; read the error message. |
 | "Poll interval override (minutes)" | A minimum wait between scheduled reads, 5 to 1440 minutes. | **It can only slow reading down, never speed it up.** The wait is the tier's normal wait or the override, whichever is longer. Leaving the field empty keeps the current override. The new value applies from the next scheduled read; "Next run" is not recalculated. |
 | "Remove the override and use adaptive polling" (checkbox) | Removes the override. | Ticking it disables the minutes field. |
 | "Reason" | Audit reason, at least 3 characters. | |
@@ -584,7 +584,7 @@ Each new candidate is then **validated**: Sideload downloads it safely, detects 
 | Pending Review | Validated; waiting for your decision. | yes |
 | Approved | A source was created, by a person or automatically for an auto-approved host. | no |
 | Rejected | Rejected by a person, or automatically: unreachable after the number of tries in "Validation attempts" (Settings), unreadable, or without any valid app. | no |
-| Duplicate | The URL is already a source. | no |
+| Duplicate | The URL, another form of the same GitHub address, or identical content is already a source. | no |
 
 The same URL is never queued twice. If a rejected URL is found or submitted again, the existing candidate only gets a newer "Last seen" date. It does not reopen.
 
@@ -620,7 +620,8 @@ Each candidate is a card. Its title is the detected name, or the URL when no nam
 - `checkedAt`: when it was checked
 - `reason`: the result, one of
   - `valid`: good, waiting for review
-  - `already_a_source`: duplicate
+  - `already_a_source`: duplicate address
+  - `identical_content`: another address of a document that a source already serves
   - `unreachable`: could not be downloaded
   - `unparseable`: not a format Sideload reads
   - `no_valid_entries`: no usable apps
@@ -665,7 +666,7 @@ If the URL is already a source, or a known address of one, the server refuses wi
 
 Pitfalls:
 
-- You cannot give adapter settings here. For a GitHub releases list, open the new source on the Sources page, set Format to GitHubReleases, fill in the bundle ID and app name, and press "Refresh now".
+- You cannot give adapter settings here. For a GitHub or GitLab releases list, open the new source on the Sources page, set Format to GitHubReleases or GitLabReleases, fill in the bundle ID and app name, and press "Refresh now".
 - Approving a candidate that is still Discovered or Validating skips the validation result. The format may be Unknown and no name may be detected.
 - **Undo:** approval cannot be reversed on this page. To undo it, disable, quarantine or retire the new source on the Sources page, or set its rights to something other than Permitted.
 
@@ -686,7 +687,7 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 `docs/candidate-sources.md` in the repository is a researched list of official publisher repositories. Each entry has its URL, suggested trust, licence and evidence. Nothing on it is added automatically. Re-check the evidence before you approve; ownership, licences and addresses change.
 
 1. Open **Sources** and press **"Add source"**.
-2. Paste the URL into "Repository URL". Leave "Format (optional)" on "Detect automatically", unless it is a GitHub releases list.
+2. Paste the URL into "Repository URL". Leave "Format (optional)" on "Detect automatically", unless it is a GitHub or GitLab releases list.
 3. Enter a "Reason", for example "Adding from candidate-sources.md #2", and press **"Add source"**.
 4. The source panel opens. Continue with the next task.
 
@@ -706,8 +707,30 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 
 1. In **"Add source"**, enter the releases address, ending in `/releases`. Add `?per_page=100` to cover up to 100 releases.
 2. Set "Format (optional)" to **GitHubReleases**.
-3. Fill in "Bundle ID (required for GitHub releases)" and "App name (required for GitHub releases)". Fill in the other settings only where the publisher states them.
+3. Fill in "Bundle ID (required for GitHub and GitLab releases)" and "App name (required for GitHub and GitLab releases)". Fill in the other settings only where the publisher states them.
 4. Give a reason, press **"Add source"**, then approve it as above.
+
+### Add a GitLab releases source
+
+Follow the steps for GitHub releases with two differences: the address is
+`https://gitlab.com/api/v4/projects/<project ID>/releases` (the project ID is on the project's page, under the three-dot
+menu), and the format is **GitLabReleases**. A self-hosted GitLab works the same way on its own host.
+
+### Review quarantined app files
+
+Sideload opens the app files of every GitHub and GitLab source and recognises an app by the ID inside the file, so a renamed
+file needs no change. A new app in a project is added by itself. One that looks modified, or like someone else's app, waits.
+
+1. Open **App files** and set "State" to **Quarantined**. "State" also says why each file is held.
+2. Press "Approve" to list the app, or "Reject" to keep it out. Give a reason. The decision also covers later files of that app
+   in the same source, which is read again at once.
+
+To check apps that are already listed, set "Signs of a copy" to **Only with signs** and "State" to **Listed**. The main app of a
+source stays listed even when its file shows a sign, because you approved the source; change the source if the app should go.
+These checks do not find spyware that is built into an app.
+
+The page keeps a record of every file found: also unreadable ones, other builds of an app that is already listed, and files the
+project no longer offers. A rejected app that was listed leaves the site with the next publication.
 
 ### Review the discovery queue
 
