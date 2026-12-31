@@ -31,7 +31,7 @@
     { key: 'modification', label: 'Modification', type: 'select', options: C.modifications, help: 'An explicit statement about the builds this source publishes.' },
     { key: 'includePrereleases', label: 'Prereleases', type: 'select', options: [{ value: 'true', label: 'Listed as a beta variant' }, { value: 'false', label: 'Not listed' }],
       unsetLabel: 'Default (listed as a beta variant)' },
-    { key: 'assetPattern', label: 'Asset name pattern', placeholder: 'Example-*.ipa', help: 'Picks the .ipa asset when a release has several. * and ? are wildcards.' }
+    { key: 'assetPattern', label: 'Asset name pattern', placeholder: 'Example-*.ipa', help: 'The file to prefer when a release has several of the same app. * and ? are wildcards.' }
   ];
 
   function parseSettings(json) {

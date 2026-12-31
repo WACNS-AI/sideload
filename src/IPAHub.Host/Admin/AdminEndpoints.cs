@@ -80,6 +80,15 @@ public static class AdminEndpoints
             .RequireAuthorization(Policies.Operate)
             .Doc<AdminSourceDto>("Revoke the private feed token. The old address stops working at once.", problems: [400, 404, 409]);
 
+        g.MapGet("/app-files", async (string? state, long? source, string? cursor, int? limit, AdminAppFileService svc, CancellationToken ct) =>
+            AdminHttp.ToHttp(await svc.ListAsync(state, source, cursor, limit, ct)))
+            .Doc<Page<AppFileDto>>("Every app file found in the releases of GitHub and GitLab sources, newest first, listed or not, with the reason.", problems: [400]);
+
+        g.MapPost("/app-files/{id:long}/decision", async (long id, DecideAppFileRequest body, HttpContext ctx, AdminAppFileService svc, CancellationToken ct) =>
+                AdminHttp.ToHttp(await svc.DecideAsync(id, body, AdminHttp.Actor(ctx), ct)))
+            .RequireAuthorization(Policies.Operate)
+            .Doc<AppFileDto>("Approve or reject the app in a file, for all its files in that source. The source is read again at once.", problems: [400, 404, 409]);
+
         g.MapGet("/candidates", async (string? state, string? cursor, int? limit, AdminSourceService svc, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.ListCandidatesAsync(state, cursor, limit, ct)))
             .Doc<Page<CandidateDto>>("List submitted and discovered addresses waiting for review.", problems: [400]);

@@ -13,7 +13,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class GitLabReleasesAdapter : ReleaseListAdapter
 {
     public override SourceFormat Format => SourceFormat.GitLabReleases;
-    public override string Version => "gitlab-releases/1";
+    public override string Version => "gitlab-releases/2";
 
     protected override string Service => "GitLab";
     protected override string Kind => "gitlab-releases";
@@ -32,7 +32,7 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
     protected override string? RawFields(JsonElement release) =>
         JsonRead.Prop(release, "_links") is { ValueKind: JsonValueKind.Object } links ? JsonRead.Subset(links, ["self"]) : null;
 
-    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context)
+    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context, bool all)
     {
         var found = false;
         if (JsonRead.Prop(release, "assets") is { ValueKind: JsonValueKind.Object } assets)
@@ -52,7 +52,7 @@ public sealed class GitLabReleasesAdapter : ReleaseListAdapter
             }
         }
 
-        if (found) yield break;
+        if (found && !all) yield break;
         foreach (var upload in Uploads(release, context.SourceUrl)) yield return upload;
     }
 

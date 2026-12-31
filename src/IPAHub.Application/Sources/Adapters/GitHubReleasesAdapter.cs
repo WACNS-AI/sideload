@@ -16,7 +16,7 @@ namespace IPAHub.Application.Sources.Adapters;
 public sealed class GitHubReleasesAdapter : ReleaseListAdapter
 {
     public override SourceFormat Format => SourceFormat.GitHubReleases;
-    public override string Version => "github-releases/3";
+    public override string Version => "github-releases/4";
 
     protected override string Service => "GitHub";
     protected override string Kind => "github-releases";
@@ -33,7 +33,7 @@ public sealed class GitHubReleasesAdapter : ReleaseListAdapter
     protected override bool IsPrerelease(JsonElement release) => JsonRead.Bool(release, "prerelease") == true;
     protected override string? RawFields(JsonElement release) => JsonRead.Subset(release, ["html_url"]);
 
-    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context)
+    protected override IEnumerable<ReleaseFile> Files(JsonElement release, AdapterContext context, bool all)
     {
         foreach (var a in JsonRead.Array(release, "assets").Take(500))
         {
