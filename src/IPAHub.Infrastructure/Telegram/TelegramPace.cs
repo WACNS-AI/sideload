@@ -106,17 +106,17 @@ public sealed class TelegramPace(TimeProvider clock)
         return true;
     }
 
-    /// <summary>A step ended. <paramref name="waited"/>: Telegram asked for a wait on the way.</summary>
-    public void Done(TelegramOptions options, bool waited, bool copy = false)
+    /// <summary>A step ended. <paramref name="waits"/>: how often Telegram asked for a wait on the way.</summary>
+    public void Done(TelegramOptions options, int waits, bool copy = false)
     {
         lock (_lock)
         {
             if (_day != Date()) (_day, _reads, _copies) = (Date(), 0, 0);
             if (copy) _copies++;
             else _reads++;
-            if (waited)
+            if (waits > 0)
             {
-                Waited(options);
+                Waited(options, waits);
                 return;
             }
 
@@ -130,13 +130,13 @@ public sealed class TelegramPace(TimeProvider clock)
         }
     }
 
-    /// <summary>Telegram asked for a wait.</summary>
-    public void Waited(TelegramOptions options)
+    /// <summary>Telegram asked for a wait, or for several in one step, which slow Smart down once.</summary>
+    public void Waited(TelegramOptions options, int waits = 1)
     {
         lock (_lock)
         {
             var at = _last = clock.GetUtcNow();
-            _waits.Enqueue(at);
+            for (var i = 0; i < waits; i++) _waits.Enqueue(at);
             Forget();
             if (options.Pace == TelegramPaces.Smart)
             {

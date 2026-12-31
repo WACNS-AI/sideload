@@ -35,6 +35,9 @@ public sealed class TelegramChannelRow
     public string? About { get; set; }
     public int NewestId { get; set; }
     public int OldestId { get; set; }
+    /// <summary>New posts that a look did not finish: read are NewBefore to NewTop, not yet those between NewestId and NewBefore. 0: none.</summary>
+    public int NewBefore { get; set; }
+    public int NewTop { get; set; }
     public bool Complete { get; set; }
     public DateTime? ScannedAt { get; set; }
     public DateTime? RecheckedAt { get; set; }
@@ -91,7 +94,7 @@ public sealed class TelegramStore(Db db)
         await using var c = await db.OpenAsync(ct);
         return (await c.QueryAsync<TelegramChannelRow>(new CommandDefinition("""
             SELECT s.Id AS SourceId, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, t.ChannelId, t.Title, t.Storage, t.About, COALESCE(t.NewestId, 0) AS NewestId,
-              COALESCE(t.OldestId, 0) AS OldestId, COALESCE(t.Complete, 0) AS Complete, t.ScannedAt, t.RecheckedAt, COALESCE(t.RecheckedId, 0) AS RecheckedId, t.TriedAt, t.ErrorCode, t.ErrorMessage
+              COALESCE(t.OldestId, 0) AS OldestId, COALESCE(t.Complete, 0) AS Complete, t.ScannedAt, t.RecheckedAt, COALESCE(t.RecheckedId, 0) AS RecheckedId, COALESCE(t.NewBefore, 0) AS NewBefore, COALESCE(t.NewTop, 0) AS NewTop, t.TriedAt, t.ErrorCode, t.ErrorMessage
             FROM Sources s LEFT JOIN TelegramChannels t ON t.SourceId = s.Id
             WHERE s.Format = @format ORDER BY s.Id
             """, new { format = nameof(SourceFormat.Telegram) }, cancellationToken: ct))).ToList();

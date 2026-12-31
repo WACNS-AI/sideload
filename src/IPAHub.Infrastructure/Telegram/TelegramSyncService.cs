@@ -122,17 +122,17 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
         }
     }
 
-    /// <summary>One paced step: its end is told to <see cref="TelegramPace"/>, with whether Telegram asked for a short wait in it.</summary>
+    /// <summary>One paced step: its end is told to <see cref="TelegramPace"/>, with how often Telegram asked for a short wait in it.</summary>
     private PacedStep Step(ITelegramReader reader, bool copy = false) => new(this, reader, reader.Waits, copy);
 
     private readonly struct PacedStep(TelegramSyncService sync, ITelegramReader reader, int waits, bool copy) : IAsyncDisposable
     {
-        public ValueTask DisposeAsync() => new(sync.StepDoneAsync(reader.Waits != waits, copy));
+        public ValueTask DisposeAsync() => new(sync.StepDoneAsync(reader.Waits - waits, copy));
     }
 
-    private Task StepDoneAsync(bool waited, bool copy)
+    private Task StepDoneAsync(int waits, bool copy)
     {
-        pace.Done(options.CurrentValue, waited, copy);
+        pace.Done(options.CurrentValue, waits, copy);
         return store.SavePaceAsync(pace, clock.GetUtcNow(), CancellationToken.None);
     }
 
@@ -181,25 +181,33 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
             var any = false;
 
             // New posts, back to the newest known one. The first look takes one page and leaves the rest to the backlog below.
-            var (newest, oldest) = (channel.NewestId, channel.OldestId);
-            var first = newest == 0;
-            for (var before = 0; ;)
+            // The place is kept after every page, so that a wait or a limit does not make the next look start over.
+            var first = channel.NewestId == 0;
+            for (var more = true; more;)
             {
-                var page = await PacedAsync(reader, () => reader.HistoryAsync(info, before, newest, ct), ct);
-                foreach (var post in page) any |= await SavePostAsync(channel.SourceId, post, recheck: false, ct);
-                if (page.Count > 0)
+                var goesOn = channel.NewBefore > 0;
+                more = false;
+                while (true)
                 {
-                    before = page.Min(p => p.Id);
-                    channel.NewestId = Math.Max(channel.NewestId, page.Max(p => p.Id));
-                    if (first) channel.OldestId = oldest = before;
+                    var page = await PacedAsync(reader, () => reader.HistoryAsync(info, channel.NewBefore, channel.NewestId, ct), ct);
+                    foreach (var post in page) any |= await SavePostAsync(channel.SourceId, post, recheck: false, ct);
+                    if (page.Count > 0) (channel.NewBefore, channel.NewTop) = (page.Min(p => p.Id), Math.Max(channel.NewTop, page.Max(p => p.Id)));
+                    if (first) (channel.OldestId, channel.Complete) = (channel.NewBefore, page.Count == 0);
+                    if (first || page.Count == 0)
+                    {
+                        (channel.NewestId, channel.NewBefore, channel.NewTop) = (Math.Max(channel.NewestId, channel.NewTop), 0, 0);
+                        // What an earlier look left over is read; since then there can be newer posts.
+                        more = goesOn;
+                        break;
+                    }
+
+                    await KeepPlaceAsync();
+                    if (watch.Elapsed > Budget || !pace.MayRead(options.CurrentValue, newPosts: true)) break;
                 }
 
-                if (first && page.Count == 0) channel.Complete = true;
-                if (first || page.Count == 0) break;
+                more &= pace.MayRead(options.CurrentValue, newPosts: true);
             }
 
-            // The place is kept after every page, so that a wait does not make the next look start over. New posts are an exception:
-            // they are read from the top, and stopping in between would leave a gap.
             await KeepPlaceAsync();
             for (var i = 0; i < PagesPerScan && !channel.Complete && watch.Elapsed <= Budget && pace.MayRead(options.CurrentValue); i++)
             {
@@ -220,11 +228,11 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
             async Task KeepPlaceAsync()
             {
                 await SaveChannelAsync("""
-                    UPDATE TelegramChannels SET ChannelId = @id, Title = @title, About = @about, NewestId = @NewestId, OldestId = @OldestId, Complete = @Complete,
+                    UPDATE TelegramChannels SET ChannelId = @id, Title = @title, About = @about, NewestId = @NewestId, OldestId = @OldestId, NewBefore = @NewBefore, NewTop = @NewTop, Complete = @Complete,
                       ScannedAt = @now, ErrorCode = NULL, ErrorMessage = NULL WHERE SourceId = @SourceId
                     """, new
                 {
-                    channel.SourceId, id = info.Id, title = Cap(info.Title, 200), about = Cap(info.About, 1000), channel.NewestId, channel.OldestId, channel.Complete, now = Now(),
+                    channel.SourceId, id = info.Id, title = Cap(info.Title, 200), about = Cap(info.About, 1000), channel.NewestId, channel.OldestId, channel.NewBefore, channel.NewTop, channel.Complete, now = Now(),
                 }, ct);
                 if (any || channel.ScannedAt is null || channel.ErrorCode is not null) changed.Add(channel.SourceId);
             }

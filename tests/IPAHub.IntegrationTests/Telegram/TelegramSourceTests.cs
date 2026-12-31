@@ -495,6 +495,35 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
     }
 
     [MySqlFact]
+    public async Task A_limit_in_the_middle_of_many_new_posts_loses_none()
+    {
+        await SetUpAsync();
+        var options = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue;
+        for (var i = 1; i <= 10; i++) _telegram.Channel.Add(new(i, null, null, "chat"));
+        var id = await AddAsync();
+        await SyncAsync(id);
+        for (var i = 11; i <= 460; i++) _telegram.Channel.Add(i is 100 or 300 or 460 ? new(i, $"{i}.ipa", [1, 2, 3]) : new(i, null, null, "chat"));
+
+        _telegram.Asked.Clear();
+        options.MaxReadsPerDay = _host.Services.GetRequiredService<TelegramPace>().Today.Reads + 2;
+        await SyncAsync(id);
+        Assert.Equal([0, 361], _telegram.Asked);
+
+        // The rest of them, and then whatever was posted in the meantime.
+        _telegram.Channel.Add(new(461, "461.ipa", [1, 2, 3]));
+        _telegram.Asked.Clear();
+        options.MaxReadsPerDay = 0;
+        await SyncAsync(id);
+        Assert.Equal([261, 161, 61, 11, 0, 461], _telegram.Asked);
+        var page = await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(4, page.GetProperty("channels").EnumerateArray().Single().GetProperty("files").GetInt32());
+
+        _telegram.Asked.Clear();
+        await SyncAsync(id);
+        Assert.Equal([0], _telegram.Asked);
+    }
+
+    [MySqlFact]
     public async Task There_is_a_pause_between_copies()
     {
         await SetUpAsync();
