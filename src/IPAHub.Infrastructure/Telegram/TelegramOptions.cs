@@ -14,6 +14,8 @@ public sealed class TelegramOptions
     public int ScanMinutes { get; set; } = 15;
     /// <summary>Highest versions of an app that are kept, whatever was posted last; older copies are deleted.</summary>
     public int KeepVersions { get; set; } = 3;
+    /// <summary>Newest files of a channel waiting for approval whose details are read and looked up again; 0: all.</summary>
+    public int FilesBeforeApproval { get; set; } = 200;
     /// <summary>How long to pause between posts, files read and files copied (<see cref="TelegramPaces"/>).</summary>
     public string Pace { get; set; } = TelegramPaces.Smart;
     /// <summary>The pause the pace Smart begins with, in seconds, until it has learned another.</summary>

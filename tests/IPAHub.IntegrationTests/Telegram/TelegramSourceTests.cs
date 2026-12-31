@@ -423,6 +423,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
     public async Task A_big_channel_is_read_to_the_end_first_and_then_looked_up_again_in_parts()
     {
         await SetUpAsync();
+        _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue.FilesBeforeApproval = 0;
         for (var i = 1; i <= 2250; i++) _telegram.Channel.Add(new(i, $"{i}.ipa", BitConverter.GetBytes(i)));
         var id = await AddAsync();
         await SyncAsync(id);
@@ -521,6 +522,27 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         _telegram.Asked.Clear();
         await SyncAsync(id);
         Assert.Equal([0], _telegram.Asked);
+    }
+
+    [MySqlFact]
+    public async Task Before_approval_only_the_newest_files_are_read()
+    {
+        await SetUpAsync();
+        var options = _host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<TelegramOptions>>().CurrentValue;
+        options.FilesBeforeApproval = 2;
+        for (var i = 1; i <= 4; i++) _telegram.Channel.Add(new(i, $"{i}.ipa", Ipa($"com.example.a{i}", "A", "1.0")));
+        var id = await AddAsync();
+        await SyncAsync(id);
+        await SyncAsync(id);
+        Assert.Equal(["4", "3"], await ReadAsync());
+        Assert.Equal([3], _telegram.Rechecked);
+
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        Assert.Equal(["4", "3", "2", "1"], await ReadAsync());
+
+        async Task<string[]> ReadAsync() => (await (await _owner.Get($"/telegram/channels/{id}/files")).JsonAsync(HttpStatusCode.OK)).EnumerateArray()
+            .Where(f => f.GetProperty("state").GetString() != "waiting").Select(f => f.GetProperty("messageId").GetInt32().ToString()).ToArray();
     }
 
     [MySqlFact]

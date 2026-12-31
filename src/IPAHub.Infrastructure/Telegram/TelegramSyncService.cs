@@ -267,7 +267,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     {
         var any = false;
         var sourceId = channel.SourceId;
-        var chunks = (await store.FilesAsync(sourceId, ct)).Where(f => f.RemovedAt is null && f.MessageId > channel.RecheckedId).Select(f => f.MessageId).Distinct().Order().Chunk(100).ToList();
+        var chunks = Judged([channel], await store.FilesAsync(sourceId, ct)).Where(f => f.RemovedAt is null && f.MessageId > channel.RecheckedId).Select(f => f.MessageId).Distinct().Order().Chunk(100).ToList();
         for (var i = 0; i < chunks.Count; i++)
         {
             if (i == PagesPerScan || watch.Elapsed > Budget || !pace.MayRead(options.CurrentValue)) return any;
@@ -345,9 +345,20 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     {
         var open = channels.Where(c => c.MayScan && !Unavailable(c)).Select(c => c.SourceId).ToHashSet();
         var may = pace.MayRead(options.CurrentValue);
-        return (await store.FilesAsync(null, ct))
+        return Judged(channels, await store.FilesAsync(null, ct))
             .Where(f => (may || f.LinkUrl is not null) && f.RemovedAt is null && f.ReadState == TelegramReadStates.Found && open.Contains(f.SourceId) && (f.RetryAt is null || f.RetryAt <= Now()))
             .Take(ReadsPerRun).ToList();
+    }
+
+    /// <summary>Without the older files of channels that wait for approval: the newest are enough to judge one by, and each file costs the
+    /// account requests. <paramref name="files"/> are newest first.</summary>
+    private IEnumerable<TelegramFileRow> Judged(IReadOnlyList<TelegramChannelRow> channels, IReadOnlyList<TelegramFileRow> files)
+    {
+        var most = options.CurrentValue.FilesBeforeApproval;
+        if (most <= 0) return files;
+        var pending = channels.Where(c => c.Status == SourceStatus.PendingApproval).Select(c => c.SourceId).ToHashSet();
+        var seen = new Dictionary<long, int>();
+        return files.Where(f => !pending.Contains(f.SourceId) || (f.RemovedAt is null && (seen[f.SourceId] = seen.GetValueOrDefault(f.SourceId) + 1) <= most));
     }
 
     private static bool Unavailable(TelegramChannelRow c) => c.ErrorCode is { } code && (code == NotJoined || PermanentErrors.Contains(code));
