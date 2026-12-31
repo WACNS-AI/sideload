@@ -39,8 +39,8 @@ Each setting is marked one of two ways:
 
 | Marking | Meaning |
 |---|---|
-| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 87 settings work this way. |
-| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (six) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
+| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 101 settings work this way. |
+| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (23) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
 
 While at least one saved "after restart" value is not yet in use, the page shows a **Restart pending** badge on
 those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-and-restart-sideload-now)).
@@ -268,7 +268,7 @@ after value, the source, the version, the user and the reason.
 
 ## 5.4 Reference: every setting on the page
 
-87 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
+101 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
 built-in defaults (the shipped configuration file uses the same values). Byte sizes use 1 MiB = 1,048,576 bytes.
 
 Lists (**Auto-approved hosts**): separate items with commas, semicolons, spaces or line breaks; empty items and
@@ -394,7 +394,7 @@ proxy only the attempts and rest settings matter, for GitHub tokens.
 | Checks at once | `Proxies:CheckParallel` | 10 | 1 to 50 | Live | Proxy checks running at the same time. |
 | Most proxies in the list | `Proxies:MaxProxies` | 50 | 1 to 1,000 | Live | Most proxies stored. An import stops checking once the list is full. |
 
-#### Telegram (9)
+#### Telegram (23)
 
 The account, the Cloudflare bucket and the channels are managed on the **Telegram** page ([section 4](04-operations.md#telegram)).
 
@@ -404,8 +404,22 @@ The account, the Cloudflare bucket and the channels are managed on the **Telegra
 | Time between looks at a channel (minutes) | `Telegram:ScanMinutes` | 15 | 5 to 1,440 | Live | Minutes between two looks at the same channel. |
 | Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Highest versions of each app whose uploaded files are stored, whatever was posted last. Older copies are deleted. |
 | Reading and copying speed | `Telegram:Pace` | Smart | Smart, Fixed, Rapid | Live | How long Sideload pauses between two steps in Telegram. See [section 4](04-operations.md#speed). |
+| Smart: first pause (seconds) | `Telegram:SmartStartSeconds` | 3 | 1 to 120 | Live | The pause between two steps until Smart has learned another. |
 | Smart: smallest pause (seconds) | `Telegram:SmartMinSeconds` | 1 | 1 to 60 | Live | Smart does not go faster than this. |
+| Smart: longest pause (seconds) | `Telegram:SmartMaxSeconds` | 120 | 60 to 600 | Live | Smart does not go slower than this. |
+| Smart: steps before going faster | `Telegram:SmartCalmSteps` | 20 | 5 to 1,000 | Live | Steps in a row without a wait before the pause gets shorter. |
+| Smart: how much faster (%) | `Telegram:SmartFasterPercent` | 25 | 5 to 75 | Live | How much shorter the pause gets after those steps. |
+| Smart: how much slower (%) | `Telegram:SmartSlowerPercent` | 100 | 10 to 400 | Live | How much longer the pause gets when Telegram asks to wait. 100 doubles it. |
+| Smart: remember the safe speed | `Telegram:SmartRemember` | On | On, Off | Live | Smart stays slower than the speed at which Telegram asked to wait, also after a restart. |
+| Smart: distance from the unsafe speed (%) | `Telegram:SmartMarginPercent` | 25 | 0 to 200 | Live | How much longer than the pause that led to a wait the pause stays. |
+| Smart: try faster again after (days) | `Telegram:SmartForgetDays` | 7 | 0 to 365 | Live | Days without a wait after which Smart may go faster than the remembered safe speed. 0 is never. |
 | Fixed: pause (seconds) | `Telegram:PauseSeconds` | 3 | 1 to 60 | Live | Used only when the speed is Fixed. |
+| Most reading steps per day | `Telegram:MaxReadsPerDay` | 5,000 | 0 to 100,000 | Live | A step reads 100 posts or the details of one file. A big channel is then spread over several days. The last tenth is kept for new posts. The day starts at midnight UTC. 0 is no limit. |
+| Most files copied per day | `Telegram:MaxCopiesPerDay` | 300 | 0 to 10,000 | Live | Files copied to Telegram or Cloudflare. The day starts at midnight UTC. 0 is no limit. |
+| Rest after this many waits | `Telegram:RestAfterWaits` | 3 | 0 to 100 | Live | When Telegram asks to wait this often within the time below, Sideload stops reading and copying for some hours. Downloads go on. 0 turns this off. |
+| Rest: time in which waits count (minutes) | `Telegram:RestWindowMinutes` | 30 | 5 to 1,440 | Live | Waits further apart than this do not lead to a rest. |
+| Rest: length (hours) | `Telegram:RestHours` | 6 | 1 to 168 | Live | How long Sideload rests. An owner can end it early on the Telegram page. |
+| Rest: alert me | `Telegram:AlertOnRest` | On | On, Off | Live | A rest opens an incident, which is sent to the notification channels. |
 | Largest file (MB) | `Telegram:MaxFileMegabytes` | 2,048 | 10 to 4,096 | Live | Larger files are not copied. |
 | Downloads at once | `Telegram:MaxDownloads` | 8 | 1 to 100 | Live | Most files streamed from Telegram at the same time. One visitor gets at most half of them. |
 | Most space in Cloudflare (GB) | `Telegram:MaxCloudGigabytes` | 100 | 1 to 10,000 | Live | Nothing more is copied to Cloudflare beyond it, so it also caps the bill. |

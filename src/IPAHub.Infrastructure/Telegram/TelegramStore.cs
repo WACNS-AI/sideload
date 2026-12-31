@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Dapper;
 using IPAHub.Application.Ports;
 using IPAHub.Domain;
@@ -34,9 +35,14 @@ public sealed class TelegramChannelRow
     public string? About { get; set; }
     public int NewestId { get; set; }
     public int OldestId { get; set; }
+    /// <summary>New posts that a look did not finish: read are NewBefore to NewTop, not yet those between NewestId and NewBefore. 0: none.</summary>
+    public int NewBefore { get; set; }
+    public int NewTop { get; set; }
     public bool Complete { get; set; }
     public DateTime? ScannedAt { get; set; }
     public DateTime? RecheckedAt { get; set; }
+    /// <summary>How far the pass over the known posts has come, or 0.</summary>
+    public int RecheckedId { get; set; }
     public DateTime? TriedAt { get; set; }
     public string? ErrorCode { get; set; }
     public string? ErrorMessage { get; set; }
@@ -88,10 +94,29 @@ public sealed class TelegramStore(Db db)
         await using var c = await db.OpenAsync(ct);
         return (await c.QueryAsync<TelegramChannelRow>(new CommandDefinition("""
             SELECT s.Id AS SourceId, s.CanonicalUrl, s.Status, s.TrustState, s.RightsState, t.ChannelId, t.Title, t.Storage, t.About, COALESCE(t.NewestId, 0) AS NewestId,
-              COALESCE(t.OldestId, 0) AS OldestId, COALESCE(t.Complete, 0) AS Complete, t.ScannedAt, t.RecheckedAt, t.TriedAt, t.ErrorCode, t.ErrorMessage
+              COALESCE(t.OldestId, 0) AS OldestId, COALESCE(t.Complete, 0) AS Complete, t.ScannedAt, t.RecheckedAt, COALESCE(t.RecheckedId, 0) AS RecheckedId, COALESCE(t.NewBefore, 0) AS NewBefore, COALESCE(t.NewTop, 0) AS NewTop, t.TriedAt, t.ErrorCode, t.ErrorMessage
             FROM Sources s LEFT JOIN TelegramChannels t ON t.SourceId = s.Id
             WHERE s.Format = @format ORDER BY s.Id
             """, new { format = nameof(SourceFormat.Telegram) }, cancellationToken: ct))).ToList();
+    }
+
+    /// <summary>Gives the pace what was stored about it, once after a start.</summary>
+    public async Task LoadPaceAsync(TelegramPace pace, CancellationToken ct)
+    {
+        if (pace.Loaded) return;
+        await using var c = await db.OpenAsync(ct);
+        var json = await c.ExecuteScalarAsync<string?>(new CommandDefinition("SELECT State FROM TelegramPace WHERE Id = 1", cancellationToken: ct));
+        if (!pace.Loaded) pace.Restore(json is null ? null : JsonSerializer.Deserialize<TelegramPaceState>(json));
+    }
+
+    public async Task SavePaceAsync(TelegramPace pace, DateTimeOffset now, CancellationToken ct)
+    {
+        var state = pace.State;
+        await using var c = await db.OpenAsync(ct);
+        await c.ExecuteAsync(new CommandDefinition("""
+            INSERT INTO TelegramPace (Id, State, RestUntil, UpdatedAt) VALUES (1, @json, @rest, @now)
+            ON DUPLICATE KEY UPDATE State = @json, RestUntil = @rest, UpdatedAt = @now
+            """, new { json = JsonSerializer.Serialize(state), rest = state.RestUntil?.UtcDateTime, now = now.UtcDateTime }, cancellationToken: ct));
     }
 
     /// <summary>The files of one source, or of all, that are still in their channel or still stored.</summary>

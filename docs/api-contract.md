@@ -345,6 +345,7 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/telegram/sign-in | admin.owner | StartTelegramSignInRequest `{ apiId, apiHash, phone, reason }` → TelegramSignInDto `{ next }`: `code`, `password` or `done`; 400 when Telegram refuses |
 | POST | /admin/telegram/sign-in/continue | admin.owner | ContinueTelegramSignInRequest `{ value }` → TelegramSignInDto; the same `next` again means the value was wrong; 409 when no sign-in is open (10 minutes) |
 | DELETE | /admin/telegram/sign-in | admin.owner | → 204; gives up an unfinished sign-in |
+| POST | /admin/telegram/resume | admin.owner | ResumeTelegramRequest `{ reason }` → 204; ends the rest after repeated waits; 409 when there is none |
 | GET | /admin/telegram/account/phone | admin.owner | TelegramPhoneDto `{ phone }`, the full number; the page itself has only `phoneHint`, such as `+973 •••• 78`; 404 when not known |
 | DELETE | /admin/telegram/account | admin.owner | `reason` query parameter → TelegramSignedOutDto; 404 when none |
 | GET | /admin/telegram/private-channels | admin.owner | TelegramPrivateChannelDto[] `{ url, title, protected, sourceId }`: the private channels the account has joined; add one with POST /admin/sources and its `url` (`https://t.me/c/{id}`); 409 when Telegram cannot be asked |
@@ -396,7 +397,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | SettingValues | SettingDto.Value | `(hidden)` for secret-looking keys (containing secret, token, password, apikey, api_key, webhook, or ending in `key`) |
 
 Incident kinds are produced by the operations checks and are informational: `source_failing`, `publication_stale`,
-`disk_usage`, `dead_jobs`, `backup_stale`.
+`disk_usage`, `dead_jobs`, `backup_stale`, `telegram_rest`.
 
 ### Publication rollback and pin
 

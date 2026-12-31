@@ -51,8 +51,13 @@ explicit permission and administrator approval.
   (one visitor at most half of them), 100 GB in Cloudflare.
 - **Speed** (`Telegram:Pace`) of reading and copying. `Smart` pauses 3 seconds between two steps, takes a quarter off after 20
   steps without trouble, down to a set minimum (1 second), and doubles the pause up to 2 minutes when Telegram asks the account
-  to wait. Going below the pause at which it last asked takes ten times as many steps. `Fixed` and `Rapid` are the owner's
+  to wait. It then stays a quarter above the pause that led to the wait for 7 days. `Fixed` and `Rapid` are the owner's
   choice. Telegram does not publish its limits, so the numbers are a guess; its waits are kept at every speed.
+- **Limits of the account**, at every speed: 5,000 reading steps and 300 copies a day, and a rest of 6 hours after 3 waits
+  within 30 minutes, which opens an incident. Streamed downloads go on. All these numbers are settings. What was learned and
+  used is kept in `TelegramPace`, one row, so a restart does not start over.
+- Known posts are looked up again in parts of 2,000 per look, and only once the whole channel has been read: doing all of a
+  big channel at once held up everything else.
 - A look at a channel keeps its place after every page of older posts, so a wait does not make it start over.
 - A channel's approval is tied to Telegram's channel ID. If its name passes to another channel, the source fails.
 - The Telegram session, the storage channel and the R2 keys are stored in `IntegrationSecrets`, encrypted with Data Protection,

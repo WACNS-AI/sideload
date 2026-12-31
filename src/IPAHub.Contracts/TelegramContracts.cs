@@ -73,9 +73,11 @@ public sealed record TelegramChannelDto(long SourceId, string Url, string? Title
 
 /// <summary>GET /telegram. <c>Storage</c> is the setting for all channels. A file kept in both places counts in both.
 /// <c>PauseSeconds</c> is the pause between two steps now, <c>Waits</c> how often Telegram asked for a wait
-/// in the last 24 hours, counted since the last restart.</summary>
+/// in the last 24 hours. <c>SafePauseSeconds</c>: the pause Smart does not go below since Telegram asked to wait. A day starts at midnight
+/// UTC; a most of 0 is no limit. <c>RestUntil</c>: Telegram asked for too many waits, so reading and copying stops until then.</summary>
 public sealed record TelegramPageDto(TelegramAccountDto? Account, string Storage, int TelegramFiles, long TelegramBytes, int ActiveDownloads, int MaxDownloads,
     TelegramCloudDto? Cloud, int CloudFiles, long CloudBytes, long MaxCloudBytes, string Pace, double PauseSeconds, int Waits,
+    double? SafePauseSeconds, int ReadsToday, int MaxReadsPerDay, int CopiesToday, int MaxCopiesPerDay, DateTimeOffset? RestUntil,
     IReadOnlyList<TelegramChannelDto> Channels);
 
 /// <summary>A file of a channel. <c>Error</c> is the last problem with it.</summary>
@@ -107,6 +109,9 @@ public sealed record SaveTelegramCloudRequest(string AccountId, string Bucket, s
     /// <summary>Never prints the keys.</summary>
     public override string ToString() => nameof(SaveTelegramCloudRequest);
 }
+
+/// <summary>POST /telegram/resume (Owner): ends the rest.</summary>
+public sealed record ResumeTelegramRequest(string Reason);
 
 /// <summary>PUT /telegram/channels/{id}/storage (Owner). Null: the channel follows the setting for all channels.</summary>
 public sealed record SetTelegramChannelStorageRequest(string? Storage, string Reason);

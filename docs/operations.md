@@ -120,7 +120,7 @@ Incidents, notifications and metrics (spec §15), in the Operations module (`src
 `src/IPAHub.Infrastructure/Operations`):
 
 - Health evaluation every `Health:IntervalSeconds` (60 s) opens incidents (`source_failing`, `publication_stale`,
-  `disk_usage`, `dead_jobs`, `backup_stale`) and resolves them, with hysteresis: a condition must be seen
+  `disk_usage`, `dead_jobs`, `backup_stale`, `telegram_rest`) and resolves them, with hysteresis: a condition must be seen
   `Health:OpenAfterEvaluations` (2) times in a row to open and be absent `Health:ResolveAfterEvaluations` (3) times in
   a row to resolve, so one slow sample does not page anyone. Thresholds: `Health:SourceFailureThreshold`,
   `Health:PublicationStaleHours`, `Health:BackupMaxAgeHours`. Open incidents are on the admin overview and
