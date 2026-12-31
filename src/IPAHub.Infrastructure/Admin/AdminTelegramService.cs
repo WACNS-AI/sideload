@@ -23,6 +23,9 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
 
     public async Task<TelegramPageDto> GetAsync(CancellationToken ct)
     {
+        await store.LoadPaceAsync(pace, ct);
+        var o = options.CurrentValue;
+        var today = pace.Today;
         var account = await AccountAsync(ct);
         var cloud = await secrets.GetAsync<FileStorageSettings>(IntegrationSecretStore.Cloud, ct);
         // A wait that is over is no news.
@@ -36,7 +39,7 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
             account is null ? null : new TelegramAccountDto(account.Value?.DisplayName ?? "", Hint(account.Value?.Phone), account.Value is not null, account.UpdatedAt, problem?.Message, problem?.PausedUntil, problem is not null && problem.IsWait),
             options.CurrentValue.Storage, files.Count(f => f.InTelegram), files.Where(f => f.InTelegram).Sum(f => f.SizeBytes ?? 0), downloads.Active, options.CurrentValue.MaxDownloads,
             cloud is null ? null : Dto(cloud.Value, cloud.UpdatedAt), files.Count(f => f.InCloud), CloudBytes(files), MaxCloudBytes,
-            options.CurrentValue.Pace, pace.Seconds(options.CurrentValue), pace.Waits, channels);
+            o.Pace, pace.Seconds(o), pace.Waits, pace.SafeSeconds(o), today.Reads, o.MaxReadsPerDay, today.Copies, o.MaxCopiesPerDay, pace.RestUntil(o), channels);
     }
 
     /// <summary>The stored account. One stored without its number gets it from Telegram once; when that fails, the page works without.</summary>
@@ -180,6 +183,14 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
         }
 
         var account = open.SignIn.Account;
+        // Limits are per account. After a sign-out it is not known which one it was, so what was learned is kept.
+        await store.LoadPaceAsync(pace, ct);
+        if (await secrets.GetAsync<TelegramAccount>(IntegrationSecretStore.Telegram, ct) is { Value: { } before } && before.UserId != account.UserId)
+        {
+            pace.Reset();
+            await store.SavePaceAsync(pace, clock.GetUtcNow(), ct);
+        }
+
         await db.InTransactionAsync(async (c, tx) =>
         {
             var now = clock.GetUtcNow();
@@ -386,6 +397,24 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
     }
 
     // ------------------------------------------------------------------ sync
+
+    /// <summary>Ends a rest before its time.</summary>
+    public async Task<AdminResult<bool>> ResumeAsync(ResumeTelegramRequest? req, AdminActor actor, CancellationToken ct)
+    {
+        if (AdminValidation.CheckReason(req?.Reason) is { } reasonError) return AdminResult<bool>.Invalid(reasonError);
+        await store.LoadPaceAsync(pace, ct);
+        if (pace.RestUntil(options.CurrentValue) is not { } until) return AdminResult<bool>.Conflict("Sideload is not resting.");
+        await db.InTransactionAsync(async (c, tx) =>
+        {
+            var now = clock.GetUtcNow();
+            await audit.AuditAsync(c, tx, actor, "telegram.resume", TargetType, null, req!.Reason, new { RestUntil = until }, null, now);
+            await EnqueueAsync(c, tx, now, ct);
+            return 0;
+        }, ct);
+        pace.Resume();
+        await store.SavePaceAsync(pace, clock.GetUtcNow(), ct);
+        return AdminResult<bool>.Ok(true);
+    }
 
     public async Task<bool> SyncNowAsync(CancellationToken ct)
     {

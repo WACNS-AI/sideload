@@ -405,6 +405,7 @@ The kind is shown as a code under the title.
 | `disk_usage` | Warning at 75 %, Major at 85 %, Critical at 95 % | The storage disk is at least 75 % full. At 85 % discovery and download checks pause. At 95 % source fetching and scheduled publication also pause; takedowns still publish. | "Storage disk 87.0% used; discovery and download checks paused" |
 | `dead_jobs` | Warning | At least one job is **Dead**. | "3 background job(s) failed permanently" |
 | `backup_stale` | Major | The last successful backup is older than **Backup overdue after (hours)** (default 36), or no successful backup was ever recorded. | "Last successful backup is 2.1 days old" / "No successful backup recorded" |
+| `telegram_rest` | Major | Telegram asked for a wait several times in a short time, so reading and copying Telegram channels rests. It closes when the rest is over. | "Telegram asked for several waits, so reading and copying rests until 2026-12-31 18:00 UTC" |
 | `database_unavailable` | Critical | The database could not be reached. Messages are sent directly during the outage. The incident is written afterwards, already **Resolved**. | "Database unreachable for 4.5 minutes" |
 
 **Aggregation details.** "Started failing" means the first failed fetch after the source's last success. Sources that have been failing for longer, or whose start is unknown, keep their own incidents. While the aggregate incident is open, a source that starts failing much later gets its own incident (and its own message). A source whose own incident was already open keeps it. The evidence of the aggregate lists the source IDs (up to 200). The limits of 5 sources and 12 hours are set in the server configuration; they are not on the Settings page.
@@ -629,11 +630,18 @@ Telegram limits how fast an account may read and copy, and does not say how fast
 
 | Choice | What happens |
 |---|---|
-| Smart (default) | Starts with 3 seconds. Every 20 steps without trouble it gets a quarter faster, down to **Smart: smallest pause**. When Telegram asks to wait, the pause doubles, up to 2 minutes, and Smart is slow to try the pace that led to it again. |
+| Smart (default) | Starts with 3 seconds. Every 20 steps without trouble it gets a quarter faster, down to **Smart: smallest pause**. When Telegram asks to wait, the pause doubles, up to 2 minutes. Smart then stays a quarter slower than the speed that led to the wait, for 7 days and also after a restart. |
 | Fixed | Always the seconds in **Fixed: pause**. |
 | Rapid | No pause. Good for one small channel; with a large one Telegram is more likely to limit the account. |
 
 When Telegram asks to wait, Sideload always does, at every speed, and then continues by itself where it stopped. The page says **Waiting** and until when. A wait of more than 20 seconds also stops downloads streamed from Telegram for that time.
+
+Two more limits protect the account at every speed. The page shows how much of them is used:
+
+- **A daily limit**: 5,000 reading steps and 300 copied files. A big channel is then spread over several days. The last tenth of the reading steps is kept for new posts. A new day starts at midnight UTC.
+- **A rest**: after 3 waits within 30 minutes Sideload stops reading and copying for 6 hours, and an incident `telegram_rest` tells you ([incidents](#incidents)). Downloads go on. An owner can choose **Continue now** on the page. Audit action `telegram.resume`.
+
+Every number here can be changed in Settings, and each limit can be turned off there.
 
 ### Add a channel
 
@@ -673,6 +681,7 @@ Groups and paid invitations are refused. Visitors see the channel's name and fil
 ### Good to know
 
 - **Take down, do not exclude, when a file must go.** A takedown stops the link at once and deletes the copy within about a minute; an exclusion only hides the listing.
+- A post that was edited or deleted is noticed within about an hour. In a channel with thousands of files it takes longer: each look checks up to 2,000 of them, and starts with that only after the whole channel has been read.
 - An app stays when its original post is deleted. It goes when newer versions replace it, it is taken down, or the channel is put away.
 - Leave the channel "Sideload storage" alone in the Telegram app: deleting a post there deletes the app's file.
 - The limits are in Settings, group Telegram. **Most space in Cloudflare** also caps the bill.
