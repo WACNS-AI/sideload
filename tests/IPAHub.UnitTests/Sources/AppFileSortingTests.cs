@@ -41,6 +41,20 @@ public class AppFileSortingTests
     }
 
     [Fact]
+    public void The_iphone_build_comes_before_one_for_another_device()
+    {
+        var tv = AppDoubts.InPlatforms(["AppleTVOS"]);
+        var facts = new Dictionary<string, AppFileFacts>
+        {
+            ["0/App-tv.ipa"] = Opened("org.example.app", "App", tv), ["0/App-ios.ipa"] = Opened("org.example.app", "App"),
+            ["1/App-tv.ipa"] = Opened("org.example.app", "App", tv), ["2/App-tv.ipa"] = Opened("org.example.app", "App", tv),
+        };
+        // Also when the settings expect the other build, and when the iPhone build of an older release was not opened.
+        var sorted = Sort([File("App-tv.ipa", matches: true), File("App-ios.ipa"), File("App-tv.ipa", 1), File("App-ios.ipa", 1, matches: true), File("App-tv.ipa", 2)], facts);
+        Assert.Equal([AppFileState.SameApp, AppFileState.Listed, AppFileState.SameApp, AppFileState.Listed, AppFileState.Listed], sorted.Select(s => s.State));
+    }
+
+    [Fact]
     public void Editions_that_share_an_app_id_stay_apart_in_every_release()
     {
         var facts = new Dictionary<string, AppFileFacts>

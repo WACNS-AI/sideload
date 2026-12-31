@@ -24,6 +24,8 @@ without a trace. On 2026-12-31 nearly all of 17,324 such sources depended on a n
   the App Store has answered, the app is not listed. An administrator approves or rejects it; the decision always wins.
 - The source's own app is never held for such a sign, because an administrator approved the source. The sign is recorded and shown
   on the page "App files".
+- Of several builds of one app in a release, one that runs on an iPhone or iPad comes before one for another device, whatever
+  `assetPattern` says.
 - A listed file that is held or rejected later is withdrawn at once, without the days a removed listing stays.
 - Editions with the same bundle ID and different names in one release are apart, also for a decision.
 - Every file found has a row in `SourceAppFiles` with its state and the reason, listed or not, also after the project
