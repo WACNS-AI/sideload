@@ -184,6 +184,7 @@ public static partial class ApiDocs
         Add("limit", JsonSchemaType.Integer, $"Most apps to include, 1 to {CustomRepoQuery.MaxLimit}. Default {CustomRepoQuery.MaxLimit}.");
         Add("updatedWithin", JsonSchemaType.Integer, $"Only apps updated in the last N days, 1 to {CustomRepoQuery.MaxUpdatedWithinDays}.");
         Add("minScore", JsonSchemaType.Number, "Lowest quality score, 0 to 100.");
+        Add("sort", JsonSchemaType.String, "Order of the apps: updated (default, most recently updated first), name or score. The limit keeps the most recently updated apps whatever the order.");
         Add("sources", JsonSchemaType.String, $"Source ids separated by commas, at most {CustomRepoQuery.MaxSources}.");
         Add("verified", JsonSchemaType.Boolean, "true: only verified apps from a verified publisher's source.");
     }

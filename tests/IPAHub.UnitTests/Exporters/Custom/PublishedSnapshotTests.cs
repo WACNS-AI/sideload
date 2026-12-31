@@ -180,7 +180,7 @@ public sealed class PublishedSnapshotTests : IDisposable
 
         var current = await service.GetAsync(Q("altstore"), CancellationToken.None);
         Assert.Equal("g2", current.Generation);
-        Assert.Equal(["Bad", "Good"], Names(current));
+        Assert.Equal(["Good", "Bad"], Names(current));
         Assert.Equal(0, _live.Loads); // the live catalog is not read at all
 
         _store.Activate("g1"); // operator rolls back to escape "Bad"
@@ -217,7 +217,7 @@ public sealed class PublishedSnapshotTests : IDisposable
         using var __ = cache;
 
         var e = await service.GetAsync(Q("altstore"), CancellationToken.None);
-        Assert.Equal(["Live", "Published"], Names(e));
+        Assert.Equal(["Published", "Live"], Names(e));
         Assert.Equal(1, _live.Loads);
 
         // The next generation stores its snapshot: output follows it and the live snapshot is released.

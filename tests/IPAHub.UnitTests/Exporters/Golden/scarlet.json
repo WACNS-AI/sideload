@@ -44,19 +44,19 @@
   ],
   "Other": [
     {
-      "name": "No Icon Tool",
-      "version": "0.9",
-      "down": "https://dl.example.com/noicon.ipa",
-      "category": "Utilities",
-      "bundleID": "com.example.noicon"
-    },
-    {
       "name": "YouTube",
       "version": "19.45.4",
       "down": "https://dl.example.com/yt-19.45.4.ipa",
       "category": "Apps",
       "bundleID": "com.google.ios.youtube",
       "icon": "https://cdn.example.com/yt.png"
+    },
+    {
+      "name": "No Icon Tool",
+      "version": "0.9",
+      "down": "https://dl.example.com/noicon.ipa",
+      "category": "Utilities",
+      "bundleID": "com.example.noicon"
     }
   ]
 }

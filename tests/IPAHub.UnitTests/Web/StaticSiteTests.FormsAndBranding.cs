@@ -73,6 +73,16 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
+    public void Builder_offers_every_sort_the_server_knows_with_the_default_first()
+    {
+        var offered = SelectOptionValues(Page("builder"), "b-sort").ToList();
+        Assert.Equal("", offered[0]); // the default: most recently updated, not written into the URL
+        Assert.Equal(CustomRepoQueryParser.SortNames.Where(n => n != "updated").Order(StringComparer.Ordinal), offered.Skip(1).Order(StringComparer.Ordinal));
+        foreach (var sort in offered.Skip(1))
+            Assert.True(CustomRepoQueryParser.Parse("altstore", new Dictionary<string, Microsoft.Extensions.Primitives.StringValues> { ["sort"] = sort }).IsValid, sort);
+    }
+
+    [Fact]
     public void Builder_never_offers_a_url_beyond_the_limits()
     {
         var js = Script("js/pages/builder.js");

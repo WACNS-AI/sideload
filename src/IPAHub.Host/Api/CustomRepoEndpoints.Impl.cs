@@ -8,7 +8,7 @@ using Microsoft.Net.Http.Headers;
 namespace IPAHub.Host.Api;
 
 /// <summary>
-/// GET /custom/{installer}.json?categories=&amp;limit=&amp;updatedWithin=&amp;minScore=&amp;sources=&amp;verified= and the
+/// GET /custom/{installer}.json?categories=&amp;limit=&amp;updatedWithin=&amp;minScore=&amp;sort=&amp;sources=&amp;verified= and the
 /// same filters in the path, GET /custom/{installer}/categories=games_limit=100.json (spec §11). The path form is the
 /// canonical URL (written as sourceURL and sent in a Link rel="canonical" header): AltStore and SideStore identify a
 /// source by its URL without the query string, so only the path form keeps two custom repositories apart there.

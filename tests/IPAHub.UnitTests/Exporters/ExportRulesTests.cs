@@ -202,10 +202,10 @@ public sealed class ExportRulesTests
 
         var recent = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, UpdatedWithinDays = 7 }.Apply(snapshot);
         // Shared's remaining build is 20 days old; Undated's remaining build has no known date.
-        Assert.Equal(["Fresh", "Own Undated"], recent.Select(a => a.Name));
+        Assert.Equal(["Own Undated", "Fresh"], recent.Select(a => a.Name));
 
         var top = new ExportFilter { Key = "c", SourceIds = new HashSet<long> { 2 }, Limit = 3 }.Apply(snapshot);
-        Assert.Equal(["Fresh", "Own Undated", "Shared"], top.Select(a => a.Name)); // unknown recency ranks last
+        Assert.Equal(["Own Undated", "Fresh", "Shared"], top.Select(a => a.Name)); // unknown recency ranks last
 
         Assert.Equal(now.AddDays(-20), ExportFilter.Recency(shared with { Versions = [shared.Versions[1]] }, versionsRemoved: true));
         Assert.Null(ExportFilter.Recency(undated with { Versions = [undated.Versions[1]] }, versionsRemoved: true));

@@ -82,6 +82,8 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
         await Dom.WaitForQueryAsync(s.Page, q => q["minScore"] == "60", "minScore=60 in the address bar");
         await s.Page.Locator("#b-limit").FillAsync("25");
         await Dom.WaitForQueryAsync(s.Page, q => q["limit"] == "25", "limit=25 in the address bar");
+        await s.Page.Locator("#b-sort").SelectOptionAsync("name");
+        await Dom.WaitForQueryAsync(s.Page, q => q["sort"] == "name", "sort=name in the address bar");
         await s.Page.Locator("#b-installer").SelectOptionAsync("livecontainer");
         await Dom.WaitForQueryAsync(s.Page, q => q["installer"] == "livecontainer", "installer=livecontainer in the address bar");
         await Dom.ToggleWithKeyboardAsync(s.Page.Locator($"#source-options input[name=sources][value=\"{b.Id}\"]"));
@@ -89,14 +91,14 @@ public sealed class BuilderDeepLinkTests(BrowserFixture browser)
 
         // Everything is in the feed URL, in the server's canonical order, and still on the same history entry.
         await Assertions.Expect(s.Page.Locator("input#custom-url")).ToHaveValueAsync(
-            $"{LiveSite.Origin}/custom/livecontainer/limit=25_minScore=60_sources={a.Id}_updatedWithin=30_verified=true.json");
+            $"{LiveSite.Origin}/custom/livecontainer/limit=25_minScore=60_sort=name_sources={a.Id}_updatedWithin=30_verified=true.json");
         Assert.Equal(history, await Dom.HistoryLengthAsync(s.Page));
 
         // Unchecking and resetting take things out of the URL again (defaults are not written).
         await s.Page.Locator("#b-verified").UncheckAsync();
         await Dom.WaitForQueryAsync(s.Page, q => q["verified"] is null, "verified gone from the address bar");
         await s.Page.Locator("button#reset-builder").ClickAsync();
-        await Dom.WaitForQueryAsync(s.Page, q => q["sources"] is null && q["limit"] is null && q["updatedWithin"] is null && q["minScore"] is null && q["categories"] is null,
+        await Dom.WaitForQueryAsync(s.Page, q => q["sources"] is null && q["limit"] is null && q["updatedWithin"] is null && q["minScore"] is null && q["categories"] is null && q["sort"] is null,
             "no filter left in the address bar after Reset");
         Assert.Equal(0, await s.Page.Locator("#source-options input[name=sources]:checked").CountAsync());
         var installer = await s.Page.Locator("#b-installer").InputValueAsync();

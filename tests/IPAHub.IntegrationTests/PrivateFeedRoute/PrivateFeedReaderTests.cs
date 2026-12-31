@@ -1,3 +1,4 @@
+using IPAHub.Application.Normalization;
 using IPAHub.Application.Publication;
 using IPAHub.Domain;
 using IPAHub.Infrastructure.Persistence;
@@ -17,6 +18,21 @@ public sealed class PrivateFeedReaderTests(MySqlFixture db) : IClassFixture<MySq
 
     private PrivateFeedReader Reader(int maxVersions = 25) =>
         new(db.Db, Options.Create(new CatalogOptions { MaxVersionsPerListing = maxVersions }));
+
+    [MySqlFact]
+    public async Task The_most_recently_updated_listings_come_first_like_in_the_public_feeds()
+    {
+        var seed = new PrivateFeedSeed(db);
+        var m = PrivateFeedSeed.Marker();
+        var unlisted = await seed.SourceAsync("Unlisted " + m, SourceVisibility.Unlisted);
+        NormalizedListing Listing(string key, string name, DateTimeOffset released) =>
+            PrivateFeedSeed.Listing($"com.{m}.{key}", name, "priv",
+                PrivateFeedSeed.Version($"com.{m}.{key}", "1.0", "priv", released, "14.0", 1, ShaPrivate, "notes"));
+        await seed.ObserveAsync(unlisted, Listing("a", "Alpha", Jan), Listing("b", "Mike", Feb), Listing("c", "Zulu", Feb.AddDays(1)));
+
+        var catalog = await Reader().LoadAsync(unlisted, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Equal(["Zulu", "Mike", "Alpha"], catalog!.Snapshot.Apps.Select(a => a.Name));
+    }
 
     [MySqlFact]
     public async Task Only_the_sources_own_listings_with_its_own_stated_values_in_both_observation_orders()

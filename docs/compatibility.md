@@ -23,6 +23,14 @@ A repository that imports cleanly says nothing about whether the apps it lists r
 Every format writes the variant label into the name (`YouTube (uYou+)`), so distinct mods of one bundle ID stay
 distinguishable in installers that keep them all (`ExportJson.DisplayName`).
 
+## Order of the listings
+
+Every file, custom repository and private feed lists the most recently updated apps first
+(`ExportOrder.MostRecentFirst`): by the date of the latest version (its release date, else the date we first saw it),
+then by ids. Installers show a feed in file order, and LiveContainer's code ([`LCAltStoreSourcesView.swift`][lc], read 2026-12-31, not
+tested on a device) shows only the first 50 listings of a source and reaches the rest through its search, so the start of the file is what people see. Scarlet's order applies within each
+section. Only custom repositories can ask for another order (`sort`).
+
 ## Format notes
 
 ### AltStore (base of SideStore, LiveContainer, Feather, KSign)
@@ -45,7 +53,7 @@ each app, and `date`, `downloadURL` and `size` on each version. A missing requir
   entirely. Dates are never invented.
 - The repository's own icon is `Publication:IconUrl`. When that is empty it is the Sideload logo,
   `{Publication:BaseUrl}/img/logo-512.png` (`src/IPAHub.Host/wwwroot/img/logo-512.png`, a square PNG drawn from
-  `logo.svg`), or, in the private feed of one source, the icon of the first listing that has one (every format that has
+  `logo.svg`), or, in the private feed of one source, the icon of the first listing by name that has one (every format that has
   a repository icon field).
 - An app with no icon gets the configured repository icon (`Publication:IconUrl`) as a placeholder. When no repository icon is
   configured, it gets `{Publication:BaseUrl}/img/app-placeholder.png` instead, so the listing is not dropped. That file
@@ -119,13 +127,17 @@ no data for them: `appstore`, `contact`, `debs`, `enableBackup`.
 
 ## Custom repositories
 
-`GET /custom/{installer}.json?categories=games,apps&limit=1000&updatedWithin=30&minScore=70&sources=1,2&verified=true`
+`GET /custom/{installer}.json?categories=games,apps&limit=1000&updatedWithin=30&minScore=70&sort=name&sources=1,2&verified=true`
 
 - `installer` must be one of `altstore`, `sidestore`, `livecontainer`, `feather`, `esign`, `ksign` or `scarlet`.
   Anything else returns 404.
 - `categories`: comma-separated category slugs (`games`, `apps`, `emulators`, `utilities`, `developer-tools`,
   `unknown`).
-- `limit`: 1 to 1000, default 1000. When the limit applies, the most recently updated listings are kept.
+- `limit`: 1 to 1000, default 1000. When the limit applies, the most recently updated listings are kept, whatever
+  `sort` is.
+- `sort`: the order of the listings. `updated` (default) is most recently updated first; `name` is letters, then
+  digits, then symbols, ignoring case; `score` is highest source quality first, unknown last. Equal names or scores
+  stay most recently updated first.
 - `updatedWithin`: 1 to 365 days, counted from the time the output is built.
 - `minScore`: 0 to 100.
 - `sources`: up to 50 source ids.
@@ -158,9 +170,9 @@ How outputs are built and cached:
 
 - `{filters}` carries the same names, values and rules as the query form, as `name=value` pairs separated by `_`.
   `installer` follows the same rule as above.
-- The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sources`, `updatedWithin`,
-  `verified`. Lists are sorted and de-duplicated, `limit` is always written (1000 by default), `verified` is written
-  only when true, and `minScore` has at most 3 decimals (`CustomRepoQuery.CanonicalPath`). It uses only letters,
+- The canonical spelling writes the names in the order `categories`, `limit`, `minScore`, `sort`, `sources`,
+  `updatedWithin`, `verified`. Lists are sorted and de-duplicated, `limit` is always written (1000 by default), `verified` is written
+  only when true, `sort` only when it is not `updated`, and `minScore` has at most 3 decimals (`CustomRepoQuery.CanonicalPath`). It uses only letters,
   digits and `-._,=`, so nothing in it needs percent-encoding.
 - A query string on a path-form URL returns 400 ("This URL has its filters in the path; remove the query string.").
 - Both forms name the canonical path-form URL in a `Link: <…>; rel="canonical"` response header, for every format.

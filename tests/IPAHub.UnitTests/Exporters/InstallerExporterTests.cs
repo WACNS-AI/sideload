@@ -166,7 +166,7 @@ public class InstallerExporterTests
         var youtube = root.GetProperty("apps").EnumerateArray()
             .Where(a => a.GetProperty("bundleIdentifier").GetString() == "com.google.ios.youtube")
             .Select(a => a.GetProperty("name").GetString()).ToList();
-        Assert.Equal(["YouTube", "YouTube (uYou+)"], youtube);
+        Assert.Equal(["YouTube (uYou+)", "YouTube"], youtube);
     }
 
     [Fact]
@@ -297,6 +297,8 @@ public class InstallerExporterTests
 
         var ownIcon = ExportFixtures.IdentityWithoutIcon with { IconFromListings = true };
         Assert.Equal("https://cdn.example.com/delta.png", Icon(apps, ownIcon));
+        // The order of the feed (most recently updated first) does not decide the icon, so an app update never changes it.
+        Assert.Equal("https://cdn.example.com/delta.png", Icon(apps.Reverse().ToList(), ownIcon));
         Assert.Null(Icon([noIcon], ownIcon));
         Assert.Equal(ExportFixtures.Identity.IconUrl, Icon(apps, ExportFixtures.Identity with { IconFromListings = true }));
     }
@@ -362,7 +364,7 @@ public class InstallerExporterTests
         Assert.Equal(["Pixel Quest"], Names(root, "Games"));
         Assert.Equal(["Delta"], Names(root, "Emulators"));
         Assert.Equal(["YouTube (uYou+)"], Names(root, "Tweaked"));
-        Assert.Equal(["No Icon Tool", "YouTube"], Names(root, "Other"));
+        Assert.Equal(["YouTube", "No Icon Tool"], Names(root, "Other"));
         Assert.All(ScarletExporter.Sections, s => Assert.Contains(s, new[] { "Games", "Emulators", "Tweaked", "Other" }));
     }
 

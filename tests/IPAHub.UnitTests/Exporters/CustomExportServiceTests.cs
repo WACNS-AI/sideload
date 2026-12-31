@@ -231,7 +231,10 @@ public sealed class CustomExportServiceTests : IDisposable
     {
         var e = await _service.GetAsync(Q("livecontainer", "limit=2"), CancellationToken.None);
         var names = Json(e).GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("name").GetString()).ToList();
-        Assert.Equal(["Delta", "YouTube (uYou+)"], names); // the two most recently updated, then sorted by name
+        Assert.Equal(["YouTube (uYou+)", "Delta"], names); // the two most recently updated, newest first
+
+        var byName = await _service.GetAsync(Q("livecontainer", "limit=2&sort=name"), CancellationToken.None);
+        Assert.Equal(["Delta", "YouTube (uYou+)"], Json(byName).GetProperty("apps").EnumerateArray().Select(a => a.GetProperty("name").GetString()));
     }
 
     [Fact]
@@ -244,7 +247,7 @@ public sealed class CustomExportServiceTests : IDisposable
         var fromTwo = Json(await _service.GetAsync(Q("ksign", "sources=2"), CancellationToken.None)).GetProperty("apps").EnumerateArray()
             .Select(a => a.GetProperty("name").GetString()).ToList();
         // Pixel Quest is listed by sources 1 and 2, but its only published link is source 1's: it is not served from 2.
-        Assert.Equal(["No Icon Tool", "YouTube (uYou+)"], fromTwo);
+        Assert.Equal(["YouTube (uYou+)", "No Icon Tool"], fromTwo);
     }
 
     [Fact]

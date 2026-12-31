@@ -18,7 +18,7 @@ namespace IPAHub.Application.Publication.Exporters;
 public class AltStoreExporter : ICatalogExporter, ISourceUrlExporter, ICountingCatalogExporter, IShapedCatalogExporter
 {
     public virtual string Key => "altstore";
-    public virtual string AdapterVersion => "altstore-export/2";
+    public virtual string AdapterVersion => "altstore-export/3";
 
     public ExportDocumentShape Shape => ExportDocumentShape.SourceWithApps;
 
@@ -327,13 +327,15 @@ public static class ExportJson
 
     /// <summary>The icon of the repository itself: the configured one, otherwise the Sideload logo
     /// (<see cref="LogoIconPath"/>). With <see cref="RepositoryIdentity.IconFromListings"/> (one source's private feed) it
-    /// is that of the first listing that has an icon instead, and null when none has. It never stands in for a listing's
+    /// is that of the first listing by name that has an icon instead (by name, so that an app update does not change the
+    /// feed's icon), and null when none has. It never stands in for a listing's
     /// own missing icon.</summary>
     public static string? RepositoryIcon(RepositoryIdentity identity, IReadOnlyList<ExportApp> apps)
     {
         if (!string.IsNullOrEmpty(identity.IconUrl)) return identity.IconUrl;
         return identity.IconFromListings
-            ? apps.FirstOrDefault(a => !string.IsNullOrEmpty(a.IconUrl))?.IconUrl
+            ? apps.Where(a => !string.IsNullOrEmpty(a.IconUrl)).OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(a => a.ApplicationId).ThenBy(a => a.VariantId).FirstOrDefault()?.IconUrl
             : identity.BaseUrl.TrimEnd('/') + LogoIconPath;
     }
 

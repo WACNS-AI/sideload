@@ -10,8 +10,8 @@ namespace IPAHub.UnitTests.Web;
 /// </summary>
 public sealed partial class StaticSiteTests
 {
-    /// <summary>The asset release token of the unlisted-sources release (builder.js and source.js changed).</summary>
-    private const string UnlistedReleaseAssetToken = "20261231";
+    /// <summary>The asset release token of the current release (last moved for the builder's sort: ui.js and builder.js changed).</summary>
+    private const string CurrentAssetToken = "20270101";
 
     [Fact]
     public void Transparency_page_says_unlisted_sources_exist_and_are_not_shown_publicly()
@@ -53,13 +53,13 @@ public sealed partial class StaticSiteTests
     }
 
     [Fact]
-    public void Public_pages_keep_the_release_token_of_the_unlisted_release()
+    public void Public_pages_all_carry_the_current_release_token()
     {
         foreach (var name in Pages)
         {
             var tokens = Regex.Matches(RawPage(name), @"\s(?:src|href)=""/(?:js|css)/[^""?#]+\?v=(?<v>[^""#]*)""")
                 .Select(m => m.Groups["v"].Value).Distinct(StringComparer.Ordinal).ToList();
-            Assert.Equal(new[] { UnlistedReleaseAssetToken }, tokens);
+            Assert.Equal(new[] { CurrentAssetToken }, tokens);
         }
     }
 }

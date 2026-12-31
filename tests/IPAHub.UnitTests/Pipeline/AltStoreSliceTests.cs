@@ -133,7 +133,7 @@ public class AltStoreSliceTests
 
         Assert.Equal(2, parsed.Entries.Count);
         Assert.Empty(parsed.Issues);
-        Assert.Equal("Beta \"quoted\" <tag>", parsed.Entries[1].Name);
+        Assert.Equal("Beta \"quoted\" <tag>", parsed.Entries[0].Name); // the newer listing is first
         Assert.Equal("https://hub.example.com/repo.altstore.json", doc.RootElement.GetProperty("sourceURL").GetString());
     }
 
