@@ -12,7 +12,7 @@ public sealed class TelegramOptions
     public string Storage { get; set; } = TelegramStorageModes.Telegram;
     /// <summary>Minutes between two looks at the same channel.</summary>
     public int ScanMinutes { get; set; } = 15;
-    /// <summary>Newest versions of an app that are kept; older copies are deleted.</summary>
+    /// <summary>Highest versions of an app that are kept, whatever was posted last; older copies are deleted.</summary>
     public int KeepVersions { get; set; } = 3;
     public int MaxFileMegabytes { get; set; } = 2048;
     /// <summary>Downloads streamed at the same time, for all visitors together.</summary>

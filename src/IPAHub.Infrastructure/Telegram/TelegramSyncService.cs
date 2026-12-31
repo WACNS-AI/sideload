@@ -358,13 +358,15 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
 
     // ------------------------------------------------------------------ copies
 
-    /// <summary>The uploaded files that should be offered now: of approved sources, the newest versions of each app, without a takedown.</summary>
+    /// <summary>The uploaded files that should be offered now: of approved sources, the highest versions of each app, without a takedown.
+    /// The version decides, not the post's date: an old version can be posted late. Of one version and build the newest post counts.</summary>
     internal static HashSet<long> Wanted(IReadOnlyList<TelegramChannelRow> channels, IReadOnlyList<TelegramFileRow> files, IReadOnlySet<long> takenDown, int keep)
     {
         var approved = channels.Where(c => c.MayCopy).Select(c => c.SourceId).ToHashSet();
         return files.Where(f => f.TelegramFileId is not null && f.RemovedAt is null && f.ReadState == TelegramReadStates.Read && approved.Contains(f.SourceId) && !takenDown.Contains(f.Id))
             .GroupBy(f => (f.SourceId, BundleIdentifier.Canonical(f.BundleId!), f.AppName))
-            .SelectMany(g => g.OrderByDescending(f => f.PostedAt).ThenByDescending(f => f.Id).DistinctBy(f => (f.Version, f.Build)).Take(Math.Max(1, keep)))
+            .SelectMany(g => g.OrderByDescending(f => f.Version, VersionOrdering.Instance).ThenByDescending(f => f.Build, VersionOrdering.Instance)
+                .ThenByDescending(f => f.PostedAt).ThenByDescending(f => f.Id).DistinctBy(f => (f.Version, f.Build)).Take(Math.Max(1, keep)))
             .Select(f => f.Id).ToHashSet();
     }
 

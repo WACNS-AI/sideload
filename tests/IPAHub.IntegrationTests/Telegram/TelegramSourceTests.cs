@@ -356,6 +356,25 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
     }
 
     [MySqlFact]
+    public async Task The_highest_versions_are_kept_whatever_was_posted_last()
+    {
+        await SetUpAsync();
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        var post = 0;
+        foreach (var version in new[] { "2.10", "1.0", "2.9", "1.1", "1.2" })
+            _telegram.Channel.Add(new(++post, $"a-{version}.ipa", Ipa("com.example.a", "A", version)));
+        await SyncAsync(id);
+        Assert.Equal(["a-1.2.ipa", "a-2.10.ipa", "a-2.9.ipa"], InTelegram());
+
+        // The same version again replaces the earlier file; a higher one replaces the lowest.
+        _telegram.Channel.Add(new(++post, "again-2.9.ipa", Ipa("com.example.a", "A", "2.9", 10)));
+        _telegram.Channel.Add(new(++post, "a-3.0.ipa", Ipa("com.example.a", "A", "3.0")));
+        await SyncAsync(id);
+        Assert.Equal(["a-2.10.ipa", "a-3.0.ipa", "again-2.9.ipa"], InTelegram());
+    }
+
+    [MySqlFact]
     public async Task The_storage_channel_is_never_a_source()
     {
         await SetUpAsync();

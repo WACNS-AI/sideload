@@ -402,7 +402,7 @@ The account, the Cloudflare bucket and the channels are managed on the **Telegra
 |---|---|---|---|---|---|
 | Where files are kept | `Telegram:Storage` | Telegram | Telegram, Cloudflare, Both | Live | Where the files of approved channels are kept, unless a channel has its own choice. Links stay the same. |
 | Time between looks at a channel (minutes) | `Telegram:ScanMinutes` | 15 | 5 to 1,440 | Live | Minutes between two looks at the same channel. |
-| Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Newest versions of each app whose uploaded files are stored. Older copies are deleted. |
+| Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Highest versions of each app whose uploaded files are stored, whatever was posted last. Older copies are deleted. |
 | Largest file (MB) | `Telegram:MaxFileMegabytes` | 2,048 | 10 to 4,096 | Live | Larger files are not copied. |
 | Downloads at once | `Telegram:MaxDownloads` | 8 | 1 to 100 | Live | Most files streamed from Telegram at the same time. One visitor gets at most half of them. |
 | Most space in Cloudflare (GB) | `Telegram:MaxCloudGigabytes` | 100 | 1 to 10,000 | Live | Nothing more is copied to Cloudflare beyond it, so it also caps the bill. |

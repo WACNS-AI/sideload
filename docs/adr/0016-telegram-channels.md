@@ -47,7 +47,7 @@ explicit permission and administrator approval.
 - **A copy is deleted** at the next run when the listing, app, variant or source is taken down, the source stops meeting the
   rights rule, enough newer versions replaced it, or the publisher replaced the file in the post. Its link is retired first.
   An *exclusion* hides a listing but keeps the copy. **A deleted post does not remove the app.**
-- Limits (settings group Telegram): 15 minutes between looks, 3 versions per app, 2 GB per file, 8 streamed downloads at once
+- Limits (settings group Telegram): 15 minutes between looks, the 3 highest versions per app, 2 GB per file, 8 streamed downloads at once
   (one visitor at most half of them), 100 GB in Cloudflare.
 - A channel's approval is tied to Telegram's channel ID. If its name passes to another channel, the source fails.
 - The Telegram session, the storage channel and the R2 keys are stored in `IntegrationSecrets`, encrypted with Data Protection,
