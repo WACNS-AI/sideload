@@ -27,7 +27,7 @@ and none of them are copied from a real repository.
 
 `AdapterRegistry.Detect` asks every adapter for a confidence score from 0 to 100. It picks the highest score, but
 never one below 50 (`AdapterRegistry.MinConfidence`). When two scores tie, it uses a fixed order: AltStore, ESign,
-Scarlet, GitHubReleases. The order does not depend on DI registration order. An adapter that throws while detecting
+Scarlet, GitHubReleases, GitLabReleases. The order does not depend on DI registration order. An adapter that throws while detecting
 scores 0.
 
 | Document shape | AltStore | ESign | Scarlet | GitHub |
@@ -125,7 +125,26 @@ either: without an `iconUrl` setting, ingestion reads it from the newest app fil
 ([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
 never labelled with a developer unless the settings say so.
 
-### Telegram channels (`TelegramAdapter`, `telegram/1`)
+## GitLab releases (`GitLabReleasesAdapter`, `gitlab-releases/1`)
+
+The input is the response of `GET https://gitlab.com/api/v4/projects/{id}/releases` (an array), or of
+`/releases/{tag}` (one object). A self-hosted GitLab has the same address on its own host. Use the numeric project ID.
+It shares its logic with the GitHub adapter (`ReleaseListAdapter`); only the field names differ.
+
+| Upstream | Parsed |
+|---|---|
+| `upcoming_release: true` | skipped (counted in `drafts_skipped`) |
+| `tag_name` | `VersionRaw` |
+| `released_at`, else `created_at` | `ReleaseDate` |
+| `description` | `Changelog` |
+| first of `assets.links` whose address (`url`, else `direct_asset_url`, else the link's `name`) ends in `.ipa`, is https and matches `assetPattern` if set | `DownloadUrl` |
+| without such a link: a Markdown link in `description` to an `.ipa` upload of the project itself (`/uploads/...`, or `/-/project/{id}/uploads/...` when the source address has the same project ID) | `DownloadUrl` |
+| `_links.self` of the newest listed release | `RawJson` |
+
+GitLab states no size, checksum or prerelease flag, so size and SHA-256 stay unknown and there is no `beta` variant. The
+settings and the icon work as for GitHub releases.
+
+## Telegram channels (`TelegramAdapter`, `telegram/1`)
 
 A channel is not a document on the web. Its sync stores what it finds, and the fetch builds a JSON document of its own from
 that ([ADR 0016](../adr/0016-telegram-channels.md)), which only this adapter reads and detection never matches. Files with
@@ -155,12 +174,12 @@ and key order:
 
 | Key | Admin API accepts | Adapter use |
 |---|---|---|
-| `bundleId` | a valid reverse-DNS bundle identifier | `BundleId`; required by GitHub releases |
+| `bundleId` | a valid reverse-DNS bundle identifier | `BundleId`; required by GitHub and GitLab releases |
 | `name` | text, at most 200 characters, no control characters | `Name`; falls back to the source's registered name |
 | `developer` | text, at most 200 characters, no control characters | `Developer`; never guessed when unset |
 | `subtitle` | text, at most 300 characters, no control characters | `Subtitle` |
 | `description` | text; line breaks and tabs allowed, other control characters not | `Description` |
-| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl`; without it, GitHub releases use the icon in the app file |
+| `iconUrl` | an absolute https URL (stored canonicalized) | `IconUrl`; without it, GitHub and GitLab releases use the icon in the app file |
 | `category` | an `AppCategory` name, any letter case (stored as the name) | `CategoryHint` |
 | `modification` | a `ModificationType` name, any letter case (stored as the name) | `ModificationHint`; an explicit administrator statement, not an inference |
 | `includePrereleases` | `true` or `false` | GitHub prereleases listed as the `beta` variant; default `true` |
@@ -176,7 +195,7 @@ and key order:
   Wrong types and invalid values (a bad bundle ID or URL, an unknown modification) read as unset, unknown keys are
   ignored, and malformed JSON is ignored. Longer text is cut to the adapter's limits (200 characters for name,
   developer, assetPattern; 300 for subtitle; 16,000 for description; 64 for category).
-- **Required values:** a GitHub releases source needs a bundle ID; the app name falls back to the source's registered
+- **Required values:** a GitHub or GitLab releases source needs a bundle ID; the app name falls back to the source's registered
   name.
 
 `IngestionService` reads the settings through the `ISourceSettingsReader` port, implemented in Infrastructure by

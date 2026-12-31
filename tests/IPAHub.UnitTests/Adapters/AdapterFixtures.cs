@@ -13,7 +13,7 @@ internal static class AdapterFixtures
 
     public static JsonDocument Json(string json) => JsonDocument.Parse(json);
 
-    public static ISourceAdapter[] All() => [new AltStoreAdapter(), new ESignAdapter(), new ScarletAdapter(), new GitHubReleasesAdapter()];
+    public static ISourceAdapter[] All() => [new AltStoreAdapter(), new ESignAdapter(), new ScarletAdapter(), new GitHubReleasesAdapter(), new GitLabReleasesAdapter()];
 
     public static AdapterRegistry Registry() => new(All());
 

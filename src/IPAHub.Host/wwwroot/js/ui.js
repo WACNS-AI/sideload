@@ -169,7 +169,7 @@
     },
     /** Source/export format names keep their product spelling. */
     format: function (value) {
-      var map = { AltStore: 'AltStore', ESign: 'ESign', Scarlet: 'Scarlet', GitHubReleases: 'GitHub releases', Telegram: 'Telegram channel', Unknown: 'Unknown' };
+      var map = { AltStore: 'AltStore', ESign: 'ESign', Scarlet: 'Scarlet', GitHubReleases: 'GitHub releases', GitLabReleases: 'GitLab releases', Telegram: 'Telegram channel', Unknown: 'Unknown' };
       return map[value] || value || 'Unknown';
     },
     /** Splits PascalCase enum names for display: "PublisherVerified" -> "Publisher verified". */

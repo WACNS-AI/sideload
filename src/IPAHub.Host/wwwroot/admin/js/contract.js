@@ -66,7 +66,7 @@
     sourceStatuses: Object.freeze(['Discovered', 'Validating', 'PendingApproval', 'Active', 'Degraded', 'Offline', 'Disabled', 'Quarantined', 'Retired']),
     trustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed', 'Quarantined', 'Blocked']),
     rightsStates: Object.freeze(['Unknown', 'Permitted', 'Restricted', 'Revoked']),
-    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases', 'Telegram']),
+    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases', 'GitLabReleases', 'Telegram']),
     modifications: Object.freeze(['Unknown', 'Original', 'OpenSource', 'Modified']),
     provenanceStates: Object.freeze(['Unverified', 'PublisherClaimed', 'Verified', 'Conflicting']),
     categories: Object.freeze(['Unknown', 'Games', 'Apps', 'Emulators', 'Utilities', 'DeveloperTools']),
@@ -281,10 +281,10 @@
     passwordMinLength: 12,
     passwordMaxLength: 256,
 
-    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub releases needs
+    /* SourceSettingsKeys: the keys allowed in a source's SettingsJson, in their documented order (GitHub and GitLab releases need
        bundleId; the UI also asks for name). */
     sourceSettingsKeys: Object.freeze(['bundleId', 'name', 'developer', 'subtitle', 'description', 'iconUrl', 'category', 'modification', 'includePrereleases', 'assetPattern']),
-    sourceSettingsFormat: 'GitHubReleases',
+    sourceSettingsFormats: Object.freeze(['GitHubReleases', 'GitLabReleases']),
 
     /* IngestionService.SuspiciousShrink: the AdminFetchSampleDto.errorCode of a fetch whose document was not applied because
        it lost too many listings. An Owner accepts it with POST /admin/sources/{id}/accept-shrink (admin.owner)
