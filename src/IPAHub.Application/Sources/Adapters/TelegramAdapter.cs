@@ -4,7 +4,7 @@ using IPAHub.Domain;
 namespace IPAHub.Application.Sources.Adapters;
 
 /// <summary>The document Sideload itself writes for a Telegram channel (ADR 0016).</summary>
-public sealed record TelegramDocument(string Name, string? About, string Website, IReadOnlyList<TelegramDocumentFile> Files);
+public sealed record TelegramDocument(string Name, string? About, string? Website, IReadOnlyList<TelegramDocumentFile> Files);
 
 /// <summary>One app file of the channel, with a download address: the stored copy, or the address the post links to.</summary>
 public sealed record TelegramDocumentFile(string BundleId, string Name, string Version, string? Build, string? MinOS, string Url, long? Size,

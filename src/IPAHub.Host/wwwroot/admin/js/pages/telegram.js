@@ -44,6 +44,8 @@
       var shownFiles = null;
       var page = null;
       IH.byId('btn-add').hidden = !canOperate;
+      IH.byId('btn-private').hidden = !isOwner;
+      IH.byId('btn-join').hidden = !isOwner;
       IH.byId('btn-sync').hidden = !canOperate;
       if (!isOwner) {
         IH.replace(IH.byId('telegram-note'), h('p', { 'class': 'alert alert-info', role: 'note', text: 'Only owners can change the Telegram account and where files are kept. You can view them.' }));
@@ -283,7 +285,7 @@
           title: 'Add a Telegram channel',
           intro: 'The channel waits for approval. Its files are found first, so you can look at them before you approve it on the Sources page.',
           fields: [
-            { name: 'url', label: 'Channel address', type: 'url', required: true, mono: true, spellcheck: false, maxLength: 200, placeholder: 'https://t.me/name', help: 'Public channels only.',
+            { name: 'url', label: 'Channel address', type: 'url', required: true, mono: true, spellcheck: false, maxLength: 200, placeholder: 'https://t.me/name', help: 'For public channels. Use Add private channel for the others.',
               validate: matches('^https://(www\\.)?(t|telegram)\\.me/', 'Enter an address that starts with https://t.me/.') },
             { name: 'name', label: 'Name', maxLength: 200 }
           ],
@@ -292,12 +294,65 @@
         }).then(function (r) { if (r) { IH.flash(r.name + ' added. It waits for approval.'); channels.reload(); } });
       }
 
+      /** The private channels the account has joined; one is picked. picked: the address to preselect. */
+      function addPrivate(picked) {
+        IH.api('GET', path + '/private-channels').then(function (list) {
+          var open = list.filter(function (c) { return c.sourceId === null; });
+          if (!open.length) { join(list.length ? 'Every private channel the account has joined is a source already. ' : 'The account has not joined a private channel yet. '); return; }
+          IH.formDialog({
+            title: 'Add a private channel',
+            intro: 'Once you approve it, its files are public on this site. Make sure its owner agrees.',
+            fields: [
+              { name: 'url', label: 'Channel', type: 'select', required: true, value: picked || open[0].url,
+                options: open.map(function (c) { return { value: c.url, label: c.title + (c.protected ? ' (does not allow saving files)' : '') }; }),
+                help: 'The private channels this account has joined, without those that are sources already. Files of a channel that does not allow saving are skipped.' }
+            ],
+            submitLabel: 'Add channel',
+            onSubmit: function (v) {
+              var title = open.filter(function (c) { return c.url === v.url; })[0].title;
+              return IH.api('POST', '/admin/sources', { body: { url: v.url, name: title || null, format: 'Telegram', reason: v.reason } });
+            }
+          }).then(function (r) {
+            if (!r) return;
+            IH.flash(r.name + ' added. It waits for approval.');
+            channels.reload();
+          });
+        }, function (err) { IH.flash(err.message || 'The private channels could not be read.', 'danger'); });
+      }
+
+      function join(note) {
+        IH.formDialog({
+          title: 'Join a private channel',
+          intro: note + 'The account joins with the link you paste. You can also join in the Telegram app, with the same account.',
+          fields: [
+            { name: 'link', label: 'Invitation link', required: true, mono: true, spellcheck: false, maxLength: C.telegramSecretMaxLength, placeholder: 'https://t.me/+\u2026',
+              help: 'It is not stored. Telegram limits accounts that join many channels.',
+              validate: matches('^\\s*(https://)?(www\\.)?(t|telegram)\\.me/(\\+|joinchat/)', 'Enter an invitation link. It starts with https://t.me/+.') }
+          ],
+          submitLabel: 'Join',
+          onHidden: wipe(['link']),
+          onSubmit: function (v) { return IH.api('POST', path + '/private-channels/join', { body: { link: v.link, reason: v.reason } }); }
+        }).then(function (r) {
+          if (!r) return;
+          if (r.result === 'requested') {
+            IH.flash('Asked to join ' + r.title + '. Its admins must accept the account first. Then the channel is in the list under Add private channel.', 'warning');
+          } else if (r.channel.sourceId !== null) {
+            IH.flash((r.result === 'joined' ? 'Joined ' + r.title + '. ' : '') + 'It is a source already.');
+          } else {
+            IH.flash(r.result === 'joined' ? 'Joined ' + r.title + '.' : 'The account is already in ' + r.title + '.');
+            addPrivate(r.channel.url);
+          }
+        });
+      }
+
       function syncNow() {
         IH.api('POST', path + '/sync', { body: {} }).then(function () { IH.flash('Sideload is looking at every channel. Reload in a minute.'); },
           function (err) { IH.flash(err.message || 'The channels could not be read.', 'danger'); });
       }
 
       $('#btn-add').on('click', add);
+      $('#btn-private').on('click', function () { addPrivate(null); });
+      $('#btn-join').on('click', function () { join(''); });
       $('#btn-sync').on('click', syncNow);
       $('#btn-refresh').on('click', function () { channels.reload(); if (shownFiles) files.reload(); });
       channels.reload();

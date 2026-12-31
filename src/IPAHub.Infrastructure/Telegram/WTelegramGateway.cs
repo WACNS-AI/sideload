@@ -74,6 +74,10 @@ public sealed class WTelegramGateway : ITelegramGateway
         { Code: 420 } => new("telegram_wait", $"Telegram asked to wait {ex.X} seconds.", retryAfter: TimeSpan.FromSeconds(Math.Max(ex.X, 30))),
         { Code: 401 } => new("telegram_signed_out", "Telegram no longer accepts the stored sign-in.", signedOut: true),
         { Message: "USERNAME_NOT_OCCUPIED" or "USERNAME_INVALID" } => new("channel_not_found", "There is no public channel with this name.", permanent: true),
+        { Message: "INVITE_REQUEST_SENT" } => new("invite_requested", "The channel's admins must accept the account first."),
+        { Message: "INVITE_HASH_EXPIRED" or "INVITE_HASH_INVALID" or "INVITE_HASH_EMPTY" } => new("invite_invalid", "This invitation link has expired or is not valid. Ask for a new one.", permanent: true),
+        { Message: "CHANNELS_TOO_MUCH" } => new("channels_too_many", "The account has joined as many channels as Telegram allows. Leave one in the Telegram app first.", permanent: true),
+        { Message: "USERS_TOO_MUCH" } => new("channel_full", "The channel is full.", permanent: true),
         { Message: "CHANNEL_PRIVATE" or "CHANNEL_INVALID" } => new("channel_private", "The channel is private or no longer available.", permanent: true),
         _ => new("telegram_error", $"Telegram answered {ex.Message}."),
     };
@@ -119,8 +123,68 @@ public sealed class WTelegramGateway : ITelegramGateway
             // Only broadcast channels: in a group anyone can post a file.
             if (found.Chat is not Channel channel || !channel.IsChannel)
                 throw new TelegramException("not_a_channel", "This name belongs to a person, a bot or a group, not to a channel.", permanent: true);
+            return await InfoAsync(channel, name, ct);
+        }
+
+        private async Task<TelegramChannelInfo> InfoAsync(Channel channel, string name, CancellationToken ct)
+        {
             var full = await CallAsync(() => client.Channels_GetFullChannel(channel), ct);
+            // The answer is newer than a remembered channel.
+            if (full.chats.GetValueOrDefault(channel.id) is Channel now) channel = now;
             return new TelegramChannelInfo(channel.id, name, channel.title, full.full_chat.About, channel.flags.HasFlag(Channel.Flags.noforwards), new InputPeerChannel(channel.id, channel.access_hash));
+        }
+
+        private const string StorageTitle = "Sideload storage";
+
+        /// <summary>The channels the account has joined, as last listed: Telegram opens a private channel only with a key from this list.</summary>
+        private volatile IReadOnlyDictionary<long, Channel> _joined = new Dictionary<long, Channel>();
+
+        private async Task<IReadOnlyDictionary<long, Channel>> JoinedAsync(CancellationToken ct)
+        {
+            var all = await CallAsync(() => client.Messages_GetAllChats(), ct);
+            return _joined = all.chats.Values.OfType<Channel>().Where(c => c.IsChannel && c.IsActive).ToDictionary(c => c.id);
+        }
+
+        public async Task<TelegramChannelInfo> ResolveJoinedAsync(long id, CancellationToken ct)
+        {
+            if (_joined.GetValueOrDefault(id) is { } channel || (await JoinedAsync(ct)).TryGetValue(id, out channel)) return await InfoAsync(channel, "", ct);
+            throw new TelegramException(TelegramSyncService.NotJoined, TelegramSyncService.NotJoinedMessage);
+        }
+
+        public async Task<IReadOnlyList<TelegramJoinedChannel>> PrivateChannelsAsync(CancellationToken ct) =>
+            (await JoinedAsync(ct)).Values.Where(c => c.MainUsername is null && !(c.flags.HasFlag(Channel.Flags.creator) && c.title == StorageTitle)).Select(Joined).ToList();
+
+        private static TelegramJoinedChannel Joined(Channel c) => new(c.id, c.title, c.flags.HasFlag(Channel.Flags.noforwards));
+
+        public async Task<TelegramJoin> JoinAsync(string inviteKey, CancellationToken ct)
+        {
+            var invite = await CallAsync(() => client.Messages_CheckChatInvite(inviteKey), ct);
+            // Looked at before joining, so that the account does not end up in a group or a paid channel.
+            var (isChannel, isPublic, title) = invite switch
+            {
+                ChatInvite i => (i.flags.HasFlag(ChatInvite.Flags.broadcast) && !i.flags.HasFlag(ChatInvite.Flags.megagroup), i.flags.HasFlag(ChatInvite.Flags.public_), i.title),
+                ChatInviteAlready { chat: { } c } => (c.IsChannel, c.MainUsername is not null, c.Title),
+                ChatInvitePeek { chat: { } c } => (c.IsChannel, c.MainUsername is not null, c.Title),
+                _ => (false, false, ""),
+            };
+            if (!isChannel) throw new TelegramException("not_a_channel", "This invitation is for a group, not for a channel.", permanent: true);
+            if (isPublic) throw new TelegramException("channel_public", "This channel is public. Add it with its address, such as https://t.me/name; nobody has to join it.", permanent: true);
+            if (invite is ChatInvite { subscription_pricing: not null })
+                throw new TelegramException("invite_paid", "This invitation costs a subscription. Sideload does not pay for channels.", permanent: true);
+            if (invite is ChatInviteAlready { chat: Channel member }) return new TelegramJoin(Joined(member), title, true);
+            try
+            {
+                var joined = await CallAsync(() => client.Messages_ImportChatInvite(inviteKey), ct) is Messages_ChatInviteJoinResultOk ok
+                    ? ok.updates.Chats.Values.OfType<Channel>().FirstOrDefault()
+                    : throw new TelegramException("invite_check", "Telegram asks for an extra check before this account may join. Join the channel in the Telegram app, then pick it from the list.", permanent: true);
+                return joined is null
+                    ? throw new TelegramException("telegram_error", "Telegram did not confirm that the account joined. Look at the list of joined channels.")
+                    : new TelegramJoin(Joined(joined), title, false);
+            }
+            catch (TelegramException ex) when (ex.Code == "invite_requested")
+            {
+                return new TelegramJoin(null, title, false);
+            }
         }
 
         public async Task<IReadOnlyList<TelegramPost>> HistoryAsync(TelegramChannelInfo channel, int before, int after, CancellationToken ct) =>
@@ -157,7 +221,7 @@ public sealed class WTelegramGateway : ITelegramGateway
 
         public async Task<TelegramStorage> CreateStorageAsync(CancellationToken ct)
         {
-            var updates = await CallAsync(() => client.Channels_CreateChannel("Sideload storage", "App files that Sideload offers. Deleting a post here removes the file from Sideload.",
+            var updates = await CallAsync(() => client.Channels_CreateChannel(StorageTitle, "App files that Sideload offers. Deleting a post here removes the file from Sideload.",
                 broadcast: true), ct);
             var channel = updates.Chats.Values.OfType<Channel>().FirstOrDefault() ?? throw new TelegramException("telegram_error", "Telegram did not create the storage channel.");
             return new TelegramStorage(self.id, channel.id, channel.access_hash);

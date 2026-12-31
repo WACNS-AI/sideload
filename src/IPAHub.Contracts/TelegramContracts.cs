@@ -103,3 +103,25 @@ public sealed record TelegramPhoneDto(string Phone)
     /// <summary>Never prints the number.</summary>
     public override string ToString() => nameof(TelegramPhoneDto);
 }
+
+/// <summary>What came of an invitation link. <c>requested</c>: the channel's admins must accept the account first.</summary>
+public static class TelegramJoinResults
+{
+    public const string Joined = "joined";
+    public const string AlreadyJoined = "already-joined";
+    public const string Requested = "requested";
+    public static readonly IReadOnlyList<string> All = [Joined, AlreadyJoined, Requested];
+}
+
+/// <summary>GET /telegram/private-channels (Owner): a private channel the account has joined. <c>Url</c> is the address to add it
+/// with. <c>Protected</c>: it does not allow saving its files, so none would be copied. <c>SourceId</c>: it is a source already.</summary>
+public sealed record TelegramPrivateChannelDto(string Url, string Title, bool Protected, long? SourceId);
+
+/// <summary>POST /telegram/private-channels/join (Owner). The link lets anyone join, so it is neither stored nor logged.</summary>
+public sealed record JoinTelegramChannelRequest(string Link, string Reason)
+{
+    /// <summary>Never prints the link.</summary>
+    public override string ToString() => nameof(JoinTelegramChannelRequest);
+}
+
+public sealed record TelegramJoinDto(string Result, string Title, TelegramPrivateChannelDto? Channel);

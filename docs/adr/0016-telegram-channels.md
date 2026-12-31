@@ -14,8 +14,13 @@ explicit permission and administrator approval.
 
 ## Decision
 
-- **Source format `Telegram`**, address `https://t.me/{name}`. Public channels only: no groups, no invitation links.
-  Sideload never joins a channel, and writes only to the private storage channel it creates.
+- **Source format `Telegram`**, address `https://t.me/{name}`. Channels only, no groups. Sideload reads a public channel
+  without joining it, and writes only to the private storage channel it creates.
+- **A private channel** has the address `https://t.me/c/{id}`, Telegram's own form. It can be read only while the account is a
+  member, so an owner picks it from the channels the account has joined. An owner can also paste an invitation link; Sideload
+  looks at what it is for, then joins. One at a time and never by itself, because Telegram limits accounts that join many.
+  The link is not stored, logged or audited. When the account is no longer a member, updates stop and what is stored stays
+  listed. The public site shows the channel's name and files, but not its description or invitation links in its posts.
 - **One sync job** (`telegram-sync`, every minute while there is something to do) reads channels through Telegram's client
   API with WTelegramClient and an account the owner signs in on the Telegram page. The Bot API is no option: a bot reads
   only channels it was added to and downloads at most 20 MB.

@@ -40,6 +40,11 @@ internal static class AdminTelegramEndpoints
         owner.MapDelete("/account", async (string? reason, AdminTelegramService svc, HttpContext ctx, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.SignOutAsync(reason, AdminHttp.Actor(ctx), ct)))
             .Doc<TelegramSignedOutDto>("Sign out of the Telegram account and forget it.", problems: [400, 404]);
+        owner.MapGet("/private-channels", async (AdminTelegramService svc, CancellationToken ct) => AdminHttp.ToHttp(await svc.PrivateChannelsAsync(ct)))
+            .Doc<IReadOnlyList<TelegramPrivateChannelDto>>("The private channels the account has joined. Add one as a source with its url.", problems: [409]);
+        owner.MapPost("/private-channels/join", async (JoinTelegramChannelRequest body, AdminTelegramService svc, HttpContext ctx, CancellationToken ct) =>
+            AdminHttp.ToHttp(await svc.JoinAsync(body, AdminHttp.Actor(ctx), ct)))
+            .Doc<TelegramJoinDto>("Join a private channel with its invitation link, or ask its admins to be let in.", problems: [400, 409]);
         owner.MapPut("/cloud", async (SaveTelegramCloudRequest body, AdminTelegramService svc, HttpContext ctx, CancellationToken ct) =>
             AdminHttp.ToHttp(await svc.SaveCloudAsync(body, AdminHttp.Actor(ctx), ct)))
             .Doc<TelegramCloudDto>("Test and save the Cloudflare R2 bucket for files of channels.", problems: [400, 409]);

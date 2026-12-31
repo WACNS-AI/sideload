@@ -37,6 +37,10 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     /// <summary>Errors of a channel that trying again does not fix.</summary>
     public static readonly IReadOnlySet<string> PermanentErrors = new HashSet<string> { "channel_not_found", "channel_private", "not_a_channel", ChannelChanged };
 
+    /// <summary>A private channel the account is no member of. Not permanent: it can join (again), and until then what is stored stays listed.</summary>
+    public const string NotJoined = "channel_not_joined";
+    public const string NotJoinedMessage = "The Telegram account is not a member of this private channel. Join it with that account to get updates. Files already stored stay.";
+
     [GeneratedRegex(@"[^A-Za-z0-9._-]+")]
     private static partial Regex Unsafe();
 
@@ -85,6 +89,8 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
                         await ScanAsync(lease.Reader, channel, known, changed, ct);
                     }
 
+                    // A channel that just failed is left alone until its next look.
+                    channels = await store.ChannelsAsync(ct);
                     foreach (var file in await ToReadAsync(channels, ct))
                     {
                         if (watch.Elapsed > Budget) break;
@@ -113,8 +119,22 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     private async Task<TelegramChannelInfo> ResolveAsync(ITelegramReader reader, TelegramChannelRow channel, Dictionary<long, TelegramChannelInfo> known, CancellationToken ct)
     {
         if (known.TryGetValue(channel.SourceId, out var info)) return info;
+        if (TelegramChannelUrl.TryParsePrivate(channel.CanonicalUrl, out _, out var privateId))
+        {
+            if ((await connection.StorageAsync(ct))?.ChannelId == privateId)
+                throw new TelegramException("not_a_channel", "This is the channel Sideload keeps its files in.", permanent: true);
+            try
+            {
+                return known[channel.SourceId] = await reader.ResolveJoinedAsync(privateId, ct);
+            }
+            catch (TelegramException ex) when (ex.Code == "channel_private")
+            {
+                throw new TelegramException(NotJoined, NotJoinedMessage);
+            }
+        }
+
         if (!TelegramChannelUrl.TryParse(channel.CanonicalUrl, out _, out var name))
-            throw new TelegramException("channel_not_found", "The source's address is not a public Telegram channel.", permanent: true);
+            throw new TelegramException("channel_not_found", "The source's address is not a Telegram channel.", permanent: true);
         info = await reader.ResolveAsync(name, ct);
         // An approval is for a channel, not for its name: names can be given up and taken by someone else.
         if (channel.ChannelId is { } id && id != info.Id)
@@ -171,8 +191,10 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
         }
         catch (TelegramException ex)
         {
-            await SaveChannelAsync("UPDATE TelegramChannels SET ErrorCode = @Code, ErrorMessage = @message WHERE SourceId = @SourceId",
-                new { ex.Code, message = Cap(ex.Message, 500), channel.SourceId }, ct);
+            // Telegram's answer to an account that was removed from a private channel or left it.
+            var (code, message) = ex.Code == "channel_private" && TelegramChannelUrl.TryParsePrivate(channel.CanonicalUrl, out _, out _) ? (NotJoined, NotJoinedMessage) : (ex.Code, ex.Message);
+            await SaveChannelAsync("UPDATE TelegramChannels SET ErrorCode = @code, ErrorMessage = @message WHERE SourceId = @SourceId",
+                new { code, message = Cap(message, 500), channel.SourceId }, ct);
             if (ex.ConcernsAccount) throw;
         }
     }
@@ -262,7 +284,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
             .Take(ReadsPerRun).ToList();
     }
 
-    private static bool Unavailable(TelegramChannelRow c) => c.ErrorCode is { } code && PermanentErrors.Contains(code);
+    private static bool Unavailable(TelegramChannelRow c) => c.ErrorCode is { } code && (code == NotJoined || PermanentErrors.Contains(code));
 
     private async Task ReadAsync(ITelegramReader reader, TelegramChannelRow channel, TelegramFileRow file, Dictionary<long, TelegramChannelInfo> known, HashSet<long> changed,
         CancellationToken ct)
