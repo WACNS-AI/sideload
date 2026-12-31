@@ -303,7 +303,7 @@ A GitHub or GitLab releases list (the API address that ends in `/releases`) cont
 | "Category (optional)" | "Not set", Unknown, Games, Apps, Emulators, Utilities or Developer Tools. |
 | "Modification (optional)" | "Not set", Unknown, Original, Open Source or Modified: an explicit statement about the builds this source publishes. |
 | "Prereleases (optional)" | "Default (listed as a beta variant)", "Listed as a beta variant" or "Not listed". Controls whether GitHub prereleases appear, as a separate beta variant. |
-| "Asset name pattern (optional)" | Picks the `.ipa` file when a release has several, for example `Example-*.ipa`. `*` matches any text and `?` matches one character. At most 200 characters. |
+| "Asset name pattern (optional)" | The file to prefer when a release has several of the same app, for example `Example-*.ipa`. `*` matches any text and `?` matches one character. At most 200 characters. |
 
 All settings together must fit in 4096 bytes. A long description is the usual reason for hitting this limit.
 
@@ -715,6 +715,18 @@ This sets the state to Rejected, saves the reason as the "Review note" and write
 Follow the steps for GitHub releases with two differences: the address is
 `https://gitlab.com/api/v4/projects/<project ID>/releases` (the project ID is on the project's page, under the three-dot
 menu), and the format is **GitLabReleases**. A self-hosted GitLab works the same way on its own host.
+
+### Review quarantined app files
+
+Sideload opens the app files of every GitHub and GitLab source and recognises an app by the ID inside the file, so a renamed
+file needs no change. A new app in a project is added by itself. One that looks modified, or like someone else's app, waits.
+
+1. Open **App files** and set "State" to **Quarantined**. "State" also says why each file is held.
+2. Press "Approve" to list the app, or "Reject" to keep it out. Give a reason. The decision also covers later files of that app
+   in the same source, which is read again at once.
+
+The page keeps a record of every file found: also unreadable ones, other builds of an app that is already listed, and files the
+project no longer offers. A rejected app that was listed leaves the site with the next publication.
 
 ### Review the discovery queue
 

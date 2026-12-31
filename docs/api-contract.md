@@ -309,6 +309,8 @@ The admin UI sends such a session to `/admin/account.html`.
 | GET | /admin/reports | admin.read | Page&lt;ReportDto&gt; `state` (ReportStates), `kind` (ReportKinds) |
 | POST | /admin/reports/{id}/resolve | admin.moderate | ResolveReportRequest (state: ReportStates.Closed) → ReportDto; 409 if not Open |
 | GET | /admin/downloads | admin.read | Page&lt;DownloadHealthDto&gt; `state` |
+| GET | /admin/app-files | admin.read | Page&lt;AppFileDto&gt; `state` (AppFileState), `source` (source id): every app file found in GitHub and GitLab releases, with what became of it and why |
+| POST | /admin/app-files/{id}/decision | admin.operate | DecideAppFileRequest `{ approve, reason }` → AppFileDto. Holds for every file of that app in the source, which is read again at once; 409 for the source's own app or a file without a known app |
 | GET | /admin/publications | admin.read | PublicationDto[] |
 | GET | /admin/publications/{id}/files | admin.read | PublicationFileDto[] |
 | GET | /admin/publications/pin | admin.read | PublicationPinDto `{ pinned, publicationId, generation, pinnedAt, pinnedBy }`: the rollback pin; when not pinned only `pinned` (false) is set, the rest null |

@@ -169,6 +169,16 @@ public sealed record UpdateSettingRequest(string Key, string Value, int Expected
 public sealed record DownloadHealthDto(long LinkId, long VersionId, string AppName, string Version, long SourceId, string SourceName, string UrlRedacted,
     string State, DateTimeOffset? LastCheckedAt, int ConsecutiveFailures);
 
+/// <summary>An app file found in the releases of a GitHub or GitLab source. <c>State</c> is an AppFileState name and <c>Reason</c>
+/// says why; <c>InList</c>: the project still offers the file. <c>OwnApp</c>: the app the source's settings describe, which needs no
+/// decision.</summary>
+public sealed record AppFileDto(long Id, long SourceId, string SourceName, string FileName, string UrlRedacted, string ReleaseTag, long? SizeBytes,
+    DateTimeOffset? PublishedAt, string? BundleId, string? AppName, string? AppVersion, string State, string? Reason, bool InList, bool OwnApp,
+    DateTimeOffset FirstSeenAt, DateTimeOffset UpdatedAt);
+
+/// <summary><c>Approve</c>: true lists the app of the file, false rejects it. It holds for every file of that app in the same source.</summary>
+public sealed record DecideAppFileRequest(bool? Approve, string Reason);
+
 public sealed record PublicationFileDto(string Path, string Format, string FilterKey, long SizeBytes, string Sha256, int EntryCount);
 
 /// <summary><c>MustChangePassword</c>: the user has to choose a new password at their next sign-in (set by an owner's

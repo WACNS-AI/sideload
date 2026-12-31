@@ -15,6 +15,7 @@ public static class AdminServiceCollectionExtensions
         services.TryAddScoped<AdminSourceService>();
         services.TryAddScoped<AdminFeedTokenService>();
         services.TryAddScoped<AdminCatalogService>();
+        services.TryAddScoped<AdminAppFileService>();
         services.TryAddScoped<AdminOperationsService>();
         services.TryAddSingleton<IProxyChecker, ProxyChecker>();
         services.TryAddSingleton<AdminProxyService>();

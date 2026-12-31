@@ -54,6 +54,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ISafeFetcher, SafeFetcher>();
         services.AddSingleton<AppIconFiles>();
         services.AddSingleton<IAppIconReader, AppIconReader>();
+        services.AddSingleton<IAppFileReader, AppFileReader>();
         // Telegram channels as sources (ADR 0016).
         services.AddOptions<TelegramOptions>().Bind(config.GetSection(TelegramOptions.Section));
         services.AddSingleton<IntegrationSecretStore>();

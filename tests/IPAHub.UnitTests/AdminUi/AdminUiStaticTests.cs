@@ -60,7 +60,7 @@ public partial class AdminHtmlPageTests
     {
         string[] required =
         [
-            "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "publications.html", "jobs.html",
+            "index.html", "sources.html", "discovery.html", "catalog.html", "reports.html", "downloads.html", "files.html", "publications.html", "jobs.html",
             "notifications.html", "users.html", "settings.html", "audit.html", "incidents.html", "backups.html", "proxies.html", "telegram.html", "mfa.html", "account.html",
         ];
         var present = AdminUiFiles.HtmlPages().Select(AdminUiFiles.Relative).ToHashSet(StringComparer.Ordinal);

@@ -218,6 +218,8 @@ public static partial class ApiDocs
         ["/api/v1/admin/reports state"] = $"Report state: {List(ReportStates.All)}.",
         ["/api/v1/admin/reports kind"] = $"Report kind: {List(ReportKinds.All)}.",
         ["/api/v1/admin/downloads state"] = $"Link state: {Names<LinkState>()}.",
+        ["/api/v1/admin/app-files state"] = $"File state: {Names<AppFileState>()}.",
+        ["/api/v1/admin/app-files source"] = "Id of a source: only its files.",
         ["/api/v1/admin/jobs state"] = $"Job state: {Names<JobState>()}.",
         ["/api/v1/admin/jobs type"] = $"Job type: {Names<JobType>()}.",
         ["/api/v1/admin/incidents state"] = $"Incident state: {List(IncidentStates.All)}.",
@@ -274,6 +276,7 @@ public static partial class ApiDocs
         ("/api/v1/admin/proxies/", "Proxy id."),
         ("/api/v1/admin/github-tokens/", "GitHub token id."),
         ("/api/v1/admin/telegram/channels/", "Source id of the channel."),
+        ("/api/v1/admin/app-files/", "App file id."),
         ("/api/v1/admin/users/", "User id."),
         ("/api/v1/admin/apikeys/", "API key id."),
     ];

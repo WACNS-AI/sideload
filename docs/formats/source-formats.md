@@ -102,7 +102,7 @@ flat AltStore document with `sourceURL` is labelled ESign; this is harmless beca
 | `screenshots` | `Screenshots` |
 | `banner`, `appstore`, `contact`, `enableBackup`, `category`, `devIcon`, `debs` | `RawJson` |
 
-## GitHub releases (`GitHubReleasesAdapter`, `github-releases/3`)
+## GitHub releases (`GitHubReleasesAdapter`, `github-releases/4`)
 
 The input is the response of `GET https://api.github.com/repos/{owner}/{repo}/releases`, which is an array. A single
 release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is also accepted.
@@ -114,18 +114,22 @@ release object, as returned by `/releases/latest` or `/releases/tags/{tag}`, is 
 | `tag_name` | `VersionRaw` (raw, not stripped of `v`) |
 | `published_at`, else `created_at` | `ReleaseDate` |
 | `body` | `Changelog` |
-| first asset (in GitHub order) whose `name` ends in `.ipa` (case-insensitive), matches `assetPattern` if set, has `state` `uploaded` if a state is given, and has an https `browser_download_url` | `DownloadUrl` |
-| that asset's `size` | `SizeBytes` |
-| that asset's `digest` (`sha256:<hex>`) | `Sha256Claimed` |
-| more than one candidate asset | `multiple_ipa_assets` issue; the first is used, never guessed between |
+| every asset whose `name` ends in `.ipa` (case-insensitive), has `state` `uploaded` if a state is given, and has an https `browser_download_url` | opened by ingestion; one file per app and release is that app's `DownloadUrl` (see below) |
+| the asset's `size` | `SizeBytes` |
+| the asset's `digest` (`sha256:<hex>`) | `Sha256Claimed` |
 | `html_url` of the newest listed release | `RawJson` |
 
-The release JSON carries no bundle ID, app name or developer, so they come from the source's settings. It has no icon
-either: without an `iconUrl` setting, ingestion reads it from the newest app file
-([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
+Which app a file holds is read from the file, never guessed from its name ([ADR 0017](../adr/0017-app-files-by-content.md)).
+A file with the bundle ID of the settings is the source's own app, under any name. A file with another bundle ID is an entry
+of its own, named by the file, unless it is held back. `assetPattern` only chooses between several files of the same app.
+A file that cannot be opened is taken for the source's own app when its name matches `assetPattern` (or it is the first
+`.ipa`, without a pattern). An app without a file in `/releases/latest` is looked for in the newest 100 releases.
+
+The settings give the source's own app its name, description and developer. The release JSON has no icon: without an
+`iconUrl` setting, ingestion reads it from the newest app file ([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
 never labelled with a developer unless the settings say so.
 
-## GitLab releases (`GitLabReleasesAdapter`, `gitlab-releases/1`)
+## GitLab releases (`GitLabReleasesAdapter`, `gitlab-releases/2`)
 
 The input is the response of `GET https://gitlab.com/api/v4/projects/{id}/releases` (an array), or of
 `/releases/{tag}` (one object). A self-hosted GitLab has the same address on its own host. Use the numeric project ID.
@@ -137,8 +141,8 @@ It shares its logic with the GitHub adapter (`ReleaseListAdapter`); only the fie
 | `tag_name` | `VersionRaw` |
 | `released_at`, else `created_at` | `ReleaseDate` |
 | `description` | `Changelog` |
-| first of `assets.links` whose address (`url`, else `direct_asset_url`, else the link's `name`) ends in `.ipa`, is https and matches `assetPattern` if set | `DownloadUrl` |
-| without such a link: a Markdown link in `description` to an `.ipa` upload of the project itself (`/uploads/...`, or `/-/project/{id}/uploads/...` when the source address has the same project ID) | `DownloadUrl` |
+| every one of `assets.links` whose address (`url`, else `direct_asset_url`, else the link's `name`) ends in `.ipa` and is https, sorted by app as for GitHub | `DownloadUrl` |
+| a Markdown link in `description` to an `.ipa` upload of the project itself (`/uploads/...`, or `/-/project/{id}/uploads/...` when the source address has the same project ID) | `DownloadUrl` |
 | `_links.self` of the newest listed release | `RawJson` |
 
 GitLab states no size, checksum or prerelease flag, so size and SHA-256 stay unknown and there is no `beta` variant. The
@@ -183,7 +187,7 @@ and key order:
 | `category` | an `AppCategory` name, any letter case (stored as the name) | `CategoryHint` |
 | `modification` | a `ModificationType` name, any letter case (stored as the name) | `ModificationHint`; an explicit administrator statement, not an inference |
 | `includePrereleases` | `true` or `false` | GitHub prereleases listed as the `beta` variant; default `true` |
-| `assetPattern` | text, at most 200 characters, no control characters | picks the `.ipa` asset (`*` and `?` wildcards, case-insensitive) |
+| `assetPattern` | text, at most 200 characters, no control characters | the file to prefer when a release has several of the same app (`*` and `?` wildcards, case-insensitive) |
 
 - **Admin API is strict:** every key is optional, but the object must be flat, at most 4096 UTF-8 bytes, use only the
   keys above with exactly that spelling, and give each the type shown (every value but `includePrereleases` is a
