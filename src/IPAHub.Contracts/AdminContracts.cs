@@ -480,7 +480,7 @@ public static class RestoreStatuses
 }
 
 /// <summary>API key scopes (exact, lower-case). Every admin scope allows read-only admin access; admin.operate,
-/// admin.moderate and admin.publish each also allow only the policy of the same name (scopes never include one another).
+/// admin.moderate, admin.publish and admin.settings each also allow only the policy of the same name (scopes never include one another).
 /// quota.high only raises public rate limits. Keys carry no roles and never satisfy the owner policy
 /// (see IPAHub.Infrastructure.Identity.ApiKeyScopes.Grants).</summary>
 public static class ApiKeyScopeNames
@@ -490,8 +490,9 @@ public static class ApiKeyScopeNames
     public const string AdminOperate = "admin.operate";
     public const string AdminModerate = "admin.moderate";
     public const string AdminPublish = "admin.publish";
+    public const string AdminSettings = "admin.settings";
 
-    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish];
+    public static readonly IReadOnlyList<string> All = [QuotaHigh, AdminRead, AdminOperate, AdminModerate, AdminPublish, AdminSettings];
 }
 
 /// <summary>NotificationChannelDto.Kind. Stored names are matched case-insensitively and reported in this spelling.</summary>

@@ -47,7 +47,7 @@ public partial class AdminSettingsPageTests
         ["SettingDefinitionDto"] =
         [
             "key", "group", "label", "description", "type", "defaultValue", "min", "max", "allowedValues", "applies", "currentValue", "source",
-            "version", "updatedAt", "updatedBy", "sensitive",
+            "version", "updatedAt", "updatedBy", "sensitive", "ownerOnly",
         ],
         ["SettingsPageDto"] = ["settings", "restartPending", "restartPendingKeys"],
     };

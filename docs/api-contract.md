@@ -324,8 +324,8 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/incidents/{id}/resolve | admin.operate | ReasonRequest |
 | GET | /admin/publications/compare | admin.read | PublicationCompareDto: per-file differences between publications `from` and `to` (both required ids); 409 when a generation is no longer on disk |
 | GET | /admin/settings | admin.read | SettingsPageDto: every setting with its value, limits and version, and whether a restart is pending |
-| PUT | /admin/settings | admin.owner | SaveSettingRequest `{ key, value, expectedVersion, reason }` → SettingDefinitionDto; 409 when `expectedVersion` is not the stored version |
-| POST | /admin/settings/reset | admin.owner | ResetSettingRequest `{ key, expectedVersion, reason }` → SettingDefinitionDto: back to the default |
+| PUT | /admin/settings | admin.settings | SaveSettingRequest `{ key, value, expectedVersion, reason }` → SettingDefinitionDto; 409 when `expectedVersion` is not the stored version; 403 for an API key when the setting has `ownerOnly` |
+| POST | /admin/settings/reset | admin.settings | ResetSettingRequest `{ key, expectedVersion, reason }` → SettingDefinitionDto: back to the default; 403 as above |
 | POST | /admin/system/restart | admin.owner | RestartRequest `{ reason }` → 202 RestartResponse |
 | GET/POST/PATCH | /admin/users, /admin/users/{id} | admin.owner | UserDto (`mustChangePassword`: a change is pending), CreateUserRequest, UpdateUserRequest. Passwords follow the password policy (400 `code: weak_password`). **Creating** a user, and **resetting another user's password** (`newPassword`), set `mustChangePassword`; a reset also rotates their stamp (all their sessions end). An owner resetting their **own** password here is not asked to change it again |
 | POST | /admin/users/{id}/mfa/reset | admin.owner | ReasonRequest → 204: turns the user's MFA off, clears the active and pending TOTP secrets and rotates their security stamp (all their sessions end); for a lost authenticator or a lost Data Protection key ring. Audited `user.mfa.reset`. 400 without a reason, 404 unknown user, 409 for your own account (use /auth/mfa/disable) |
@@ -389,7 +389,7 @@ states) are serialized by their C# names (`src/IPAHub.Domain/Enums.cs`).
 | IncidentSeverities | IncidentDto.Severity | `Warning`, `Major`, `Critical` |
 | BackupStates | BackupDto.State (deploy/backup.sh) | `Succeeded`, `Failed` |
 | RestoreStatuses | BackupDto.RestoreStatus (deploy/restore-drill.sh) | `Passed`, `Failed`; null = never restore-tested |
-| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`; every admin scope allows read, the other three each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
+| ApiKeyScopeNames | CreateApiKeyRequest.Scopes, ApiKeyDto.Scopes | `quota.high` (public rate limits only), `admin.read`, `admin.operate`, `admin.moderate`, `admin.publish`, `admin.settings`; every admin scope allows read, the other four each only their own policy (no scope includes another); keys carry no roles and never satisfy owner |
 | NotificationChannelKinds | NotificationChannelDto.Kind | `Telegram`, `Discord` (stored names match case-insensitively and are reported in this spelling) |
 | LoginErrors | LoginResponse.Error | `invalid_credentials`, `mfa_required` (send `totpCode`), `invalid_code` |
 | AuthErrors | `code` extension of problem details | `invalid_current_password`, `invalid_code`, `weak_password` (POST /auth/password; `weak_password` also from the user admin routes), `password_change_required` (403 from the must-change gate) |

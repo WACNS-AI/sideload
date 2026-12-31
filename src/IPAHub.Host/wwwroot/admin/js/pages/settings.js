@@ -208,13 +208,14 @@
         var secretId = base + '-secret';
         var errId = base + '-err';
         var restartBadge = def.applies === 'restart' ? h('span', { 'class': 'badge ih-badge ih-badge-warning', text: 'Applies after restart' }) : null;
+        var ownerBadge = def.ownerOnly ? h('span', { 'class': 'badge ih-badge ih-badge-neutral', text: 'Not by API key' }) : null;
         row.pendingBadge = h('span', { 'class': 'badge ih-badge ih-badge-danger', text: 'Restart pending', hidden: pending.restartPendingKeys.indexOf(def.key) < 0 });
         row.err = h('div', { 'class': 'invalid-feedback', id: errId });
         row.haystack = [def.group, def.key, def.label, def.description].join('\n').toLowerCase();
 
         var heading = h('h3', { 'class': 'ih-setting-label' }, canEdit ? h('label', { 'for': inputId, text: def.label }) : def.label);
         var head = h('div', { 'class': 'ih-setting-head' }, heading, h('code', { 'class': 'ih-setting-key', text: def.key }),
-          h('span', { 'class': 'ih-setting-badges' }, sourceBadge(def), restartBadge, row.pendingBadge));
+          h('span', { 'class': 'ih-setting-badges' }, sourceBadge(def), restartBadge, ownerBadge, row.pendingBadge));
         var desc = IH.isBlank(def.description) ? null : h('p', { 'class': 'ih-setting-desc', id: descId, text: def.description });
         var secretNote = def.sensitive ? h('p', { 'class': 'ih-setting-secret small ih-muted', id: secretId, text: 'This value is secret and is never shown. ' + (canEdit ? 'Whatever you enter replaces it.' : '') }) : null;
 

@@ -30,7 +30,8 @@ public sealed record SettingDefinitionDto(
     int Version,
     DateTimeOffset? UpdatedAt,
     string? UpdatedBy,
-    bool Sensitive);
+    bool Sensitive,
+    bool OwnerOnly);
 
 /// <summary>GET /admin/settings. <c>RestartPending</c> is true when a database value of a restart-only setting changed
 /// after this process loaded its settings; <c>RestartPendingKeys</c> names those settings.</summary>

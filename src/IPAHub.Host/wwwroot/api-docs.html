@@ -65,10 +65,11 @@ curl "https://sideload.wacns.com/api/v1/search?q=emulator"</code></pre>
             <tr><td><code>admin.operate</code></td><td>Sources, candidates, jobs and incidents</td></tr>
             <tr><td><code>admin.moderate</code></td><td>Apps, variants and reports</td></tr>
             <tr><td><code>admin.publish</code></td><td>Publishing and rolling back the catalog</td></tr>
+            <tr><td><code>admin.settings</code></td><td>Changing settings, except those marked <code>ownerOnly</code></td></tr>
             <tr><td><code>quota.high</code></td><td>Higher limits for public requests, no admin access</td></tr>
           </tbody>
         </table></div>
-        <p>Settings, users, API keys, notification channels, proxies and GitHub tokens can only be changed by an owner signed in to the admin pages.</p>
+        <p>Users, API keys, notification channels, proxies, GitHub tokens, the Telegram account and settings marked <code>ownerOnly</code> can only be changed by an owner signed in to the admin pages. Only an owner can restart Sideload.</p>
 
         <h2 class="h5">Add and approve a source</h2>
         <p>With an <code>admin.operate</code> key. A new source is not public until its <code>status</code> is <code>Active</code> and its <code>rights</code> are <code>Permitted</code>. Every change needs a <code>reason</code>, which is kept in the audit log.</p>

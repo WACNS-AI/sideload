@@ -7,8 +7,8 @@ namespace IPAHub.Host.Admin;
 
 /// <summary>
 /// Settings, restart and shrink acceptance routes of the admin API (mapped under /api/v1/admin by
-/// <see cref="AdminEndpoints"/>): reading needs admin.read; saving, resetting, restarting and accepting a shrink need
-/// admin.owner. Cookie sessions send the CSRF header like every
+/// <see cref="AdminEndpoints"/>): reading needs admin.read; saving and resetting need admin.settings (a key is
+/// refused the owner-only ones with 403); restarting and accepting a shrink need admin.owner. Cookie sessions send the CSRF header like every
 /// admin mutation (enforced by the security module). A 400 is a validation problem whose <c>code</c> extension is
 /// <see cref="SettingErrorCodes.InvalidSetting"/> and whose <c>errors</c> name the offending field.
 /// </summary>
@@ -20,14 +20,14 @@ public static class AdminSettingsEndpoints
             .Doc<SettingsPageDto>("Every setting with its current value, limits and version. Secrets are hidden.");
 
         g.MapPut("/settings", async (SaveSettingRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
-                ToHttp(await svc.SaveAsync(body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner)
-            .Doc<SettingDefinitionDto>("Save one setting. expectedVersion must match its current version.", problems: [400, 404, 409]);
+                ToHttp(await svc.SaveAsync(body, AdminHttp.Actor(ctx), Policies.IsOwner(ctx.User), ct)))
+            .RequireAuthorization(Policies.Settings)
+            .Doc<SettingDefinitionDto>("Save one setting. expectedVersion must match its current version. An API key cannot change a setting with ownerOnly.", problems: [400, 404, 409]);
 
         g.MapPost("/settings/reset", async (ResetSettingRequest body, HttpContext ctx, SettingsService svc, CancellationToken ct) =>
-                ToHttp(await svc.ResetAsync(body, AdminHttp.Actor(ctx), ct)))
-            .RequireAuthorization(Policies.Owner)
-            .Doc<SettingDefinitionDto>("Put one setting back to its default.", problems: [400, 404, 409]);
+                ToHttp(await svc.ResetAsync(body, AdminHttp.Actor(ctx), Policies.IsOwner(ctx.User), ct)))
+            .RequireAuthorization(Policies.Settings)
+            .Doc<SettingDefinitionDto>("Put one setting back to its default. An API key cannot reset a setting with ownerOnly.", problems: [400, 404, 409]);
 
         // The only write path of the internal shrink acceptance row (not a registry setting).
         g.MapPost("/sources/{id:long}/accept-shrink", async (long id, AcceptShrinkRequest body, HttpContext ctx, ShrinkAcceptanceService svc,
@@ -51,6 +51,7 @@ public static class AdminSettingsEndpoints
             title: "Invalid setting",
             extensions: new Dictionary<string, object?> { ["code"] = SettingErrorCodes.InvalidSetting }),
         AdminStatus.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Not found", detail: result.Error),
+        AdminStatus.Forbidden => Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Owner only", detail: result.Error),
         AdminStatus.Conflict => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Conflict", detail: result.Error),
         _ => Results.Problem(statusCode: StatusCodes.Status500InternalServerError, title: "Unexpected outcome"),
     };
