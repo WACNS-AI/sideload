@@ -39,7 +39,7 @@ Two interactions with the other projects to know about:
 | Service | Image | Limits | Notes |
 |---|---|---|---|
 | `db` | `mysql:8.0.44@sha256:9c3380ea…` (or the `MYSQL_IMAGE` variable) | 768 MiB, cpu_shares 256 | utf8mb4, buffer pool 256M, `max_connections=60`, performance_schema off, **no binary log** (`--skip-log-bin`, see "Database settings"), data in `/var/lib/sideload-mysql`; database and user keep the internal name `ipahub` |
-| `sideload-app` | `ghcr.io/wacns-ai/sideload:sha-<12>` | 3 GiB, 1.0 CPU, cpu_shares 256, 512 pids | network alias `app`; read-only root, tmpfs `/tmp`, `/opt/sideload/data:/data`, no capabilities, no-new-privileges, non-root uid 1654; `Database__MigrateOnStart=false` |
+| `sideload-app` | `ghcr.io/wacns-ai/sideload:sha-<12>` | 3 GiB (or the `APP_MEMORY_LIMIT` variable), 1.0 CPU, cpu_shares 256, 512 pids | network alias `app`; read-only root, tmpfs `/tmp`, `/opt/sideload/data:/data`, no capabilities, no-new-privileges, non-root uid 1654; `Database__MigrateOnStart=false` |
 | `migrate` | same image | same | profile `migrate` (never started by `up`); `command: --migrate`; health check disabled; run only by `setup.sh` after the pre-migration backup |
 | `cloudflared` | `cloudflare/cloudflared:2026.10.4@sha256:c6c7ae1d…` (or the `CLOUDFLARED_TAG` variable) | 128 MiB, cpu_shares 256 | `tunnel --no-autoupdate run` with this project's own `TUNNEL_TOKEN` |
 
@@ -144,6 +144,7 @@ environment secrets). `bash scripts/new-secrets.sh --help` sets most of them wit
 | `SIDELOAD_SUBNET` | variable | no | Overrides `172.31.250.0/24` if that ever collides with another Docker network. |
 | `CLOUDFLARED_TAG` | variable | no | Overrides the pinned cloudflared release: `2026.11.0`, or pinned `2026.11.0@sha256:<digest>` (preferred). |
 | `MYSQL_IMAGE` | variable | no | Moves MySQL forward, e.g. `mysql:8.4.7@sha256:<digest>` (an exact version, the digest optional but preferred). See "Upgrading MySQL". |
+| `APP_MEMORY_LIMIT` | variable | no | Memory limit of the app container, `1g` to `6g`; default `3g`. Takes effect at the next deploy. See [operations.md, Memory budget](operations.md#memory-budget). |
 | `DEPLOY_USER` | variable | no | SSH user, default `ubuntu`. |
 
 Example (from a PC that already deploys the other projects; the key path and host are yours):

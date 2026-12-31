@@ -12,7 +12,7 @@
 # - Names used: secrets TUNNEL_TOKEN, DEPLOY_SSH_KEY, DEPLOY_HOST, DEPLOY_SSH_HOST_KEY, MYSQL_ROOT_PASSWORD,
 #   MYSQL_PASSWORD, ADMIN_INITIAL_PASSWORD, BACKUP_PASSPHRASE (repository secrets); optional secrets
 #   BACKUP_PASSPHRASE_PREVIOUS, TELEGRAM_BOT_TOKEN, DISCORD_WEBHOOK_URL; variable PUBLIC_BASE_URL; optional variables
-#   RCLONE_REMOTE, SIDELOAD_SUBNET, CLOUDFLARED_TAG, MYSQL_IMAGE, DEPLOY_USER; environment "production" (deployments
+#   RCLONE_REMOTE, SIDELOAD_SUBNET, CLOUDFLARED_TAG, MYSQL_IMAGE, APP_MEMORY_LIMIT, DEPLOY_USER; environment "production" (deployments
 #   limited to main).
 name: deploy
 
@@ -204,6 +204,7 @@ jobs:
           SIDELOAD_SUBNET: ${{ vars.SIDELOAD_SUBNET }}
           CLOUDFLARED_TAG: ${{ vars.CLOUDFLARED_TAG }}
           MYSQL_IMAGE: ${{ vars.MYSQL_IMAGE }}
+          APP_MEMORY_LIMIT: ${{ vars.APP_MEMORY_LIMIT }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN; do
@@ -229,13 +230,15 @@ jobs:
           [ -z "$CLOUDFLARED_TAG" ] || [[ "$CLOUDFLARED_TAG" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}(@sha256:[0-9a-f]{64})?$ ]] || fail "CLOUDFLARED_TAG must be a release like 2026.10.4 (optionally @sha256:<digest>)"
           # The official image at an exact version (setup.sh refuses a downgrade of an existing database).
           [ -z "$MYSQL_IMAGE" ] || [[ "$MYSQL_IMAGE" =~ ^mysql:[0-9]+\.[0-9]+\.[0-9]+(@sha256:[0-9a-f]{64})?$ ]] || fail "MYSQL_IMAGE must be like mysql:8.4.7 (optionally @sha256:<digest>)"
+          # 1 to 6 GiB: less cannot build a publication, more would crowd out the owner's other projects on the 12 GB server.
+          [ -z "$APP_MEMORY_LIMIT" ] || [[ "$APP_MEMORY_LIMIT" =~ ^[1-6]g$ ]] || fail "APP_MEMORY_LIMIT must be a whole number of GiB from 1g to 6g, like 3g"
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
                       BACKUP_PASSPHRASE_PREVIOUS TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL; do
             case "${!name}" in *"'"*|*$'\n'*) fail "$name contains a single quote or a newline" ;; esac
           done
           for name in MYSQL_ROOT_PASSWORD MYSQL_PASSWORD ADMIN_INITIAL_PASSWORD TUNNEL_TOKEN BACKUP_PASSPHRASE \
                       BACKUP_PASSPHRASE_PREVIOUS TELEGRAM_BOT_TOKEN DISCORD_WEBHOOK_URL \
-                      PUBLIC_BASE_URL RCLONE_REMOTE SIDELOAD_SUBNET CLOUDFLARED_TAG MYSQL_IMAGE; do
+                      PUBLIC_BASE_URL RCLONE_REMOTE SIDELOAD_SUBNET CLOUDFLARED_TAG MYSQL_IMAGE APP_MEMORY_LIMIT; do
             if [ -n "${!name}" ]; then printf "%s='%s'\n" "$name" "${!name}"; fi
           done | ssh target 'sudo /opt/sideload/setup.sh --install-env'
 

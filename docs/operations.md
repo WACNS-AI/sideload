@@ -35,6 +35,7 @@ The app's limit was 768 MiB until 2026-12-30. That day, with about 14,400 listin
 (805 of 805 MB) and the process restarted in the middle of a publication; the retry five minutes later succeeded, again
 at the limit. The publisher holds every published listing in memory while it writes the files, so its need grows with
 the catalog. Not measured: the peak at 50,000 listings.
+The GitHub variable `APP_MEMORY_LIMIT` (`1g` to `6g`) changes the limit at the next deploy, without a code change.
 
 The other projects' own limits, as written in their compose files (their business; listed only to show the server is
 overcommitted on paper, which is normal because limits are ceilings, not use): kingshot `db` 5 GiB, `app` 3 GiB,

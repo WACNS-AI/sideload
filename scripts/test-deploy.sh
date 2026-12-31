@@ -45,6 +45,10 @@ check "compose.yml defines the app service" grep -qx "  $APP_SERVICE:" "$REPO/de
 check "compose.yml defines the migrate service" grep -qx "  $MIGRATE_SERVICE:" "$REPO/deploy/compose.yml"
 # shellcheck disable=SC2016
 check "compose.yml's MySQL default is setup.sh's" grep -qF "\${MYSQL_IMAGE:-$DEFAULT_MYSQL_IMAGE}" "$REPO/deploy/compose.yml"
+# shellcheck disable=SC2016
+equal "APP_MEMORY_LIMIT sets the app's memory and swap caps alike, 3g by default" "2" \
+  "$(grep -cE '^  mem(swap)?_limit: \$\{APP_MEMORY_LIMIT:-3g\}$' "$REPO/deploy/compose.yml")"
+check "the deploy job writes APP_MEMORY_LIMIT into .env" grep -qE '^ +PUBLIC_BASE_URL .* APP_MEMORY_LIMIT; do$' "$REPO/.github/workflows/deploy.yml"
 
 echo "== image tags"
 check "short sha tag" valid_tag sha-1a2b3c4
