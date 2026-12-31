@@ -22,8 +22,10 @@ public sealed class WTelegramGateway : ITelegramGateway
             client = NewClient(account.ApiId, account.ApiHash, session);
             await CallAsync(() => client.ConnectAsync(), ct);
             // Asks who is signed in: fails when the session was ended from another device.
-            await CallAsync(() => client.Users_GetUsers(InputUser.Self), ct);
-            return new Reader(client, session);
+            // The library's own User property is set only by a sign-in, not by a stored session.
+            var self = (await CallAsync(() => client.Users_GetUsers(InputUser.Self), ct)).OfType<User>().FirstOrDefault()
+                ?? throw new TelegramException("telegram_signed_out", "Telegram no longer accepts the stored sign-in.", signedOut: true);
+            return new Reader(client, session, self);
         }
         catch (Exception ex)
         {
@@ -99,16 +101,17 @@ public sealed class WTelegramGateway : ITelegramGateway
         }
 
         public TelegramAccount Account => _signedIn && _client?.User is { } user && _session.Bytes is { } session
-            ? new TelegramAccount(apiId, apiHash, user.id, user.MainUsername is { Length: > 0 } name ? "@" + name : $"{user.first_name} {user.last_name}".Trim(), session)
+            ? new TelegramAccount(apiId, apiHash, user.id, user.MainUsername is { Length: > 0 } name ? "@" + name : $"{user.first_name} {user.last_name}".Trim(), session, user.phone)
             : throw new InvalidOperationException("Not signed in.");
 
         public ValueTask DisposeAsync() => _client?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 
-    private sealed class Reader(Client client, SessionHolder session) : ITelegramReader
+    private sealed class Reader(Client client, SessionHolder session, User self) : ITelegramReader
     {
         public Client Client => client;
         public byte[] Session => session.Bytes!;
+        public string? Phone => self.phone;
 
         public async Task<TelegramChannelInfo> ResolveAsync(string name, CancellationToken ct)
         {
@@ -157,7 +160,7 @@ public sealed class WTelegramGateway : ITelegramGateway
             var updates = await CallAsync(() => client.Channels_CreateChannel("Sideload storage", "App files that Sideload offers. Deleting a post here removes the file from Sideload.",
                 broadcast: true), ct);
             var channel = updates.Chats.Values.OfType<Channel>().FirstOrDefault() ?? throw new TelegramException("telegram_error", "Telegram did not create the storage channel.");
-            return new TelegramStorage(client.User.id, channel.id, channel.access_hash);
+            return new TelegramStorage(self.id, channel.id, channel.access_hash);
         }
 
         public async Task<bool> StorageExistsAsync(TelegramStorage storage, CancellationToken ct)

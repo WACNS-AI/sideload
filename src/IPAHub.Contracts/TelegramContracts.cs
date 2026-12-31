@@ -48,8 +48,9 @@ public static class TelegramFileStates
     public static readonly IReadOnlyList<string> All = [Waiting, Unreadable, Linked, Stored, ToCopy, NotCopied, TooLarge, StorageFull];
 }
 
-/// <summary><c>Readable</c> is false when the stored sign-in can no longer be decrypted: sign in again.</summary>
-public sealed record TelegramAccountDto(string DisplayName, bool Readable, DateTimeOffset SignedInAt, string? Problem, DateTimeOffset? PausedUntil);
+/// <summary><c>Readable</c> is false when the stored sign-in can no longer be decrypted: sign in again. <c>PhoneHint</c> is the
+/// number with its middle hidden, or null while it is not known.</summary>
+public sealed record TelegramAccountDto(string DisplayName, string? PhoneHint, bool Readable, DateTimeOffset SignedInAt, string? Problem, DateTimeOffset? PausedUntil);
 
 /// <summary>The Cloudflare R2 bucket. The keys are never returned. <c>Readable</c> is false when they can no longer be decrypted.</summary>
 public sealed record TelegramCloudDto(string? AccountId, string? Bucket, string? PublicBaseUrl, bool Readable, DateTimeOffset UpdatedAt);
@@ -95,3 +96,10 @@ public sealed record SaveTelegramCloudRequest(string AccountId, string Bucket, s
 
 /// <summary>PUT /telegram/channels/{id}/storage (Owner). Null: the channel follows the setting for all channels.</summary>
 public sealed record SetTelegramChannelStorageRequest(string? Storage, string Reason);
+
+/// <summary>GET /telegram/account/phone (Owner): the full number, asked for only when an owner wants to see it.</summary>
+public sealed record TelegramPhoneDto(string Phone)
+{
+    /// <summary>Never prints the number.</summary>
+    public override string ToString() => nameof(TelegramPhoneDto);
+}

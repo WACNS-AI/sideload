@@ -49,7 +49,10 @@ public sealed class TelegramConnection(Db db, ITelegramGateway gateway, Integrat
             {
                 try
                 {
-                    _shared = new Shared(await gateway.OpenAsync(account, ct), account, stored.Revision);
+                    var reader = await gateway.OpenAsync(account, ct);
+                    var current = account with { Phone = reader.Phone ?? account.Phone };
+                    _shared = new Shared(reader, current, stored.Revision);
+                    if (current.Phone != account.Phone) await secrets.ReplaceAsync(IntegrationSecretStore.Telegram, stored.Revision, current, ct);
                     _problem = null;
                 }
                 catch (TelegramException ex)

@@ -96,6 +96,8 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         /// <summary>The private storage channel.</summary>
         public ConcurrentDictionary<int, Post> Kept { get; } = [];
         public int StorageChannels { get; private set; }
+        public string? PhoneAtSignIn { get; set; } = "97312345678";
+        public string? Phone => "97312345678";
         public bool StorageDeleted { get; set; }
         public long User { get; set; } = 5;
         public bool CloudReachable { get; set; } = true;
@@ -107,7 +109,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         private sealed class SignIn(int id, string hash, FakeTelegram t) : ITelegramSignIn
         {
-            public TelegramAccount Account => new(id, hash, t.User, "@reader", Encoding.ASCII.GetBytes("session-bytes"));
+            public TelegramAccount Account => new(id, hash, t.User, "@reader", Encoding.ASCII.GetBytes("session-bytes"), t.PhoneAtSignIn);
             public Task<string?> SendAsync(string value, CancellationToken ct) => Task.FromResult(value switch
             {
                 "+97312345678" => "verification_code", "+97300000000" => "name", "11111" => "password", "hunter2" => null, _ => (string?)"verification_code",
@@ -546,6 +548,8 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         Assert.Equal(HttpStatusCode.OK, (await PutCloud()).StatusCode);
         var page = await (await auditor.Get("/telegram")).Content.ReadAsStringAsync();
         Assert.Contains("@reader", page, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Forbidden, (await auditor.Get("/telegram/account/phone")).StatusCode);
+        Assert.Equal("+97312345678", (await (await _owner.Get("/telegram/account/phone")).JsonAsync(HttpStatusCode.OK)).GetProperty("phone").GetString());
         await using var c = await db.Db.OpenAsync(CancellationToken.None);
         var rows = (await c.QueryAsync<byte[]>("SELECT Ciphertext FROM IntegrationSecrets")).Select(Encoding.Latin1.GetString);
         var audits = await c.QueryAsync<string>("SELECT CONCAT(Reason, COALESCE(BeforeJson, ''), COALESCE(AfterJson, '')) FROM AuditLogs WHERE Action LIKE 'telegram.%'");
@@ -554,6 +558,16 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
 
         Assert.True((await (await _owner.DeleteAsync("/api/v1/admin/telegram/account?reason=not+needed")).JsonAsync(HttpStatusCode.OK)).GetProperty("endedAtTelegram").GetBoolean());
         Assert.Equal(JsonValueKind.Null, (await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("account").ValueKind);
+    }
+
+    [MySqlFact]
+    public async Task An_account_stored_without_its_number_gets_it_once()
+    {
+        _telegram.PhoneAtSignIn = null;
+        await SetUpAsync();
+        for (var i = 0; i < 2; i++)
+            Assert.Equal("+973 •••• 78", (await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("account").GetProperty("phoneHint").GetString());
+        Assert.Equal(1, _telegram.Opened);
     }
 
     [MySqlFact]

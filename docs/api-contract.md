@@ -345,6 +345,7 @@ The admin UI sends such a session to `/admin/account.html`.
 | POST | /admin/telegram/sign-in | admin.owner | StartTelegramSignInRequest `{ apiId, apiHash, phone, reason }` → TelegramSignInDto `{ next }`: `code`, `password` or `done`; 400 when Telegram refuses |
 | POST | /admin/telegram/sign-in/continue | admin.owner | ContinueTelegramSignInRequest `{ value }` → TelegramSignInDto; the same `next` again means the value was wrong; 409 when no sign-in is open (10 minutes) |
 | DELETE | /admin/telegram/sign-in | admin.owner | → 204; gives up an unfinished sign-in |
+| GET | /admin/telegram/account/phone | admin.owner | TelegramPhoneDto `{ phone }`, the full number; the page itself has only `phoneHint`, such as `+973 •••• 78`; 404 when not known |
 | DELETE | /admin/telegram/account | admin.owner | `reason` query parameter → TelegramSignedOutDto; 404 when none |
 | PUT | /admin/telegram/cloud | admin.owner | SaveTelegramCloudRequest `{ accountId, bucket, accessKeyId, secretAccessKey, publicBaseUrl, reason }` → TelegramCloudDto, after a test file was stored, read and deleted; 409 for another bucket while files are kept in it |
 | DELETE | /admin/telegram/cloud | admin.owner | `reason` query parameter → 204; 404 when none; 409 while files are kept in it |
