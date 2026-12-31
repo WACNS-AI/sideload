@@ -88,7 +88,10 @@ public sealed class VersionOrdering : IComparer<string?>
                 while (i < span.Length && char.IsDigit(span[i])) i++;
                 var digits = span[start..i];
                 if (digits.Length > 18) digits = digits[..18];
-                tokens.Add(new Token(true, long.Parse(digits, CultureInfo.InvariantCulture), string.Empty));
+                // Digits of any script: "١.٢" is 1.2. long.Parse would refuse them.
+                var number = 0L;
+                foreach (var d in digits) number = number * 10 + CharUnicodeInfo.GetDecimalDigitValue(d);
+                tokens.Add(new Token(true, number, string.Empty));
             }
             else if (char.IsLetter(span[i]))
             {

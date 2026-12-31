@@ -208,6 +208,7 @@
        write-only; changes are Owner only. */
     telegramRoutes: Object.freeze({ telegram: '/admin/telegram' }),
     telegramSignInSteps: Object.freeze(['code', 'password', 'done']),
+    telegramJoinResults: Object.freeze(['joined', 'already-joined', 'requested']),
     telegramFileStates: Object.freeze(['waiting', 'unreadable', 'linked', 'stored', 'to-copy', 'not-copied', 'too-large', 'storage-full']),
     telegramStorageModes: Object.freeze(['Telegram', 'Cloudflare', 'Both']),
     telegramStorageSetting: 'Telegram:Storage',

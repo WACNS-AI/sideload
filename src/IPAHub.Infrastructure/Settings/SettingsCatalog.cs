@@ -247,7 +247,7 @@ public static partial class SettingsCatalog
             Int<TelegramOptions>(tg, o => o.ScanMinutes, Telegram, "Time between looks at a channel (minutes)",
                 "Minutes between two looks at the same Telegram channel.", 5, 1440, live: true),
             Int<TelegramOptions>(tg, o => o.KeepVersions, Telegram, "Versions kept per app",
-                "Newest versions of each app whose uploaded files are kept. Older copies are deleted.", 1, 20, live: true),
+                "Highest versions of each app whose uploaded files are kept, whatever was posted last. Older copies are deleted.", 1, 20, live: true),
             Int<TelegramOptions>(tg, o => o.MaxFileMegabytes, Telegram, "Largest file (MB)",
                 "Larger files are not copied.", 10, 4096, live: true),
             Int<TelegramOptions>(tg, o => o.MaxDownloads, Telegram, "Downloads at once",

@@ -3,6 +3,12 @@ namespace IPAHub.Infrastructure.Telegram;
 /// <param name="ProtectedContent">The owner of the channel does not allow saving its files, so they are left alone.</param>
 public sealed record TelegramChannelInfo(long Id, string Name, string Title, string? About, bool ProtectedContent, object Handle);
 
+/// <summary>A private channel the account is a member of.</summary>
+public sealed record TelegramJoinedChannel(long Id, string Title, bool ProtectedContent);
+
+/// <param name="Channel">Null when the channel's admins must accept the account first.</param>
+public sealed record TelegramJoin(TelegramJoinedChannel? Channel, string Title, bool WasMember);
+
 public sealed record TelegramUpload(long FileId, string FileName, long Size, object Handle);
 
 public sealed record TelegramPost(int Id, DateTimeOffset At, string? Text, bool ProtectedContent, TelegramUpload? File, IReadOnlyList<string> Links);
@@ -20,8 +26,8 @@ public sealed class TelegramException(string code, string message, bool permanen
     public bool ConcernsAccount => SignedOut || RetryAfter is not null || Code == "telegram_unreachable";
 }
 
-/// <summary>The only way to Telegram's client API. It reads public channels without joining them, and
-/// writes only to the private storage channel it created.</summary>
+/// <summary>The only way to Telegram's client API. It reads public channels without joining them, joins a private one only
+/// when an owner gives its invitation link, and writes only to the private storage channel it created.</summary>
 public interface ITelegramGateway
 {
     ITelegramSignIn BeginSignIn(int apiId, string apiHash);
@@ -42,6 +48,12 @@ public interface ITelegramSignIn : IAsyncDisposable
 public interface ITelegramReader : IAsyncDisposable
 {
     Task<TelegramChannelInfo> ResolveAsync(string name, CancellationToken ct);
+    /// <summary>A channel the account is a member of. Fails with <see cref="TelegramSyncService.NotJoined"/> when it is not.</summary>
+    Task<TelegramChannelInfo> ResolveJoinedAsync(long id, CancellationToken ct);
+    /// <summary>The private channels the account has joined, without storage channels.</summary>
+    Task<IReadOnlyList<TelegramJoinedChannel>> PrivateChannelsAsync(CancellationToken ct);
+    /// <summary>Joins the private channel an invitation is for. Refuses groups, public channels and paid invitations without joining.</summary>
+    Task<TelegramJoin> JoinAsync(string inviteKey, CancellationToken ct);
     /// <summary>Up to 100 posts, newest first: older than <paramref name="before"/> (0: from the newest) and newer than <paramref name="after"/>.</summary>
     Task<IReadOnlyList<TelegramPost>> HistoryAsync(TelegramChannelInfo channel, int before, int after, CancellationToken ct);
     /// <summary>Those of the posts (at most 100) that still exist.</summary>

@@ -604,7 +604,7 @@ The proxy's operator sees which host is contacted, but not the address or the co
 
 ## Telegram
 
-Public Telegram channels can be sources. Files uploaded to an approved channel are stored and served by Sideload, because a Telegram file has no web address of its own; posts that link to an `.ipa` elsewhere are listed by that link ([ADR 0016](../adr/0016-telegram-channels.md)).
+Telegram channels can be sources, public and private. Files uploaded to an approved channel are stored and served by Sideload, because a Telegram file has no web address of its own; posts that link to an `.ipa` elsewhere are listed by that link ([ADR 0016](../adr/0016-telegram-channels.md)).
 
 ### Set it up (Owner only)
 
@@ -628,6 +628,23 @@ The files move at the next look at the channels. An old copy is deleted only aft
 1. **Add channel**, with an address such as `https://t.me/name`. It waits for approval.
 2. After a minute or two open its **Files**. Look at what it really offers. A channel with pirated apps must be set to **Quarantined** on the Sources page: it is then no longer read, and nothing of it is stored or public.
 3. To approve it, open **Source**, set the rights to **Permitted** with the evidence, and the status to **Active**. You also approve that Sideload hosts these files. If the channel offers modified apps, state that in the source's settings (`{"modification": "Modified"}`).
+
+### Add a private channel (Owner only)
+
+The account Sideload uses must be a member. Approving the channel makes its files public on your site, so get its owner's permission first and note it in the rights evidence.
+
+1. Choose **Join with a link** and paste the invitation link, or join in the Telegram app with the same account. The link is not stored. Audit action `telegram.join`.
+2. Choose **Add private channel** and pick it from the list. From there it is like any other channel.
+
+| Message | What to do |
+|---|---|
+| Its admins must accept the account first | Wait. Once they accept, the channel is in the list under **Add private channel**. |
+| Telegram limits how often an account may join | Wait for the time shown. Reading channels and downloads go on. |
+| The link has expired or is not valid | Ask the channel's owner for a new one. |
+| Telegram asks for an extra check | Join in the Telegram app. |
+| The account is not a member of this private channel | It left or was removed. Updates stop, and files already stored stay. Join again to go on. |
+
+Groups and paid invitations are refused. Visitors see the channel's name and files, but not its description, its address or invitation links in its posts.
 
 ### What the file states mean
 

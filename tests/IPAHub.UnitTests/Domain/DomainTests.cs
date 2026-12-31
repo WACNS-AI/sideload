@@ -18,6 +18,8 @@ public class VersionOrderingTests
     [InlineData("", "1.0", -1)]
     [InlineData("10.0.0", "9.99.99", 1)]
     [InlineData("2024.11.3", "2024.9.30", 1)]
+    [InlineData("١.٠", "1.0", 0)]
+    [InlineData("١.١٠", "1.9", 1)]
     public void Compares(string a, string b, int expected) =>
         Assert.Equal(expected, Math.Sign(VersionOrdering.Instance.Compare(a, b)));
 

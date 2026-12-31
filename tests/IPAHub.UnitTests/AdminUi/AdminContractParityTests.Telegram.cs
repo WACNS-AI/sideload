@@ -12,6 +12,7 @@ public partial class AdminContractParityTests
     {
         Assert.Equal("/admin/telegram", JsString("telegram"));
         Assert.Equal(TelegramSignInSteps.All, JsList("telegramSignInSteps"));
+        Assert.Equal(TelegramJoinResults.All, JsList("telegramJoinResults"));
         Assert.Equal(TelegramFileStates.All, JsList("telegramFileStates"));
         Assert.Equal(TelegramStorageModes.All, JsList("telegramStorageModes"));
         Assert.Equal(SettingDefinitions.KeyOf(TelegramOptions.Section, (TelegramOptions o) => o.Storage), JsString("telegramStorageSetting"));

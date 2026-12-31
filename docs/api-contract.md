@@ -347,6 +347,8 @@ The admin UI sends such a session to `/admin/account.html`.
 | DELETE | /admin/telegram/sign-in | admin.owner | → 204; gives up an unfinished sign-in |
 | GET | /admin/telegram/account/phone | admin.owner | TelegramPhoneDto `{ phone }`, the full number; the page itself has only `phoneHint`, such as `+973 •••• 78`; 404 when not known |
 | DELETE | /admin/telegram/account | admin.owner | `reason` query parameter → TelegramSignedOutDto; 404 when none |
+| GET | /admin/telegram/private-channels | admin.owner | TelegramPrivateChannelDto[] `{ url, title, protected, sourceId }`: the private channels the account has joined; add one with POST /admin/sources and its `url` (`https://t.me/c/{id}`); 409 when Telegram cannot be asked |
+| POST | /admin/telegram/private-channels/join | admin.owner | JoinTelegramChannelRequest `{ link, reason }` → TelegramJoinDto `{ result, title, channel }` with `joined`, `already-joined` or `requested` (the channel's admins must accept the account; `channel` is null); 400 for a link that cannot be used; 409 when Telegram asks to wait |
 | PUT | /admin/telegram/cloud | admin.owner | SaveTelegramCloudRequest `{ accountId, bucket, accessKeyId, secretAccessKey, publicBaseUrl, reason }` → TelegramCloudDto, after a test file was stored, read and deleted; 409 for another bucket while files are kept in it |
 | DELETE | /admin/telegram/cloud | admin.owner | `reason` query parameter → 204; 404 when none; 409 while files are kept in it |
 | PUT | /admin/telegram/channels/{id}/storage | admin.owner | SetTelegramChannelStorageRequest `{ storage, reason }` with `Telegram`, `Cloudflare`, `Both` or null (follow the setting `Telegram:Storage`) → 204; 409 when Cloudflare is not set up |

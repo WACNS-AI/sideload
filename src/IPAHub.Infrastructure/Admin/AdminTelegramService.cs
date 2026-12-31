@@ -225,6 +225,93 @@ public sealed class AdminTelegramService(Db db, TelegramStore store, TelegramCon
         return AdminResult<TelegramSignedOutDto>.Ok(new TelegramSignedOutDto(ended));
     }
 
+    // ------------------------------------------------------------------ private channels
+
+    /// <summary>Telegram's own wait after too many joins. It says nothing about reading channels, so those go on.</summary>
+    private DateTimeOffset _joinAfter;
+
+    public async Task<AdminResult<IReadOnlyList<TelegramPrivateChannelDto>>> PrivateChannelsAsync(CancellationToken ct)
+    {
+        try
+        {
+            await using var lease = await connection.UseAsync(ct);
+            try
+            {
+                var storage = await connection.StorageAsync(ct);
+                var joined = (await lease.Reader.PrivateChannelsAsync(ct)).Where(c => c.Id != storage?.ChannelId);
+                var sources = await store.ChannelsAsync(ct);
+                return AdminResult<IReadOnlyList<TelegramPrivateChannelDto>>.Ok(joined.OrderBy(c => c.Title, StringComparer.OrdinalIgnoreCase).Select(c => Dto(c, sources)).ToList());
+            }
+            catch (TelegramException ex) when (ex.ConcernsAccount)
+            {
+                await lease.ReportAsync(ex);
+                throw;
+            }
+        }
+        catch (TelegramException ex)
+        {
+            return AdminResult<IReadOnlyList<TelegramPrivateChannelDto>>.Conflict(ex.Message);
+        }
+    }
+
+    private static TelegramPrivateChannelDto Dto(TelegramJoinedChannel c, IReadOnlyList<TelegramChannelRow> sources)
+    {
+        var url = TelegramChannelUrl.OfPrivate(c.Id);
+        return new(url, c.Title, c.ProtectedContent, sources.FirstOrDefault(s => s.ChannelId == c.Id || s.CanonicalUrl == url)?.SourceId);
+    }
+
+    /// <summary>Joins one private channel. One at a time: Telegram limits accounts that join many.</summary>
+    public async Task<AdminResult<TelegramJoinDto>> JoinAsync(JoinTelegramChannelRequest req, AdminActor actor, CancellationToken ct)
+    {
+        if (req is null) return AdminResult<TelegramJoinDto>.Invalid("A request body is required.");
+        if (AdminValidation.CheckReason(req.Reason) is { } reasonError) return AdminResult<TelegramJoinDto>.Invalid(reasonError);
+        if (!TelegramChannelUrl.TryParseInvite(req.Link, out var key))
+            return AdminResult<TelegramJoinDto>.Invalid("link must be an invitation link to a private channel, such as https://t.me/+AbCdEfGh123.");
+        if (req.Reason.Contains(key, StringComparison.Ordinal)) return AdminResult<TelegramJoinDto>.Invalid("Do not put the invitation link into the reason.");
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (_joinAfter > clock.GetUtcNow()) return AdminResult<TelegramJoinDto>.Conflict(JoinLater());
+            await using var lease = await connection.UseAsync(ct);
+            TelegramJoin join;
+            try
+            {
+                join = await lease.Reader.JoinAsync(key, ct);
+            }
+            catch (TelegramException ex) when (ex.RetryAfter is { } wait)
+            {
+                _joinAfter = clock.GetUtcNow() + wait;
+                return AdminResult<TelegramJoinDto>.Conflict(JoinLater());
+            }
+            catch (TelegramException ex) when (ex.ConcernsAccount)
+            {
+                await lease.ReportAsync(ex);
+                throw;
+            }
+
+            var result = join.Channel is null ? TelegramJoinResults.Requested : join.WasMember ? TelegramJoinResults.AlreadyJoined : TelegramJoinResults.Joined;
+            // Joined at Telegram by now, whether or not the browser still waits.
+            if (!join.WasMember)
+                await db.InTransactionAsync(async (c, tx) =>
+                {
+                    await audit.AuditAsync(c, tx, actor, "telegram.join", TargetType, null, req.Reason, null, new { join.Title, ChannelId = join.Channel?.Id, Result = result }, clock.GetUtcNow());
+                    return 0;
+                }, CancellationToken.None);
+            return AdminResult<TelegramJoinDto>.Ok(new TelegramJoinDto(result, join.Title, join.Channel is { } joined ? Dto(joined, await store.ChannelsAsync(ct)) : null));
+        }
+        catch (TelegramException ex)
+        {
+            return ex.Permanent ? AdminResult<TelegramJoinDto>.Invalid(ex.Message) : AdminResult<TelegramJoinDto>.Conflict(ex.Message);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        string JoinLater() => $"Telegram limits how often an account may join channels. Try again in {Math.Max(1, (int)Math.Ceiling((_joinAfter - clock.GetUtcNow()).TotalMinutes))} min.";
+    }
+
     // ------------------------------------------------------------------ where files are kept
 
     public async Task<AdminResult<TelegramCloudDto>> SaveCloudAsync(SaveTelegramCloudRequest req, AdminActor actor, CancellationToken ct)

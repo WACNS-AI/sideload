@@ -129,6 +129,27 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         public Task<TelegramChannelInfo> ResolveAsync(string name, CancellationToken ct) =>
             Fails is not null ? throw Fails : Task.FromResult(new TelegramChannelInfo(ChannelId, name, "The Channel", "About it", false, this));
 
+        /// <summary>The private channels the account is in. Their posts are <see cref="Channel"/>.</summary>
+        public List<TelegramJoinedChannel> Joined { get; } = [];
+        public TelegramException? JoinFails { get; set; }
+        public int JoinCalls { get; private set; }
+
+        public Task<TelegramChannelInfo> ResolveJoinedAsync(long id, CancellationToken ct) => Joined.FirstOrDefault(c => c.Id == id) is { } c
+            ? Task.FromResult(new TelegramChannelInfo(id, "", c.Title, "Join t.me/+SecretKey99", false, this))
+            : throw new TelegramException("channel_private", "private", permanent: true);
+
+        public Task<IReadOnlyList<TelegramJoinedChannel>> PrivateChannelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<TelegramJoinedChannel>>(Joined.ToList());
+
+        public Task<TelegramJoin> JoinAsync(string inviteKey, CancellationToken ct)
+        {
+            JoinCalls++;
+            if (JoinFails is not null) throw JoinFails;
+            if (inviteKey == "NeedsAnAdmin") return Task.FromResult(new TelegramJoin(null, "Careful", false));
+            var member = Joined.FirstOrDefault(c => c.Id == 501);
+            if (member is null) Joined.Add(new TelegramJoinedChannel(501, "Secret apps", false));
+            return Task.FromResult(new TelegramJoin(Joined.First(c => c.Id == 501), "Secret apps", member is not null));
+        }
+
         private static TelegramPost Convert(Post p) => new(p.Id, new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero).AddMinutes(p.Id), p.Text, p.Protected,
             p.Content is null ? null : new TelegramUpload(BitConverter.ToInt64(SHA256.HashData(p.Content)), p.Name!, p.Content.Length, p), p.Links ?? []);
 
@@ -255,6 +276,120 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
     private async Task<Dictionary<string, string>> StatesAsync(long id) =>
         (await (await _owner.Get($"/telegram/channels/{id}/files")).JsonAsync(HttpStatusCode.OK)).EnumerateArray()
         .ToDictionary(f => f.GetProperty("fileName").GetString()!, f => f.GetProperty("state").GetString()!);
+
+    private Task<HttpResponseMessage> JoinAsync(string link) => _owner.PostJson("/telegram/private-channels/join", new { link, reason = "the developer invited us" });
+
+    [MySqlFact]
+    public async Task A_private_channel_is_joined_picked_and_keeps_its_files_after_the_account_leaves()
+    {
+        await SetUpAsync();
+        _telegram.Channel.Add(new(5, "a-1.0.ipa", Ipa("com.example.a", "A", "1.0"), "First, see https://t.me/+SecretKey99 for more"));
+
+        var joined = await (await JoinAsync("https://t.me/+SecretKey99")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal("joined", joined.GetProperty("result").GetString());
+        Assert.Equal("already-joined", (await (await JoinAsync("https://t.me/+SecretKey99")).JsonAsync(HttpStatusCode.OK)).GetProperty("result").GetString());
+        var url = joined.GetProperty("channel").GetProperty("url").GetString()!;
+        Assert.Equal("https://t.me/c/501", url);
+
+        var id = await AddAsync(url);
+        var picked = (await (await _owner.Get("/telegram/private-channels")).JsonAsync(HttpStatusCode.OK)).EnumerateArray().Single();
+        Assert.Equal(("Secret apps", id), (picked.GetProperty("title").GetString(), picked.GetProperty("sourceId").GetInt64()));
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        Assert.Equal(["a-1.0.ipa"], InTelegram());
+        var path = await PathAsync("com.example.a");
+
+        await using var c = await db.Db.OpenAsync(CancellationToken.None);
+        var row = await c.QuerySingleAsync<(string? Description, string? Website)>("SELECT Description, Website FROM Sources WHERE Id = @id", new { id });
+        Assert.Equal((null, null), row);
+        using var visitor = Visitor();
+        Assert.DoesNotContain("SecretKey99", await visitor.GetStringAsync("/api/v1/sources/" + id), StringComparison.Ordinal);
+        Assert.Equal(0, await c.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM Versions WHERE Changelog LIKE '%SecretKey99%'"));
+        Assert.Equal(1, await c.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM AuditLogs WHERE Action = 'telegram.join'"));
+        Assert.Equal(0, await c.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM AuditLogs WHERE CONCAT_WS(' ', Reason, BeforeJson, AfterJson) LIKE '%SecretKey99%'"));
+
+        // Removed from the channel: no updates, but what is there stays, and a file found before is not given up.
+        _telegram.Joined.Clear();
+        _telegram.Channel.Add(new(6, "a-2.0.ipa", Ipa("com.example.a", "A", "2.0")));
+        await SyncAsync(id);
+        var channel = (await (await _owner.Get("/telegram")).JsonAsync(HttpStatusCode.OK)).GetProperty("channels").EnumerateArray().Single();
+        Assert.Equal(TelegramSyncService.NotJoinedMessage, channel.GetProperty("errorMessage").GetString());
+        Assert.Equal(FetchOutcome.Unchanged, (await FetchAsync(id)).Outcome);
+        Assert.Equal(path, await PathAsync("com.example.a"));
+        Assert.Equal(_telegram.Channel[0].Content, await visitor.GetByteArrayAsync(path));
+
+        await JoinAsync("https://t.me/+SecretKey99");
+        await SyncAsync(id);
+        Assert.Equal(["a-1.0.ipa", "a-2.0.ipa"], InTelegram());
+    }
+
+    [MySqlFact]
+    public async Task Joining_says_what_stands_in_the_way()
+    {
+        Assert.Equal(HttpStatusCode.Conflict, (await _owner.Get("/telegram/private-channels")).StatusCode);
+        await SetUpAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await JoinAsync("https://t.me/some_app")).StatusCode);
+        Assert.Equal(0, _telegram.JoinCalls);
+
+        var asked = await (await JoinAsync("https://t.me/+NeedsAnAdmin")).JsonAsync(HttpStatusCode.OK);
+        Assert.Equal(("requested", JsonValueKind.Null), (asked.GetProperty("result").GetString(), asked.GetProperty("channel").ValueKind));
+
+        _telegram.JoinFails = new TelegramException("invite_invalid", "expired", permanent: true);
+        Assert.Equal(HttpStatusCode.BadRequest, (await JoinAsync("https://t.me/+SecretKey99")).StatusCode);
+
+        // Telegram's wait is kept without asking again, and reading channels goes on.
+        _telegram.JoinFails = new TelegramException("telegram_wait", "wait", retryAfter: TimeSpan.FromMinutes(30));
+        var calls = _telegram.JoinCalls;
+        for (var i = 0; i < 2; i++)
+        {
+            var refused = await JoinAsync("https://t.me/+SecretKey99");
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Contains("30 min", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(calls + 1, _telegram.JoinCalls);
+        Assert.Equal(HttpStatusCode.OK, (await _owner.Get("/telegram/private-channels")).StatusCode);
+
+        using var operatorClient = Client(_host, "oscar", "Operator");
+        Assert.Equal(HttpStatusCode.Forbidden, (await operatorClient.Get("/telegram/private-channels")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await operatorClient.PostJson("/telegram/private-channels/join", new { link = "https://t.me/+SecretKey99", reason = "let me in" })).StatusCode);
+    }
+
+    [MySqlFact]
+    public async Task The_highest_versions_are_kept_whatever_was_posted_last()
+    {
+        await SetUpAsync();
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        var post = 0;
+        foreach (var version in new[] { "2.10", "1.0", "2.9", "1.1", "1.2" })
+            _telegram.Channel.Add(new(++post, $"a-{version}.ipa", Ipa("com.example.a", "A", version)));
+        await SyncAsync(id);
+        Assert.Equal(["a-1.2.ipa", "a-2.10.ipa", "a-2.9.ipa"], InTelegram());
+
+        // The same version again replaces the earlier file; a higher one replaces the lowest.
+        _telegram.Channel.Add(new(++post, "again-2.9.ipa", Ipa("com.example.a", "A", "2.9", 10)));
+        _telegram.Channel.Add(new(++post, "a-3.0.ipa", Ipa("com.example.a", "A", "3.0")));
+        await SyncAsync(id);
+        Assert.Equal(["a-2.10.ipa", "a-3.0.ipa", "again-2.9.ipa"], InTelegram());
+    }
+
+    [MySqlFact]
+    public async Task The_storage_channel_is_never_a_source()
+    {
+        await SetUpAsync();
+        _telegram.Channel.Add(new(5, "a-1.0.ipa", Ipa("com.example.a", "A", "1.0")));
+        var id = await AddAsync();
+        await ApproveAsync(id);
+        await SyncAsync(id);
+        var storage = _telegram.StorageChannels;
+        _telegram.Joined.Add(new TelegramJoinedChannel(storage, "Renamed", false));
+        Assert.Empty((await (await _owner.Get("/telegram/private-channels")).JsonAsync(HttpStatusCode.OK)).EnumerateArray());
+
+        var wrong = await AddAsync($"https://t.me/c/{storage}");
+        await SyncAsync(wrong);
+        Assert.Empty(await StatesAsync(wrong));
+    }
 
     [MySqlFact]
     public async Task Nothing_is_stored_before_approval_and_a_takedown_deletes_the_copy()

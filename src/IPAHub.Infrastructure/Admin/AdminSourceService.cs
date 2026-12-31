@@ -119,8 +119,10 @@ public sealed class AdminSourceService(
             return AdminResult<AdminSourceDto>.Invalid("Unknown format.");
         // A Telegram channel is one source however its address is written, and nothing else can have its format (ADR 0016).
         var telegram = TelegramChannelUrl.TryParse(canonical, out var channelUrl, out var channelName);
+        if (!telegram && TelegramChannelUrl.TryParsePrivate(canonical, out channelUrl, out var privateId))
+            (telegram, channelName) = (true, $"Private Telegram channel {Id(privateId)}");
         if (!telegram && (TelegramChannelUrl.IsTelegramHost(canonical) || format == SourceFormat.Telegram))
-            return AdminResult<AdminSourceDto>.Invalid("Enter the address of a public Telegram channel, such as https://t.me/name. Invitation links do not work.");
+            return AdminResult<AdminSourceDto>.Invalid("Enter the address of a public Telegram channel, such as https://t.me/name. Add a private one on the Telegram page.");
         if (telegram && format is not (SourceFormat.Unknown or SourceFormat.Telegram))
             return AdminResult<AdminSourceDto>.Invalid("A Telegram address needs the format Telegram.");
         if (telegram) (canonical, format) = (channelUrl, SourceFormat.Telegram);

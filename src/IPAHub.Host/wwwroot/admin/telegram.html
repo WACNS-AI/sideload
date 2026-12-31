@@ -47,11 +47,13 @@
         <h1>Telegram</h1>
         <div class="ih-actions">
           <button type="button" class="btn btn-primary btn-sm" id="btn-add" hidden><i data-lucide="plus"></i> Add channel</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-private" hidden><i data-lucide="lock"></i> Add private channel</button>
+          <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-join" hidden><i data-lucide="link"></i> Join with a link</button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-sync" hidden><i data-lucide="refresh-cw"></i> Look for new files</button>
           <button type="button" class="btn btn-outline-secondary btn-sm" id="btn-refresh"><i data-lucide="refresh-cw"></i> Reload</button>
         </div>
       </div>
-      <p class="ih-page-lead">Sideload reads public Telegram channels as sources. App files uploaded to a channel are copied to your own storage, but only after you approve the channel and state its rights as permitted. An app stays when its original post is deleted. Its copy goes when a newer version replaces it, the app is taken down or the channel is put away. Limits are under <a href="/admin/settings.html">Settings</a>, group Telegram.</p>
+      <p class="ih-page-lead">Sideload reads Telegram channels as sources: public ones as they are, private ones once the account below has joined them. App files uploaded to a channel are copied to your own storage, but only after you approve the channel and state its rights as permitted. An app stays when its original post is deleted. Its copy goes when a newer version replaces it, the app is taken down or the channel is put away. Limits are under <a href="/admin/settings.html">Settings</a>, group Telegram.</p>
       <div id="telegram-note"></div>
       <section class="ih-section" aria-labelledby="h-account">
         <h2 id="h-account">Telegram account</h2>

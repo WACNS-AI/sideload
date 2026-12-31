@@ -29,6 +29,37 @@ public sealed class TelegramPartsTests
         Assert.Equal(name is null ? "" : "https://t.me/" + name, canonical);
     }
 
+    [Theory]
+    [InlineData("https://t.me/c/1234567890", 1234567890)]
+    [InlineData("https://t.me/c/1234567890/45/", 1234567890)]
+    [InlineData("https://t.me/c/0", 0)]
+    [InlineData("https://t.me/c/99999999999999999999", 0)]
+    [InlineData("https://t.me/c/abc", 0)]
+    [InlineData("https://t.me/c", 0)]
+    [InlineData("https://t.me/some_app", 0)]
+    [InlineData("https://example.com/c/1234567890", 0)]
+    public void A_private_channel_is_known_by_its_id(string url, long id)
+    {
+        Assert.Equal(id != 0, TelegramChannelUrl.TryParsePrivate(url, out var canonical, out var parsed));
+        Assert.Equal(id == 0 ? "" : "https://t.me/c/1234567890", canonical);
+        if (id != 0) Assert.Equal(id, parsed);
+    }
+
+    [Theory]
+    [InlineData("https://t.me/+AbC_dEf-123", "AbC_dEf-123")]
+    [InlineData(" t.me/+AbC_dEf-123 ", "AbC_dEf-123")]
+    [InlineData("https://telegram.me/joinchat/AbC_dEf-123", "AbC_dEf-123")]
+    [InlineData("https://t.me/+97312345678", null)]
+    [InlineData("https://t.me/some_app", null)]
+    [InlineData("https://t.me/+short", null)]
+    [InlineData("https://example.com/+AbC_dEf-123", null)]
+    [InlineData(null, null)]
+    public void An_invitation_link_carries_a_key(string? link, string? key)
+    {
+        Assert.Equal(key is not null, TelegramChannelUrl.TryParseInvite(link, out var parsed));
+        Assert.Equal(key ?? "", parsed);
+    }
+
     [Fact]
     public async Task An_app_file_states_its_own_details()
     {
