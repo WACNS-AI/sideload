@@ -27,6 +27,8 @@ public sealed class WTelegramGateway : ITelegramGateway
             // The library's own User property is set only by a sign-in, not by a stored session.
             var self = (await CallAsync(() => client.Users_GetUsers(InputUser.Self), ct)).OfType<User>().FirstOrDefault()
                 ?? throw new TelegramException("telegram_signed_out", "Telegram no longer accepts the stored sign-in.", signedOut: true);
+            // From here on the reader keeps short waits itself, so that it can count them.
+            client.FloodRetryThreshold = 0;
             return new Reader(client, session, self);
         }
         catch (Exception ex)
@@ -41,7 +43,7 @@ public sealed class WTelegramGateway : ITelegramGateway
     public async Task SignOutAsync(TelegramAccount account, CancellationToken ct)
     {
         await using var reader = (Reader)await OpenAsync(account, ct);
-        await CallAsync(() => reader.Client.Auth_LogOut(), ct);
+        await CallAsync(() => reader.Client.Auth_LogOut(), ct, static () => { });
     }
 
     private static Client NewClient(int apiId, string apiHash, SessionHolder session) => new(what => what switch
@@ -53,7 +55,7 @@ public sealed class WTelegramGateway : ITelegramGateway
     }, session.Bytes, session.Save) { FloodRetryThreshold = ShortWait, MaxCodePwdAttempts = 5 };
 
     /// <summary>Runs one call with a time limit and turns Telegram's errors into <see cref="TelegramException"/>.</summary>
-    private static async Task<T> CallAsync<T>(Func<Task<T>> call, CancellationToken ct, Action? onWait = null)
+    internal static async Task<T> CallAsync<T>(Func<Task<T>> call, CancellationToken ct, Action? onWait = null)
     {
         try
         {
@@ -224,6 +226,8 @@ public sealed class WTelegramGateway : ITelegramGateway
                     var part = await CallAsync(async () =>
                     {
                         var dc = await client.GetClientForDC(-document.dc_id);
+                        // Another data center has a client of its own, which does not take over the setting.
+                        dc.FloodRetryThreshold = 0;
                         return await dc.Upload_GetFile(location, offset, length);
                     }, ct);
                     return part is Upload_File file ? file.bytes : throw new TelegramException("telegram_error", "Telegram sent the file in an unknown way.");

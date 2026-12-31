@@ -56,4 +56,17 @@ public class TelegramPaceTests
         Assert.Equal(0, _pace.Seconds(rapid));
         Assert.False(await _pace.NextAsync(rapid, CancellationToken.None));
     }
+
+    [Fact]
+    public async Task A_short_wait_is_kept_and_counted_and_a_long_one_is_reported()
+    {
+        var (calls, waits) = (0, 0);
+        Task<int> Call(int seconds) => ++calls == 1 ? throw new TL.RpcException(420, "FLOOD_WAIT_X", seconds) : Task.FromResult(7);
+        Assert.Equal(7, await WTelegramGateway.CallAsync(() => Call(1), CancellationToken.None, () => waits++));
+        Assert.Equal((2, 1), (calls, waits));
+
+        calls = 0;
+        var ex = await Assert.ThrowsAsync<TelegramException>(() => WTelegramGateway.CallAsync(() => Call(29), CancellationToken.None, () => waits++));
+        Assert.Equal((TimeSpan.FromSeconds(30), 1, 1), (ex.RetryAfter, calls, waits));
+    }
 }
