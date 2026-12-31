@@ -148,6 +148,21 @@ public static class SettingDefinitions
             Live = live,
         };
 
+    /// <summary>One of a few fixed words.</summary>
+    public static SettingDefinition Choice<T>(string section, Expression<Func<T, string>> property, string group, string label, string description,
+        IReadOnlyList<string> choices, bool live = false) where T : class, new() =>
+        new()
+        {
+            Key = KeyOf(section, property),
+            Group = group,
+            Label = label,
+            Description = description,
+            Type = SettingType.Enum,
+            DefaultValue = property.Compile()(new T()),
+            AllowedValues = choices,
+            Live = live,
+        };
+
     /// <summary>A string array, edited as a comma-separated list; <paramref name="check"/> validates each item.</summary>
     public static SettingDefinition List<T>(string section, Expression<Func<T, string[]>> property, string group, string label, string description,
         int maxLength, Func<string, string?>? check = null, bool live = false) where T : class, new() =>

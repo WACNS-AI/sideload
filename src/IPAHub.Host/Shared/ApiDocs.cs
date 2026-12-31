@@ -45,7 +45,7 @@ public static partial class ApiDocs
         (AdminSourcesTag, "Add, approve, change and check sources."),
         (AdminCatalogTag, "Correct, merge, split and moderate apps, and handle reports."),
         (AdminOperationsTag, "Publications, background jobs, audit log, incidents and backups."),
-        (AdminSystemTag, "Settings, notification channels, outbound proxies and GitHub tokens."),
+        (AdminSystemTag, "Settings, notification channels, outbound proxies, GitHub tokens and Telegram."),
         (AdminIdentityTag, "Accounts and API keys. Owner only."),
     ];
 
@@ -273,6 +273,7 @@ public static partial class ApiDocs
         ("/api/v1/admin/notifications/channels/", "Notification channel id."),
         ("/api/v1/admin/proxies/", "Proxy id."),
         ("/api/v1/admin/github-tokens/", "GitHub token id."),
+        ("/api/v1/admin/telegram/channels/", "Source id of the channel."),
         ("/api/v1/admin/users/", "User id."),
         ("/api/v1/admin/apikeys/", "API key id."),
     ];

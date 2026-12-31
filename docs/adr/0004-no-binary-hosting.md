@@ -2,7 +2,8 @@
 
 - Status: accepted
 - Date: 2026-12-17
-- Amended by: [ADR 0015](0015-icons-from-app-files.md) (app icons are stored)
+- Amended by: [ADR 0015](0015-icons-from-app-files.md) (app icons are stored),
+  [ADR 0016](0016-telegram-channels.md) (files of approved Telegram channels are stored and served)
 
 ## Context
 

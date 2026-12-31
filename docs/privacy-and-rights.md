@@ -7,9 +7,10 @@ through the site's report form at https://sideload.wacns.com/transparency; there
 ## What Sideload is
 
 Sideload is an index of iOS app repository **metadata** published by third-party sources (names, versions, descriptions,
-icons and screenshots by URL, and download links). It does not host, mirror, cache or proxy app files: every download
-link points to the source's own server ([ADR 0004](adr/0004-no-binary-hosting.md)). Sideload does not check, scan or
-certify apps, and does not claim that any app is safe, legal in your country, or compatible with any installer or
+icons and screenshots by URL, and download links). It neither hosts nor proxies app files
+([ADR 0004](adr/0004-no-binary-hosting.md)) except files uploaded to Telegram channels an administrator approved, which it
+keeps in its own storage at Telegram or Cloudflare and serves ([ADR 0016](adr/0016-telegram-channels.md)). Every other
+download link points to the source's own server. Sideload does not check, scan or certify apps, and does not claim that any app is safe, legal in your country, or compatible with any installer or
 device ([ADR 0007](adr/0007-installer-compatibility-untested.md)).
 
 ## Rights policy
@@ -62,8 +63,8 @@ What happens:
 4. Appeals: a publisher who believes a takedown was mistaken can reply with evidence of permission; the entry is
    restored only after review.
 
-Because Sideload never hosts the files, a takedown here removes the link from Sideload; it does not remove the file from
-the upstream server. Requests about the file itself go to the source's operator, whose address Sideload shows on the
+A takedown removes the link from Sideload and deletes Sideload's own copy, if it has one (Telegram channels). It does not
+remove the file from the upstream server. Requests about the file itself go to the source's operator, whose address Sideload shows on the
 source page when the source publishes one.
 
 ## Privacy notice

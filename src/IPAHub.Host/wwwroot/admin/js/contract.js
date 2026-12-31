@@ -19,7 +19,7 @@
     roles: roles,
     /* Each text must match Policies.cs and the page policies below (AdminContractParityTests.ScopeHelp). */
     roleHelp: Object.freeze({
-      Owner: 'Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens and restarts.',
+      Owner: 'Everything, including users, API keys, settings, notification channels, proxies, GitHub tokens, Telegram and restarts.',
       Operator: 'Sources, discovery, jobs, incidents and publications, plus catalog moderation and reports. Not the Owner-only areas.',
       Moderator: 'Catalog moderation and reports, plus read-only access to the other admin pages except Users and API keys.',
       Auditor: 'Read-only access to the admin pages, except Catalog and Users and API keys.'
@@ -47,6 +47,7 @@
       { id: 'jobs', href: '/admin/jobs.html', label: 'Jobs', icon: 'ListChecks', policy: 'read' },
       { id: 'notifications', href: '/admin/notifications.html', label: 'Notifications', icon: 'Bell', policy: 'read' },
       { id: 'proxies', href: '/admin/proxies.html', label: 'Proxies and tokens', icon: 'Waypoints', policy: 'read' },
+      { id: 'telegram', href: '/admin/telegram.html', label: 'Telegram', icon: 'Send', policy: 'read' },
       { id: 'incidents', href: '/admin/incidents.html', label: 'Incidents', icon: 'Siren', policy: 'read' },
       { id: 'audit', href: '/admin/audit.html', label: 'Audit log', icon: 'ScrollText', policy: 'read' },
       { id: 'backups', href: '/admin/backups.html', label: 'Backups', icon: 'HardDrive', policy: 'read' },
@@ -65,13 +66,13 @@
     sourceStatuses: Object.freeze(['Discovered', 'Validating', 'PendingApproval', 'Active', 'Degraded', 'Offline', 'Disabled', 'Quarantined', 'Retired']),
     trustStates: Object.freeze(['Unreviewed', 'PublisherVerified', 'CommunityReviewed', 'Quarantined', 'Blocked']),
     rightsStates: Object.freeze(['Unknown', 'Permitted', 'Restricted', 'Revoked']),
-    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases']),
+    sourceFormats: Object.freeze(['Unknown', 'AltStore', 'ESign', 'Scarlet', 'GitHubReleases', 'Telegram']),
     modifications: Object.freeze(['Unknown', 'Original', 'OpenSource', 'Modified']),
     provenanceStates: Object.freeze(['Unverified', 'PublisherClaimed', 'Verified', 'Conflicting']),
     categories: Object.freeze(['Unknown', 'Games', 'Apps', 'Emulators', 'Utilities', 'DeveloperTools']),
     linkStates: Object.freeze(['Unknown', 'Available', 'Unavailable', 'Expired', 'Blocked']),
     jobStates: Object.freeze(['Pending', 'Leased', 'Succeeded', 'Failed', 'Cancelled', 'Dead']),
-    jobTypes: Object.freeze(['FetchSource', 'Discovery', 'Publish', 'MirrorPublish', 'DownloadCheck', 'Retention', 'NotificationDelivery', 'QualityScore']),
+    jobTypes: Object.freeze(['FetchSource', 'Discovery', 'Publish', 'MirrorPublish', 'DownloadCheck', 'Retention', 'NotificationDelivery', 'QualityScore', 'TelegramSync']),
     candidateStates: Object.freeze(['Discovered', 'Validating', 'PendingReview', 'Approved', 'Rejected', 'Duplicate']),
     candidateFinalStates: Object.freeze(['Approved', 'Rejected', 'Duplicate']),
     publicationStates: Object.freeze(['Building', 'Validated', 'Current', 'Superseded', 'Failed', 'RolledBack']),
@@ -202,6 +203,19 @@
     gitHubTokenPattern: '^(ghp_|github_pat_)[A-Za-z0-9_]{20,240}$',
     gitHubTokenNameMaxLength: 100,
     gitHubTokenMaxLength: 255,
+
+    /* Telegram channels as sources (src/IPAHub.Contracts/TelegramContracts.cs). The sign-in and the storage keys are
+       write-only; changes are Owner only. */
+    telegramRoutes: Object.freeze({ telegram: '/admin/telegram' }),
+    telegramSignInSteps: Object.freeze(['code', 'password', 'done']),
+    telegramFileStates: Object.freeze(['waiting', 'unreadable', 'linked', 'stored', 'to-copy', 'not-copied', 'too-large', 'storage-full']),
+    telegramStorageModes: Object.freeze(['Telegram', 'Cloudflare', 'Both']),
+    telegramStorageSetting: 'Telegram:Storage',
+    telegramSecretMaxLength: 200,
+    telegramApiHashPattern: '^[0-9a-f]{32}$',
+    telegramAccountIdPattern: '^[0-9a-f]{32}$',
+    telegramBucketPattern: '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$',
+    telegramKeyPattern: '^[A-Za-z0-9]{16,128}$',
 
     /* NotificationChannelKinds: NotificationChannelDto.Kind. */
     notificationKinds: Object.freeze(['Telegram', 'Discord']),

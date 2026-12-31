@@ -10,6 +10,7 @@ public static class AdapterRegistration
         services.AddSingleton<ISourceAdapter, ESignAdapter>();
         services.AddSingleton<ISourceAdapter, ScarletAdapter>();
         services.AddSingleton<ISourceAdapter, GitHubReleasesAdapter>();
+        services.AddSingleton<ISourceAdapter, TelegramAdapter>();
         return services;
     }
 }

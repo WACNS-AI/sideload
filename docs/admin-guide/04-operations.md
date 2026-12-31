@@ -9,10 +9,11 @@ This section covers the five pages that show how Sideload runs day to day:
 | Incidents | **Incidents** | Problems found by the health checks. They open and close by themselves; you can also close one by hand. |
 | Backups | **Backups** | Read-only history of database backups and restore tests. Restoring is done on the server, not here. |
 | Proxies and tokens | **Proxies and tokens** | GitHub tokens, and outbound proxies that source fetches of chosen hosts take turns with. |
+| Telegram | **Telegram** | The Telegram account, where files are kept, and the channels that are read as sources. |
 
 ## Who can see and use these pages
 
-All five pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
+All six pages are visible to every admin role. The buttons that change something are shown only to roles that may use them. The server checks the same rules again, so a hidden button cannot be bypassed.
 
 | Action | Owner | Operator | Moderator | Auditor | API key scope needed |
 |---|---|---|---|---|---|
@@ -598,3 +599,55 @@ A check asks the **Check address** (default `https://api.github.com/`) through t
 A proxy's user name and password are stored encrypted and never shown, logged or put in the audit log. Do not type them into the **Reason** box. If the page says **Login not readable**, the server's encryption keys were lost: remove the proxy and add it again.
 
 The proxy's operator sees which host is contacted, but not the address or the content, because the connection is encrypted from Sideload to the source.
+
+---
+
+## Telegram
+
+Public Telegram channels can be sources. Files uploaded to an approved channel are stored and served by Sideload, because a Telegram file has no web address of its own; posts that link to an `.ipa` elsewhere are listed by that link ([ADR 0016](../adr/0016-telegram-channels.md)).
+
+### Set it up (Owner only)
+
+1. **Account.** Use a separate Telegram account: the stored sign-in gives full access to it. At my.telegram.org create an application, then choose **Sign in** and enter its API ID, API hash and the phone number. Enter the code Telegram sends, and the password if the account has one. Audit action `telegram.sign-in`.
+2. **Cloudflare (optional).** In Cloudflare create an R2 bucket (automatic location), connect a custom domain to it, and create an API token with **Object Read & Write** for that bucket only. Choose **Set up Cloudflare** and enter the values. Sideload stores, reads and deletes a test file before it saves them. Audit action `telegram.cloud`.
+
+### Choose where files are kept (Owner only)
+
+**Choose for all channels** sets it for every channel; **Storage** beside a channel sets it for that one. Both can be changed at any time, and download links stay the same.
+
+| Choice | What happens |
+|---|---|
+| Telegram (default) | Files are in a private channel of the account, "Sideload storage". Sideload streams downloads, which uses the server's traffic. |
+| Cloudflare | Files are in the bucket. Downloads do not touch the server. Above 10 GB Cloudflare charges for space. |
+| Both | A copy in each. Downloads come from Cloudflare; Sideload streams the one in Telegram when Cloudflare's cannot be reached. |
+
+The files move at the next look at the channels. An old copy is deleted only after the new one is there. Moving from Cloudflare back to Telegram needs the original post: a file whose post is gone stays in Cloudflare.
+
+### Add a channel
+
+1. **Add channel**, with an address such as `https://t.me/name`. It waits for approval.
+2. After a minute or two open its **Files**. Look at what it really offers. A channel with pirated apps must be set to **Quarantined** on the Sources page: it is then no longer read, and nothing of it is stored or public.
+3. To approve it, open **Source**, set the rights to **Permitted** with the evidence, and the status to **Active**. You also approve that Sideload hosts these files. If the channel offers modified apps, state that in the source's settings (`{"modification": "Modified"}`).
+
+### What the file states mean
+
+| State | Meaning |
+|---|---|
+| Waiting to be read | The bundle ID, version and icon have not been read yet. |
+| Not readable | Not a usable app file, or it could not be read five times. |
+| Linked | Hosted elsewhere; listed by its own address, not copied. |
+| To be copied / Stored | The copy is waiting / is public. |
+| Not copied | The source is not approved, newer versions replaced the file, or it was taken down. |
+| Too large | Above the setting **Largest file**. |
+| Cloudflare limit reached | Kept in Cloudflare only, and the setting **Most space in Cloudflare** is used up. |
+
+### Good to know
+
+- **Take down, do not exclude, when a file must go.** A takedown stops the link at once and deletes the copy within about a minute; an exclusion only hides the listing.
+- An app stays when its original post is deleted. It goes when newer versions replace it, it is taken down, or the channel is put away.
+- Leave the channel "Sideload storage" alone in the Telegram app: deleting a post there deletes the app's file.
+- The limits are in Settings, group Telegram. **Most space in Cloudflare** also caps the bill.
+- The bucket can be changed or removed only while no file is kept in it. To empty it, set every channel to Telegram and wait until **In Cloudflare** shows 0 files.
+- If Telegram ends the sign-in, a **Problem** shows here. Then streamed downloads and updates stop until you sign in again; downloads from Cloudflare go on.
+- Signing in with another account starts a new storage channel, and the files are copied again.
+- Cloudflare may limit a site that streams many large files. Keep busy channels in Cloudflare.

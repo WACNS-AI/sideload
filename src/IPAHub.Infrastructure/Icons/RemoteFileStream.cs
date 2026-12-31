@@ -8,9 +8,12 @@ public sealed class RemoteFileException(string code, bool permanent) : Exception
     public bool Permanent { get; } = permanent;
 }
 
+/// <summary>One block of a remote file and the size of the whole file. Throws <see cref="RemoteFileException"/>.</summary>
+public delegate Task<(byte[] Body, long Total)> RemoteBlockReader(long from, int length, CancellationToken ct);
+
 /// <summary>
 /// A remote file as a seekable stream that fetches only the blocks read, with range requests through
-/// <see cref="ISafeFetcher"/>, and never more than <see cref="MaxBlocks"/> of them. A server without range support is
+/// <see cref="ISafeFetcher"/> or any other <see cref="RemoteBlockReader"/>, and never more than <see cref="MaxBlocks"/> of them. A server without range support is
 /// refused before its body is read. A synchronous read blocks its thread for the request: .NET's zip reader loads the
 /// directory of an archive that way, a handful of blocks per file. It ends with the token the file was opened with.
 /// </summary>
@@ -20,19 +23,25 @@ public sealed class RemoteFileStream : Stream
     /// <summary>12 MB: the directory of a very large app plus its icon.</summary>
     public const int MaxBlocks = 48;
 
-    private readonly ISafeFetcher _fetcher;
-    private readonly string _url;
-    private readonly TimeSpan _deadline;
+    private readonly RemoteBlockReader _read;
     private readonly Dictionary<long, byte[]> _blocks = [];
     private readonly CancellationToken _opened;
     private long _length;
 
-    private RemoteFileStream(ISafeFetcher fetcher, string url, TimeSpan deadline, CancellationToken opened) =>
-        (_fetcher, _url, _deadline, _opened) = (fetcher, url, deadline, opened);
+    private RemoteFileStream(RemoteBlockReader read, CancellationToken opened) => (_read, _opened) = (read, opened);
 
-    public static async Task<RemoteFileStream> OpenAsync(ISafeFetcher fetcher, string url, TimeSpan requestDeadline, CancellationToken ct)
+    public static Task<RemoteFileStream> OpenAsync(ISafeFetcher fetcher, string url, TimeSpan requestDeadline, CancellationToken ct) =>
+        OpenAsync(async (from, length, token) =>
+        {
+            var response = await fetcher.GetAsync(new FetchRequest(url, null, null, length, length, requestDeadline, new ByteRange(from, length)), token);
+            return response.Status == FetchStatus.Ok && response.Body is { } body && response.TotalLength is { } total
+                ? (body, total)
+                : throw new RemoteFileException(response.ErrorCode ?? "no_body", response.Permanent);
+        }, ct);
+
+    public static async Task<RemoteFileStream> OpenAsync(RemoteBlockReader read, CancellationToken ct)
     {
-        var file = new RemoteFileStream(fetcher, url, requestDeadline, ct);
+        var file = new RemoteFileStream(read, ct);
         await file.BlockAsync(0, ct);
         return file;
     }
@@ -41,10 +50,7 @@ public sealed class RemoteFileStream : Stream
     {
         if (_blocks.TryGetValue(index, out var block)) return block;
         if (_blocks.Count >= MaxBlocks) throw new RemoteFileException("too_many_reads", permanent: true);
-        var response = await _fetcher.GetAsync(new FetchRequest(_url, null, null, BlockSize, BlockSize, _deadline,
-            new ByteRange(index * BlockSize, BlockSize)), ct);
-        if (response.Status != FetchStatus.Ok || response.Body is not { } body || response.TotalLength is not { } total)
-            throw new RemoteFileException(response.ErrorCode ?? "no_body", response.Permanent);
+        var (body, total) = await _read(index * BlockSize, BlockSize, ct);
         if (_blocks.Count == 0) _length = total;
         // Replaced between two reads, or cut short: the parts would not fit together.
         if (total != _length || body.Length != Math.Min(BlockSize, total - index * BlockSize))

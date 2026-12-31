@@ -13,8 +13,10 @@ what people see is called Sideload.
 
 ## What Sideload is not
 
-- **It does not host, mirror, cache or proxy IPA files.** Every download link in the catalog and in the exports points
-  to the original upstream URL that the source published. The server stores metadata only (0 GB of binaries).
+- **It does not host, mirror, cache or proxy IPA files**, with one exception: files uploaded to a Telegram channel an
+  administrator approved are kept in a private Telegram channel and streamed, or copied to Cloudflare R2
+  ([ADR 0016](docs/adr/0016-telegram-channels.md)). Every other download link
+  points to the original upstream URL that the source published. The server itself stores no IPA files.
 - **It does not grant redistribution rights.** An app being reachable upstream does not make it eligible here. Only
   sources an administrator has approved, with rights state `Permitted`, are published, and only listed ones on the
   public surfaces; an unlisted source passes the same rule before its private feed exports anything.

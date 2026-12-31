@@ -125,6 +125,13 @@ either: without an `iconUrl` setting, ingestion reads it from the newest app fil
 ([ADR 0015](../adr/0015-icons-from-app-files.md)); the repository owner's picture is never used. A build is
 never labelled with a developer unless the settings say so.
 
+### Telegram channels (`TelegramAdapter`, `telegram/1`)
+
+A channel is not a document on the web. Its sync stores what it finds, and the fetch builds a JSON document of its own from
+that ([ADR 0016](../adr/0016-telegram-channels.md)), which only this adapter reads and detection never matches. Files with
+the same bundle ID and app name are one entry; version, build, minimum iOS and icon come from the file, the date and the
+notes from the post. Settings: `modification`, `developer`, `category`.
+
 ### Source settings (`Sources.SettingsJson` → `AdapterContext`)
 
 The adapter (`AdapterContext.FromSettings`) defines which settings exist. The admin API (`SourceSettingsKeys`, checked

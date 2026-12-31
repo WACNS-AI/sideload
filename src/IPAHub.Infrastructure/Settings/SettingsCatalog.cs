@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using IPAHub.Application.Ingestion;
 using IPAHub.Application.Publication;
 using IPAHub.Application.Publication.Custom;
+using IPAHub.Contracts.Admin;
 using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.Http;
 using IPAHub.Infrastructure.Http.Proxies;
@@ -9,6 +10,7 @@ using IPAHub.Infrastructure.Operations;
 using IPAHub.Infrastructure.Persistence;
 using IPAHub.Infrastructure.ReadModels;
 using IPAHub.Infrastructure.Storage;
+using IPAHub.Infrastructure.Telegram;
 using static IPAHub.Infrastructure.Settings.SettingDefinitions;
 
 namespace IPAHub.Infrastructure.Settings;
@@ -20,7 +22,7 @@ namespace IPAHub.Infrastructure.Settings;
 /// <c>Publication:PinnedGeneration</c>, shrink acceptances <c>Ingestion:AcceptShrink:*</c>) are not settings.
 /// Every consumer reads these through <c>IOptions&lt;T&gt;</c> (computed once per process), so they apply after a
 /// restart, except the two download-check settings that are read from SystemSettings on every scheduling pass and the
-/// proxy settings, which are read through <c>IOptionsMonitor&lt;ProxyOptions&gt;</c> on every use.
+/// proxy and Telegram settings, which are read through <c>IOptionsMonitor</c> on every use.
 /// </summary>
 public static partial class SettingsCatalog
 {
@@ -35,6 +37,7 @@ public static partial class SettingsCatalog
     public const string Network = "Network";
     public const string Proxies = "Proxies";
     public const string Caching = "Caching";
+    public const string Telegram = "Telegram";
 
     private const long MiB = 1024 * 1024;
 
@@ -63,6 +66,7 @@ public static partial class SettingsCatalog
         const string fetch = FetcherOptions.Section;
         const string proxy = ProxyOptions.Section;
         const string rm = ReadModelOptions.Section;
+        const string tg = TelegramOptions.Section;
 
         return
         [
@@ -235,6 +239,21 @@ public static partial class SettingsCatalog
                 "Proxy checks running at the same time.", 1, 50, live: true),
             Int<ProxyOptions>(proxy, o => o.MaxProxies, Proxies, "Most proxies in the list",
                 "Most proxies stored. An import stops checking once the list is full.", 1, 1000, live: true),
+
+            // Telegram (the account and the channels are managed on the Telegram page)
+            Choice<TelegramOptions>(tg, o => o.Storage, Telegram, "Where files are kept",
+                "Telegram: a private Telegram channel, streamed through this server. Cloudflare: the bucket set up on the Telegram page. Both: a copy in each, with Telegram as the reserve. A channel can have its own choice on the Telegram page. Download links stay the same.",
+                TelegramStorageModes.All, live: true),
+            Int<TelegramOptions>(tg, o => o.ScanMinutes, Telegram, "Time between looks at a channel (minutes)",
+                "Minutes between two looks at the same Telegram channel.", 5, 1440, live: true),
+            Int<TelegramOptions>(tg, o => o.KeepVersions, Telegram, "Versions kept per app",
+                "Newest versions of each app whose uploaded files are kept. Older copies are deleted.", 1, 20, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxFileMegabytes, Telegram, "Largest file (MB)",
+                "Larger files are not copied.", 10, 4096, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxDownloads, Telegram, "Downloads at once",
+                "Most files streamed from Telegram to visitors at the same time. One visitor gets at most half of them. Every download uses this server's traffic.", 1, 100, live: true),
+            Int<TelegramOptions>(tg, o => o.MaxCloudGigabytes, Telegram, "Most space in Cloudflare (GB)",
+                "No more files are copied to Cloudflare once they reach this size. Cloudflare charges for space above its free amount.", 1, 10000, live: true),
 
             // Read models (public API caching)
             Seconds<ReadModelOptions>(rm, o => o.CacheSeconds, Caching, "Catalog answer cache time",

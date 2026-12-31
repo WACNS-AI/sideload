@@ -55,6 +55,8 @@ public enum SourceFormat
     ESign,
     Scarlet,
     GitHubReleases,
+    /// <summary>A public Telegram channel (ADR 0016). Not a document on the web: Sideload builds it from the channel's posts.</summary>
+    Telegram,
 }
 
 public enum ModificationType
@@ -133,6 +135,7 @@ public enum JobType
     Retention,
     NotificationDelivery,
     QualityScore,
+    TelegramSync,
 }
 
 public enum PublicationState
