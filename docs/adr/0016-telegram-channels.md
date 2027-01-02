@@ -57,7 +57,8 @@ explicit permission and administrator approval.
   within 30 minutes, which opens an incident. Streamed downloads go on. All these numbers are settings. What was learned and
   used is kept in `TelegramPace`, one row, so a restart does not start over.
 - Known posts are looked up again in parts of 2,000 per look, and only once the whole channel has been read: doing all of a
-  big channel at once held up everything else.
+  big channel at once held up everything else. Of a channel waiting for approval only the newest 200 files are read and
+  looked up again, a setting: that is what an owner judges it by.
 - A look at a channel keeps its place after every page of older posts, so a wait does not make it start over.
 - A channel's approval is tied to Telegram's channel ID. If its name passes to another channel, the source fails.
 - The Telegram session, the storage channel and the R2 keys are stored in `IntegrationSecrets`, encrypted with Data Protection,

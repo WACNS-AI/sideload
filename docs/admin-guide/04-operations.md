@@ -646,7 +646,7 @@ Every number here can be changed in Settings, and each limit can be turned off t
 ### Add a channel
 
 1. **Add channel**, with an address such as `https://t.me/name`. It waits for approval.
-2. After a minute or two open its **Files**. Look at what it really offers. A channel with pirated apps must be set to **Quarantined** on the Sources page: it is then no longer read, and nothing of it is stored or public.
+2. After a minute or two open its **Files**. Look at what it really offers. A channel with pirated apps must be set to **Quarantined** on the Sources page: it is then no longer read, and nothing of it is stored or public. Before approval Sideload reads the details of the newest 200 files only (setting **Files read before approval**), which spares the account; the others follow after it.
 3. To approve it, open **Source**, set the rights to **Permitted** with the evidence, and the status to **Active**. You also approve that Sideload hosts these files. If the channel offers modified apps, state that in the source's settings (`{"modification": "Modified"}`).
 
 ### Add a private channel (Owner only)
@@ -670,7 +670,7 @@ Groups and paid invitations are refused. Visitors see the channel's name and fil
 
 | State | Meaning |
 |---|---|
-| Waiting to be read | The bundle ID, version and icon have not been read yet. |
+| Waiting to be read | The bundle ID, version and icon have not been read yet. In a channel that waits for approval, files beyond the newest 200 stay here until you approve it. |
 | Not readable | Not a usable app file, or it could not be read five times. |
 | Linked | Hosted elsewhere; listed by its own address, not copied. |
 | To be copied / Stored | The copy is waiting / is public. |

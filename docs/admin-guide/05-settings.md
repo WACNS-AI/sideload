@@ -39,8 +39,8 @@ Each setting is marked one of two ways:
 
 | Marking | Meaning |
 |---|---|
-| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 101 settings work this way. |
-| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (23) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
+| **Applies after restart** (yellow badge) | The value is stored when you save, but the running app keeps using the value it started with. The new value takes effect the next time Sideload starts. 66 of the 102 settings work this way. |
+| No badge (live) | The value takes effect without a restart. **Download checks on**, **Checks per hour** and the settings of the groups **Proxies** (ten) and **Telegram** (24) are live. These two groups are picked up within about 15 seconds. The download-check scheduler reads them from the database at each pass, and a pass runs at most once a minute, so a change is picked up within about a minute. |
 
 While at least one saved "after restart" value is not yet in use, the page shows a **Restart pending** badge on
 those settings and a yellow banner at the top (see [5.2.5](#525-restart-banner-and-restart-sideload-now)).
@@ -268,7 +268,7 @@ after value, the source, the version, the user and the reason.
 
 ## 5.4 Reference: every setting on the page
 
-101 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
+102 settings, in the groups and order the page shows. "Applies" is **Live** or **After restart**. Defaults are the
 built-in defaults (the shipped configuration file uses the same values). Byte sizes use 1 MiB = 1,048,576 bytes.
 
 Lists (**Auto-approved hosts**): separate items with commas, semicolons, spaces or line breaks; empty items and
@@ -394,7 +394,7 @@ proxy only the attempts and rest settings matter, for GitHub tokens.
 | Checks at once | `Proxies:CheckParallel` | 10 | 1 to 50 | Live | Proxy checks running at the same time. |
 | Most proxies in the list | `Proxies:MaxProxies` | 50 | 1 to 1,000 | Live | Most proxies stored. An import stops checking once the list is full. |
 
-#### Telegram (23)
+#### Telegram (24)
 
 The account, the Cloudflare bucket and the channels are managed on the **Telegram** page ([section 4](04-operations.md#telegram)).
 
@@ -403,6 +403,7 @@ The account, the Cloudflare bucket and the channels are managed on the **Telegra
 | Where files are kept | `Telegram:Storage` | Telegram | Telegram, Cloudflare, Both | Live | Where the files of approved channels are kept, unless a channel has its own choice. Links stay the same. |
 | Time between looks at a channel (minutes) | `Telegram:ScanMinutes` | 15 | 5 to 1,440 | Live | Minutes between two looks at the same channel. |
 | Versions kept per app | `Telegram:KeepVersions` | 3 | 1 to 20 | Live | Highest versions of each app whose uploaded files are stored, whatever was posted last. Older copies are deleted. |
+| Files read before approval | `Telegram:FilesBeforeApproval` | 200 | 0 to 100,000 | Live | Newest files of a channel waiting for approval whose app details are read. The others are only listed, and read once you approve the channel. 0 reads all. |
 | Reading and copying speed | `Telegram:Pace` | Smart | Smart, Fixed, Rapid | Live | How long Sideload pauses between two steps in Telegram. See [section 4](04-operations.md#speed). |
 | Smart: first pause (seconds) | `Telegram:SmartStartSeconds` | 3 | 1 to 120 | Live | The pause between two steps until Smart has learned another. |
 | Smart: smallest pause (seconds) | `Telegram:SmartMinSeconds` | 1 | 1 to 60 | Live | Smart does not go faster than this. |

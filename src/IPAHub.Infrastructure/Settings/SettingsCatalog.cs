@@ -249,6 +249,8 @@ public static partial class SettingsCatalog
                 "Minutes between two looks at the same Telegram channel.", 5, 1440, live: true),
             Int<TelegramOptions>(tg, o => o.KeepVersions, Telegram, "Versions kept per app",
                 "Highest versions of each app whose uploaded files are kept, whatever was posted last. Older copies are deleted.", 1, 20, live: true),
+            Int<TelegramOptions>(tg, o => o.FilesBeforeApproval, Telegram, "Files read before approval",
+                "Newest files of a channel waiting for approval whose app details are read. The others are only listed, and read once you approve the channel. 0 reads all.", 0, 100_000, live: true),
             Choice<TelegramOptions>(tg, o => o.Pace, Telegram, "Reading and copying speed",
                 "Smart: slows down when Telegram asks to wait and speeds up again. Fixed: always the pause below. Rapid: no pause, with more risk that Telegram limits the account. When Telegram asks to wait, Sideload always does.",
                 TelegramPaces.All, live: true),
