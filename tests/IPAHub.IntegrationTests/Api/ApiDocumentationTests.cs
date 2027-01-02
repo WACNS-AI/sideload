@@ -147,6 +147,26 @@ public sealed class ApiDocumentationTests(ApiDocumentationTests.DocumentFixture 
     }
 
     [Fact]
+    public void Source_paging_and_bulk_update_document_their_rules()
+    {
+        var list = fx.Operation("get", "/api/v1/admin/sources");
+        var parameters = Parameters(list).ToDictionary(p => p.GetProperty("name").GetString()!, p => Text(p, "description"));
+        Assert.Contains("1 to 1000. Default 200", parameters["limit"], StringComparison.Ordinal);
+        Assert.Contains("nextCursor", parameters["cursor"], StringComparison.Ordinal);
+        Assert.Contains("offset is not supported", Text(list, "description"), StringComparison.Ordinal);
+
+        var bulk = fx.Operation("post", "/api/v1/admin/sources/bulk-update");
+        Assert.Contains("admin.operate scope", Text(bulk, "description"), StringComparison.Ordinal);
+        Assert.Contains("expectedCount", Text(bulk.GetProperty("responses").GetProperty("409"), "description"), StringComparison.Ordinal);
+        Assert.Contains("admin.operate", Text(bulk.GetProperty("responses").GetProperty("403"), "description"), StringComparison.Ordinal);
+        var examples = bulk.GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("examples");
+        Assert.True(examples.GetProperty("dryRun").GetProperty("value").GetProperty("dryRun").GetBoolean());
+        Assert.Equal(42, examples.GetProperty("realRun").GetProperty("value").GetProperty("expectedCount").GetInt32());
+        var request = fx.Root.GetProperty("components").GetProperty("schemas").GetProperty("SourceBulkUpdateRequest").GetProperty("properties");
+        Assert.Contains("409", Text(request.GetProperty("expectedCount"), "description"), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Custom_repositories_document_their_filters()
     {
         var names = Parameters(fx.Operation("get", "/custom/{installer}.json")).Select(p => p.GetProperty("name").GetString()!);

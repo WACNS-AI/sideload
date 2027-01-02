@@ -72,47 +72,58 @@ public static class SourceVisibilityTransitions
         SourceVisibility from, SourceVisibility to, DateTime nowUtc, CancellationToken ct)
     {
         if (from == to) return new VisibilityTransitionResult(false, 0, false);
+        var (held, tokensCleared) = await ApplyAsync(c, tx, [sourceId], to, nowUtc, ct);
+        return new VisibilityTransitionResult(true, held, tokensCleared > 0);
+    }
+
+    /// <summary>The same change for several sources in one set of statements. Every id must be a source whose visibility is
+    /// not <paramref name="to"/> yet and whose Sources row the transaction holds FOR UPDATE. Returns the listings held and
+    /// the number of private feed tokens cleared.</summary>
+    public static async Task<(int ListingsHeld, int TokensCleared)> ApplyAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyCollection<long> sourceIds,
+        SourceVisibility to, DateTime nowUtc, CancellationToken ct)
+    {
+        if (sourceIds.Count == 0) return (0, 0);
 
         await c.ExecuteAsync(new CommandDefinition(
-            "UPDATE Sources SET Visibility = @visibility, UpdatedAt = @nowUtc, RowVersion = RowVersion + 1 WHERE Id = @sourceId",
-            new { visibility = to.ToString(), nowUtc, sourceId }, tx, cancellationToken: ct));
+            "UPDATE Sources SET Visibility = @visibility, UpdatedAt = @nowUtc, RowVersion = RowVersion + 1 WHERE Id IN @sourceIds",
+            new { visibility = to.ToString(), nowUtc, sourceIds }, tx, cancellationToken: ct));
         await c.ExecuteAsync(new CommandDefinition(
-            "DELETE FROM SourceParseState WHERE SourceId = @sourceId", new { sourceId }, tx, cancellationToken: ct));
+            "DELETE FROM SourceParseState WHERE SourceId IN @sourceIds", new { sourceIds }, tx, cancellationToken: ct));
 
         var held = 0;
-        var tokenCleared = false;
+        var tokensCleared = 0;
         if (to == SourceVisibility.Listed)
         {
-            tokenCleared = await SourceRepository.ClearFeedTokenAsync(c, tx, sourceId, nowUtc, ct);
+            tokensCleared = await SourceRepository.ClearFeedTokensAsync(c, tx, sourceIds, nowUtc, ct);
             await c.ExecuteAsync(new CommandDefinition(
-                "DELETE FROM SourceListingMetadata WHERE SourceId = @sourceId", new { sourceId }, tx, cancellationToken: ct));
+                "DELETE FROM SourceListingMetadata WHERE SourceId IN @sourceIds", new { sourceIds }, tx, cancellationToken: ct));
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE VersionSources SET StatedReleaseDate = NULL, StatedMinOS = NULL, StatedChangelog = NULL
-                WHERE SourceId = @sourceId AND (StatedReleaseDate IS NOT NULL OR StatedMinOS IS NOT NULL OR StatedChangelog IS NOT NULL)
-                """, new { sourceId }, tx, cancellationToken: ct));
+                WHERE SourceId IN @sourceIds AND (StatedReleaseDate IS NOT NULL OR StatedMinOS IS NOT NULL OR StatedChangelog IS NOT NULL)
+                """, new { sourceIds }, tx, cancellationToken: ct));
             held = await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE VersionSources SET Eligibility = 'PendingReview' WHERE SourceId = @sourceId AND Eligibility = 'Eligible'",
-                new { sourceId }, tx, cancellationToken: ct));
+                "UPDATE VersionSources SET Eligibility = 'PendingReview' WHERE SourceId IN @sourceIds AND Eligibility = 'Eligible'",
+                new { sourceIds }, tx, cancellationToken: ct));
             // When it first listed something while unlisted is not public: from now on it is the time it became Listed.
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE VersionSources SET FirstSeenAt = @nowUtc WHERE SourceId = @sourceId AND FirstSeenAt < @nowUtc",
-                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+                "UPDATE VersionSources SET FirstSeenAt = @nowUtc WHERE SourceId IN @sourceIds AND FirstSeenAt < @nowUtc",
+                new { sourceIds, nowUtc }, tx, cancellationToken: ct));
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE DownloadLinks SET FirstSeenAt = @nowUtc WHERE SourceId = @sourceId AND FirstSeenAt < @nowUtc",
-                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+                "UPDATE DownloadLinks SET FirstSeenAt = @nowUtc WHERE SourceId IN @sourceIds AND FirstSeenAt < @nowUtc",
+                new { sourceIds, nowUtc }, tx, cancellationToken: ct));
             // Nor when its links were checked, how it was fetched or how it scored meanwhile: the public link, health and
             // source answers show those. The link checker checks its links again; the quality job scores it from what follows.
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE DownloadLinks SET LastCheckedAt = NULL, NextCheckAt = @nowUtc WHERE SourceId = @sourceId AND LastCheckedAt IS NOT NULL",
-                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+                "UPDATE DownloadLinks SET LastCheckedAt = NULL, NextCheckAt = @nowUtc WHERE SourceId IN @sourceIds AND LastCheckedAt IS NOT NULL",
+                new { sourceIds, nowUtc }, tx, cancellationToken: ct));
             await c.ExecuteAsync(new CommandDefinition(
-                "DELETE FROM SourceFetchHistory WHERE SourceId = @sourceId AND StartedAt < @nowUtc",
-                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+                "DELETE FROM SourceFetchHistory WHERE SourceId IN @sourceIds AND StartedAt < @nowUtc",
+                new { sourceIds, nowUtc }, tx, cancellationToken: ct));
             // ListedSince: the public source answers show its creation as this time when it is earlier, and its last
             // success, fetch and change as unknown until one happens from now on.
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE Sources SET QualityScore = NULL, QualitySamples = 0, ListedSince = @nowUtc WHERE Id = @sourceId",
-                new { sourceId, nowUtc }, tx, cancellationToken: ct));
+                "UPDATE Sources SET QualityScore = NULL, QualitySamples = 0, ListedSince = @nowUtc WHERE Id IN @sourceIds",
+                new { sourceIds, nowUtc }, tx, cancellationToken: ct));
         }
         else
         {
@@ -121,11 +132,11 @@ public static class SourceVisibilityTransitions
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE VersionSources vs JOIN Sources s ON s.Id = vs.SourceId
                 SET vs.Eligibility = 'Eligible'
-                WHERE vs.SourceId = @sourceId AND vs.Eligibility = 'PendingReview' AND s.RightsState = @permitted
-                """, new { sourceId, permitted = nameof(RightsState.Permitted) }, tx, cancellationToken: ct));
+                WHERE vs.SourceId IN @sourceIds AND vs.Eligibility = 'PendingReview' AND s.RightsState = @permitted
+                """, new { sourceIds, permitted = nameof(RightsState.Permitted) }, tx, cancellationToken: ct));
         }
 
         await CatalogWriter.BumpRevisionAsync(c, tx, nowUtc, ct);
-        return new VisibilityTransitionResult(true, held, tokenCleared);
+        return (held, tokensCleared);
     }
 }

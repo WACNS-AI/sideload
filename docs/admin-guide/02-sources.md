@@ -180,6 +180,7 @@ Every change on this page asks for a **"Reason"** of 3 to 1000 characters. The r
 | Save an edit | `source.update` | the source |
 | Refresh now | `source.refresh` | the source |
 | Bulk action | `source.bulk.enable`, `.disable`, `.quarantine`, `.retire`, `.refresh`, `.set-rights`, `.set-trust` or `.set-visibility` | target ID `bulk`, with the list of affected source IDs. The three set actions also write one `source.update` entry per changed source, with the same reason. |
+| Bulk update by filter (API only, `POST /api/v1/admin/sources/bulk-update`) | `source.bulk-update` | target ID `bulk`, with the filter, the new values and the counts. Each changed source also gets its own `source.update` entry. |
 | Accept the smaller document | `source.accept_shrink` | the source |
 | Generate a private feed address | `source.feed_token.create` | the source |
 | Rotate a private feed address | `source.feed_token.rotate` | the source |
@@ -235,7 +236,7 @@ Owner and Operator only. The bulk bar sits above the table.
 | "Preview and apply…" | Opens the bulk dialog. Disabled while nothing is selected. |
 | "Clear selection" | Clears the selection on every page. |
 
-At most 500 sources can be changed in one bulk action.
+At most 500 sources can be changed in one bulk action. To change every source that matches a filter, use the API: `POST /api/v1/admin/sources/bulk-update` ([API docs](https://sideload.wacns.com/api-docs#bulk-update)).
 
 **The bulk dialog works in two steps:**
 

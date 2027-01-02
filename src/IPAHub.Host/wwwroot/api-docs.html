@@ -83,10 +83,38 @@ curl -X PATCH "https://sideload.wacns.com/api/v1/admin/sources/123" \
        "trust": "CommunityReviewed", "reason": "Checked the license"}'</code></pre>
         <p>The first answer holds the new <code>id</code>, used in the second. <code>409</code> means the source already exists.</p>
 
+        <h2 class="h5" id="list-sources">List every source</h2>
+        <p>Up to 1000 sources per page, 200 when you leave <code>limit</code> out. <code>total</code> counts every match, not only the page. For the next page, send <code>nextCursor</code> as <code>cursor</code>, with the same filters. It is null on the last page.</p>
+        <pre><code>curl -H "Authorization: Bearer $SIDELOAD_API_KEY" \
+  "https://sideload.wacns.com/api/v1/admin/sources?rights=Unknown&amp;limit=200"
+# {"items": [...], "nextCursor": "1042", "total": 450, "catalogRevision": 7}
+
+curl -H "Authorization: Bearer $SIDELOAD_API_KEY" \
+  "https://sideload.wacns.com/api/v1/admin/sources?rights=Unknown&amp;limit=200&amp;cursor=1042"</code></pre>
+        <p><code>400</code> means a bad <code>limit</code>, <code>cursor</code> or filter. <code>offset</code> is not supported and also answers <code>400</code>.</p>
+
+        <h2 class="h5" id="bulk-update">Change many sources at once</h2>
+        <p>With an <code>admin.operate</code> key. <code>filter</code> and <code>set</code> take <code>status</code>, <code>rights</code>, <code>verificationStatus</code> (the trust) and <code>published</code> (true is Listed, false is Unlisted). First do a dry run. It is the default and changes nothing:</p>
+        <pre><code>curl -X POST "https://sideload.wacns.com/api/v1/admin/sources/bulk-update" \
+  -H "Authorization: Bearer $SIDELOAD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"filter": {"status": "PendingApproval", "rights": "Unknown"},
+       "set": {"status": "Active", "rights": "Permitted"},
+       "reason": "Bulk-approved by administrator", "dryRun": true}'
+# {"matched": 42, "wouldUpdate": 42, "notAllowed": 0, "byStatus": {"PendingApproval": 42},
+#  "byRights": {"Unknown": 42}, "byVerificationStatus": {"Unreviewed": 42}}</code></pre>
+        <p>Then send the same request with <code>dryRun</code> false and the <code>matched</code> count as <code>expectedCount</code>:</p>
+        <pre><code>curl -X POST "https://sideload.wacns.com/api/v1/admin/sources/bulk-update" \
+  -H "Authorization: Bearer $SIDELOAD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"filter": {"status": "PendingApproval", "rights": "Unknown"},
+       "set": {"status": "Active", "rights": "Permitted"},
+       "reason": "Bulk-approved by administrator", "dryRun": false, "expectedCount": 42}'
+# {"matched": 42, "updated": 42}</code></pre>
+        <p><code>400</code> means a bad or missing field, <code>401</code> no valid key, and <code>403</code> a key without <code>admin.operate</code>. <code>409</code> means the count has changed, or a matched source cannot move to that status, such as a retired one to <code>Active</code>. Nothing is changed then.</p>
+
         <h2 class="h5">Good to know</h2>
         <ul class="mb-0">
           <li>JSON in UTF-8 with camelCase names. Times are UTC, ISO 8601.</li>
-          <li>Paged lists return <code>{ items, nextCursor, catalogRevision }</code>. Pass <code>nextCursor</code> back as <code>cursor</code> until it is null. <code>limit</code> defaults to 50, maximum 200.</li>
+          <li>Paged lists return <code>{ items, nextCursor, catalogRevision }</code>. Pass <code>nextCursor</code> back as <code>cursor</code> until it is null. <code>limit</code> defaults to 50, maximum 200, except for the <a href="#list-sources">list of sources</a>.</li>
           <li>Errors are RFC 9457 problem details (<code>application/problem+json</code>). Every response carries <code>X-Correlation-Id</code>; quote it when you report a problem.</li>
           <li>Limits per minute: 300 reads, 60 searches, 30 custom repositories. A <code>429</code> response says in <code>Retry-After</code> how many seconds to wait.</li>
           <li>For tools such as Postman or a client generator: <a href="/api/openapi/v1.json">the OpenAPI document</a>.</li>

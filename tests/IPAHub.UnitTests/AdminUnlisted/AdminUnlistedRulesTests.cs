@@ -78,7 +78,7 @@ public sealed class AdminUnlistedRulesTests
         Assert.Contains("JOIN Applications a ON a.Id = v.ApplicationId", sql, StringComparison.Ordinal);
         Assert.Contains("JOIN Variants v ON v.Id = ver.VariantId", sql, StringComparison.Ordinal);
         Assert.Contains("JOIN Versions ver ON ver.Id = vs.VersionId", sql, StringComparison.Ordinal);
-        Assert.Contains("vs.SourceId = @id AND vs.Eligibility = 'PendingReview'", sql, StringComparison.Ordinal);
+        Assert.Contains("vs.SourceId IN @ids AND vs.Eligibility = 'PendingReview'", sql, StringComparison.Ordinal);
         // An unlisted source made listed earlier and granted its rights now: the same guarded statement.
         Assert.Equal(AdminSourceService.PromoteNonPlaceholderSql, AdminSourceService.RightsGrantPromotionSql(
             Source(RightsState.Revoked, SourceVisibility.Listed), Source(RightsState.Permitted, SourceVisibility.Listed)));
@@ -92,7 +92,7 @@ public sealed class AdminUnlistedRulesTests
         // Made unlisted and granted in one request.
         Assert.Equal(AdminSourceService.PromoteAllSql, AdminSourceService.RightsGrantPromotionSql(
             Source(RightsState.Unknown, SourceVisibility.Listed), Source(RightsState.Permitted, SourceVisibility.Unlisted)));
-        Assert.Equal("UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'",
+        Assert.Equal("UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId IN @ids AND Eligibility = 'PendingReview'",
             AdminSourceService.PromoteAllSql);
     }
 

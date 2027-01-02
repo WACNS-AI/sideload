@@ -214,6 +214,7 @@ Base /api/v1; JSON UTF-8; OpenAPI; cursor pagination (default 50, max 200); stab
 | POST | /reports | Abuse or correction report |
 | GET | /health/live, /health/ready | Operational probes (minimal public details) |
 | GET/POST/PATCH | /admin/sources | Source administration |
+| POST | /admin/sources/bulk-update | Set the same values on every source that matches a filter, dry run first |
 | POST | /admin/sources/{id}/refresh | Queue refresh |
 | POST | /admin/candidates/{id}/approve | Approve after review |
 | POST | /admin/candidates/{id}/reject | Reject with reason |

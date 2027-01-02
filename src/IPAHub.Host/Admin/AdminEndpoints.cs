@@ -33,8 +33,16 @@ public static class AdminEndpoints
     private static void MapSources(RouteGroupBuilder g)
     {
         g.MapGet("/sources", async (string? q, string? status, string? trust, string? rights, string? visibility, string? cursor, int? limit,
-            AdminSourceService svc, CancellationToken ct) => AdminHttp.ToHttp(await svc.ListAsync(q, status, trust, rights, visibility, cursor, limit, ct)))
-            .Doc<Page<AdminSourceDto>>("List every source, newest first, whatever its status or visibility.", problems: [400]);
+            string? order, HttpContext ctx, AdminSourceService svc, CancellationToken ct) =>
+            {
+                ctx.Response.Headers.CacheControl = "no-store";
+                // Ignoring it would answer the first page again and again.
+                if (ctx.Request.Query.ContainsKey("offset"))
+                    return AdminHttp.ToHttp(AdminResult<AdminSourcePageDto>.Invalid("offset is not supported. Pass nextCursor of the previous page as cursor."));
+                return AdminHttp.ToHttp(await svc.ListAsync(q, status, trust, rights, visibility, cursor, limit, order, ct));
+            })
+            .Doc<AdminSourcePageDto>("List every source by id, whatever its status or visibility, with the number that match.", problems: [400])
+            .WithDescription("Pass nextCursor back as cursor, with the same filters, until it is null. offset is not supported and answers 400.");
 
         g.MapPost("/sources", async (CreateSourceRequest body, HttpContext ctx, AdminSourceService svc, CancellationToken ct) =>
                 AdminHttp.ToHttp(await svc.CreateAsync(body, AdminHttp.Actor(ctx), ct),
@@ -54,6 +62,14 @@ public static class AdminEndpoints
                 AdminHttp.ToHttp(await svc.BulkAsync(body, AdminHttp.Actor(ctx), ct)))
             .RequireAuthorization(Policies.Operate)
             .Doc<BulkResultDto>("Apply one action to several sources. Send preview: true to count them without changing anything.", problems: [400]);
+
+        g.MapPost("/sources/bulk-update", async (SourceBulkUpdateRequest body, HttpContext ctx, AdminSourceService svc, CancellationToken ct) =>
+                AdminHttp.ToHttp(await svc.BulkUpdateAsync(body, AdminHttp.Actor(ctx), ct)))
+            .RequireAuthorization(Policies.Operate)
+            .Doc<SourceBulkUpdateResultDto>("Set the same values on every source that matches a filter. Only counts them unless dryRun is false, which also needs expectedCount.",
+                problems: [400, 409])
+            .WithDescription("Works like PATCH on each matched source: the same rules, side effects and audit entry with the reason and previous values. "
+                + "Sources already in the target state are skipped. Applied in groups of sources, so if the request fails midway, do a dry run again to see what is left.");
 
         g.MapPost("/sources/{id:long}/refresh", async (long id, ReasonRequest body, HttpContext ctx, AdminSourceService svc, CancellationToken ct) =>
                 AdminHttp.ToHttp(await svc.RefreshAsync(id, body.Reason, AdminHttp.Actor(ctx), ct), AdminHttp.Accepted))

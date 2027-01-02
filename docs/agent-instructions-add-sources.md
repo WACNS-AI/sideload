@@ -14,7 +14,7 @@ Base URL: `https://sideload.wacns.com/api/v1/admin`. JSON, camelCase. Errors are
 
 | Call | Body | Result |
 |---|---|---|
-| `GET /sources?q=<text>` | none | `{ "items": [AdminSourceDto…], "nextCursor": … }` — use it to find a source that already exists |
+| `GET /sources?q=<text>` | none | `{ "items": [AdminSourceDto…], "nextCursor": …, "total": … }` — use it to find a source that already exists |
 | `POST /sources` | `{ "url": "<source JSON URL>", "name": null, "format": null, "reason": "<why>" }`; optional `"visibility": "Listed"` or `"Unlisted"` (left out: `Listed`) | `201` with `AdminSourceDto` (`id`, `status` = `PendingApproval`, `rights` = `Unknown`, `visibility`). `409` means the URL (or an alias) already exists: look it up with `GET /sources?q=` and continue with that id |
 | `PATCH /sources/{id}` | `{ "status": "Active", "rights": "Permitted", "rightsEvidence": "<evidence URL and one-line summary>", "trust": "<PublisherVerified or CommunityReviewed>", "reason": "<why>" }` — any field you leave out or set to null is unchanged, including the optional `visibility` (`Listed` or `Unlisted`) | `200` with the updated `AdminSourceDto`. Setting `Active` queues the first fetch at once |
 | `GET /sources/{id}/history` | none | recent fetches: `result` (`Changed`, `NotModified`, `TransientFailure`, `PermanentFailure`, `Rejected`), `errorCode`, `entryCount` |
