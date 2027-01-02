@@ -6,7 +6,7 @@ The published version for API users is https://sideload.wacns.com/api-docs, rend
 (`/api/openapi/v1.json`). Its summaries and response types stand next to each route (`.Doc<T>(…)`); parameters, access and
 sections are described in `src/IPAHub.Host/Shared/ApiDocs.cs`. `ApiDocumentationTests` fails when a route or parameter has
 no description. This file adds the rules behind the answers.
-List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable order with id tie-break.
+List endpoints return `Page<T>`: `?cursor=&limit=` (default 50, max 200), stable order with id tie-break. `GET /admin/sources` has its own limits and cursor, see its row.
 
 ## Public (`/api/v1`, anonymous, cacheable, rate-limited `public-read` unless noted)
 
@@ -287,13 +287,14 @@ The admin UI sends such a session to `/admin/account.html`.
 | Method | Route | Policy | Body / returns |
 |---|---|---|---|
 | GET | /admin/overview | admin.read | AdminOverviewDto |
-| GET | /admin/sources | admin.read | Page&lt;AdminSourceDto&gt; `q, status, trust, rights, visibility` (`Listed` or `Unlisted`; another value: 400 "Unknown visibility.") |
+| GET | /admin/sources | admin.read | AdminSourcePageDto `{ items, nextCursor, total, catalogRevision }` `q, status, trust, rights, visibility` (`Listed` or `Unlisted`; another value: 400 "Unknown visibility."), `limit` (1–1000, default 200), `cursor`, `order` (`asc` by id, the default, or `desc`). Unlike the other lists, `nextCursor` is the id of the last item (null on the last page) and `total` counts every source that matches the filters. `offset` is refused with 400. `Cache-Control: no-store` |
 | POST | /admin/sources | admin.operate | CreateSourceRequest → 201 AdminSourceDto (always PendingApproval, rights Unknown; optional `settingsJson`; optional `visibility`, default `Listed`, another value: 400 "Unknown visibility.") |
 | GET | /admin/sources/{id} | admin.read | AdminSourceDto (includes `settingsJson`) |
 | PATCH | /admin/sources/{id} | admin.operate | UpdateSourceRequest → AdminSourceDto (null fields unchanged; `settingsJson: ""` or `"{}"` clears; optional `visibility`: a change runs the transition described under "Unlisted sources and private feeds"; another value: 400 "Unknown visibility.") |
 | POST | /admin/sources/{id}/feed-token | admin.owner | ReasonRequest → 200 PrivateFeedCreatedDto with `Cache-Control: no-store`: creates the private feed token, or rotates it when one exists. The only answer that ever carries the token. 400 bad reason; 404 "Source {id} not found."; 409 "Only an unlisted source can have a private feed." No API key can call it |
 | POST | /admin/sources/{id}/feed-token/revoke | admin.operate | ReasonRequest → 200 AdminSourceDto (`privateFeed` null). 400 bad reason; 404 "Source {id} not found."; 409 "Source {id} has no private feed token." |
 | POST | /admin/sources/bulk | admin.operate | BulkSourceRequest → BulkResultDto (action: SourceBulkActions) |
+| POST | /admin/sources/bulk-update | admin.operate | SourceBulkUpdateRequest `{ filter, set, reason, dryRun, expectedCount }` → SourceBulkUpdateResultDto. `filter` and `set` each take at least one of `status`, `rights`, `verificationStatus` (a TrustState; `Verified` means `PublisherVerified`) and `published` (the visibility: `true` is `Listed`, `false` is `Unlisted`; the other publication rules still apply); any other field is a 400. `dryRun` is true unless sent as false and changes nothing: `{ matched, wouldUpdate, notAllowed, byStatus, byRights, byVerificationStatus }`. A real run needs `expectedCount` and answers `{ matched, updated }`; 409, with nothing changed, when `expectedCount` is not the current `matched` or when a matched source cannot move to the requested status (`notAllowed`). Sources already in the target state are skipped. Rules, side effects and the `source.update` audit row per source are those of PATCH, plus one `source.bulk-update` row. Applied in transactions of 200 sources |
 | POST | /admin/sources/{id}/refresh | admin.operate | ReasonRequest → 202 QueuedView |
 | GET | /admin/sources/{id}/history | admin.read | AdminFetchSampleDto[] `limit` (1–500, default 100), newest first: the public FetchSampleDto fields plus `contentHash` (64 lowercase hex characters of the document received, null when none or unknown). On a `suspicious_shrink` row `entryCount` is the listing count of the rejected document. The public source health API never carries the hash |
 | POST | /admin/sources/{id}/accept-shrink | admin.owner | AcceptShrinkRequest `{ contentHash, reason }` → ShrinkAcceptanceDto `{ sourceId, contentHash, fetchQueued }`. Accepts the suspicious shrink of exactly the document with that hash (from the history row): its next fetch is applied. `fetchQueued` is true when a fetch was queued at once (approved, polled sources); otherwise it applies at the next fetch. 400 for a malformed hash or reason, 404 for an unknown source. Audited as `source.accept_shrink` |

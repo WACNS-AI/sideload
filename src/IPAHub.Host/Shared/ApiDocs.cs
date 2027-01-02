@@ -6,6 +6,7 @@ using IPAHub.Contracts;
 using IPAHub.Contracts.Admin;
 using IPAHub.Domain;
 using IPAHub.Host.Security;
+using IPAHub.Infrastructure.Admin;
 using IPAHub.Infrastructure.ReadModels;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
@@ -141,6 +142,10 @@ public static partial class ApiDocs
         }
 
         DescribeAccess(op, ctx.Description.ActionDescriptor.EndpointMetadata);
+        foreach (var (status, text) in Errors.GetValueOrDefault(method + " " + path, []))
+            if (op.Responses?.GetValueOrDefault(status) is OpenApiResponse error) error.Description = text;
+        if (path == "/api/v1/admin/sources/bulk-update" && op.RequestBody?.Content is { } content && content.TryGetValue("application/json", out var json))
+            json.Examples = BulkUpdateExamples();
         if (path.StartsWith("/custom/", StringComparison.Ordinal)) DescribeCustom(op, path.Contains("{filters}", StringComparison.Ordinal));
 
         foreach (var p in (op.Parameters ?? []).OfType<OpenApiParameter>())
@@ -169,6 +174,38 @@ public static partial class ApiDocs
         op.Description = string.IsNullOrEmpty(op.Description) ? text : op.Description + " " + text;
         op.Metadata ??= new Dictionary<string, object>();
         op.Metadata[AccessKey] = sessionOnly ? Access.Session : Access.KeyOrSession;
+    }
+
+    /// <summary>What an error means on one operation, where its name alone does not say enough.</summary>
+    private static readonly Dictionary<string, (string Status, string Text)[]> Errors = new(StringComparer.Ordinal)
+    {
+        ["GET /api/v1/admin/sources"] =
+        [
+            ("400", $"limit is not a number from 1 to {AdminSourceService.ListMaxLimit}, cursor is not a nextCursor, a filter or order has an unknown value, or offset was sent."),
+        ],
+        ["POST /api/v1/admin/sources/bulk-update"] =
+        [
+            ("400", "filter or set is empty, a field or value is unknown, the reason is missing, or dryRun is false without expectedCount."),
+            ("401", "No API key or session, or the key is not valid."),
+            ("403", "The key lacks the admin.operate scope, or the user's role does not allow it."),
+            ("409", "Nothing was changed: expectedCount is not the current number of matches, or a matched source cannot move to the requested status."),
+        ],
+    };
+
+    private static Dictionary<string, IOpenApiExample> BulkUpdateExamples()
+    {
+        static OpenApiExample Example(string summary, string json) => new() { Summary = summary, Value = JsonNode.Parse(json) };
+        return new()
+        {
+            ["dryRun"] = Example("Count the matches", """
+                { "filter": { "status": "PendingApproval", "rights": "Unknown" }, "set": { "status": "Active", "rights": "Permitted" },
+                  "reason": "Bulk-approved by administrator", "dryRun": true }
+                """),
+            ["realRun"] = Example("Make the change, with the matched count of the dry run", """
+                { "filter": { "status": "PendingApproval", "rights": "Unknown" }, "set": { "status": "Active", "rights": "Permitted" },
+                  "reason": "Bulk-approved by administrator", "dryRun": false, "expectedCount": 42 }
+                """),
+        };
     }
 
     /// <summary>The filters of /custom are read from the raw query, so the document would not know them.</summary>
@@ -215,6 +252,9 @@ public static partial class ApiDocs
             "Filters as name=value pairs joined by an underscore, for example categories=games_limit=100. Same names as the query form.",
         ["/api/v1/admin/sources q"] = "Text in the name or address, at most 200 characters.",
         ["/api/v1/admin/sources status"] = $"Source status: {Names<SourceStatus>()}.",
+        ["/api/v1/admin/sources limit"] = $"Sources per page, 1 to {AdminSourceService.ListMaxLimit}. Default {AdminSourceService.ListDefaultLimit}.",
+        ["/api/v1/admin/sources cursor"] = "The nextCursor of the previous page: the id of its last source. Leave out for the first page.",
+        ["/api/v1/admin/sources order"] = "asc (oldest first) or desc (newest first). Default asc.",
         ["/api/v1/admin/candidates state"] = $"Review state: {Names<CandidateState>()}.",
         ["/api/v1/admin/reports state"] = $"Report state: {List(ReportStates.All)}.",
         ["/api/v1/admin/reports kind"] = $"Report kind: {List(ReportKinds.All)}.",

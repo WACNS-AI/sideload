@@ -284,7 +284,7 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
     }
 
     [MySqlFact]
-    public async Task Source_list_filters_and_pages_with_an_opaque_cursor()
+    public async Task Source_list_filters_and_pages_with_a_cursor()
     {
         using var factory = new HostFactory(db);
         using var auditor = factory.ClientAs("audrey", "Auditor");
@@ -303,9 +303,9 @@ public sealed class AdminSourcesApiTests(MySqlFixture db) : IClassFixture<MySqlF
         while (cursor is not null);
 
         Assert.Equal(5, seen.Count);
-        Assert.Equal(seen.OrderByDescending(x => x), seen);
+        Assert.Equal(seen.Order(), seen);
         await (await auditor.Get("/sources?cursor=garbage")).AssertProblemAsync(HttpStatusCode.BadRequest);
-        await (await auditor.Get("/sources?limit=500")).AssertProblemAsync(HttpStatusCode.BadRequest);
+        await (await auditor.Get("/sources?limit=1001")).AssertProblemAsync(HttpStatusCode.BadRequest);
         await (await auditor.Get("/sources?trust=Shady")).AssertProblemAsync(HttpStatusCode.BadRequest);
     }
 

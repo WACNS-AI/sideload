@@ -186,11 +186,16 @@ public sealed class SourceRepository(Db db) : ISourceRepository, ISourceAliasSto
     /// <summary>Revokes the source's private feed token (hash, prefix and creation time). True when a token was cleared.
     /// Runs in the caller's transaction.</summary>
     public static async Task<bool> ClearFeedTokenAsync(MySqlConnection c, MySqlTransaction tx, long sourceId, DateTime nowUtc, CancellationToken ct) =>
-        await c.ExecuteAsync(new CommandDefinition("""
+        await ClearFeedTokensAsync(c, tx, [sourceId], nowUtc, ct) > 0;
+
+    /// <summary>As <see cref="ClearFeedTokenAsync"/> for several sources. Returns how many had a token.</summary>
+    public static Task<int> ClearFeedTokensAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyCollection<long> sourceIds, DateTime nowUtc,
+        CancellationToken ct) =>
+        c.ExecuteAsync(new CommandDefinition("""
             UPDATE Sources SET FeedTokenHash = NULL, FeedTokenPrefix = NULL, FeedTokenCreatedAt = NULL, UpdatedAt = @nowUtc,
               RowVersion = RowVersion + 1
-            WHERE Id = @sourceId AND FeedTokenHash IS NOT NULL
-            """, new { sourceId, nowUtc }, tx, cancellationToken: ct)) > 0;
+            WHERE Id IN @sourceIds AND FeedTokenHash IS NOT NULL
+            """, new { sourceIds, nowUtc }, tx, cancellationToken: ct));
 
     public async Task ApplyFetchAsync(SourceFetchUpdate u, FetchHistoryRecord h, CancellationToken ct)
     {

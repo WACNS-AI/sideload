@@ -37,24 +37,40 @@ internal static class AdminTransactional
         EnqueueRequestAsync(c, tx, JobType.Publish, null, AdminCatalogService.PublishKey, now, AdminCatalogService.PublishPriority,
             AdminCatalogService.PublishMaxAttempts, ct);
 
+    /// <summary>How a request meets an existing job with its key (see <see cref="EnqueuePublishAsync"/>).</summary>
+    private const string OnDuplicateJobSql = """
+        ON DUPLICATE KEY UPDATE
+          DueAt = CASE State WHEN 'Leased' THEN DueAt WHEN 'Pending' THEN LEAST(DueAt, @dueAt) ELSE @dueAt END,
+          Priority = CASE State WHEN 'Leased' THEN Priority WHEN 'Pending' THEN LEAST(Priority, @priority) ELSE @priority END,
+          Attempts = IF(State IN ('Leased', 'Pending'), Attempts, 0),
+          MaxAttempts = IF(State IN ('Leased', 'Pending'), MaxAttempts, @maxAttempts),
+          PayloadJson = IF(State IN ('Leased', 'Pending'), PayloadJson, NULL),
+          LastError = IF(State IN ('Leased', 'Pending'), LastError, NULL),
+          LeaseOwner = IF(State IN ('Leased', 'Pending'), LeaseOwner, NULL),
+          LeaseExpiresAt = IF(State IN ('Leased', 'Pending'), LeaseExpiresAt, NULL),
+          UpdatedAt = IF(State = 'Leased', UpdatedAt, UTC_TIMESTAMP(6)),
+          State = IF(State = 'Leased', 'Leased', 'Pending')
+        """;
+
     /// <summary>The same request-mode enqueue for any job (e.g. the first fetch of an approved source).</summary>
     public static Task EnqueueRequestAsync(MySqlConnection c, MySqlTransaction tx, JobType type, long? entityId, string key, DateTimeOffset dueAt,
         int priority, int maxAttempts, CancellationToken ct) =>
-        c.ExecuteAsync(new CommandDefinition("""
+        c.ExecuteAsync(new CommandDefinition($"""
             INSERT INTO ScheduledJobs (JobType, EntityId, IdempotencyKey, State, Priority, DueAt, Attempts, MaxAttempts, PayloadJson, CreatedAt, UpdatedAt)
             VALUES (@type, @entityId, @key, 'Pending', @priority, @dueAt, 0, @maxAttempts, NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))
-            ON DUPLICATE KEY UPDATE
-              DueAt = CASE State WHEN 'Leased' THEN DueAt WHEN 'Pending' THEN LEAST(DueAt, @dueAt) ELSE @dueAt END,
-              Priority = CASE State WHEN 'Leased' THEN Priority WHEN 'Pending' THEN LEAST(Priority, @priority) ELSE @priority END,
-              Attempts = IF(State IN ('Leased', 'Pending'), Attempts, 0),
-              MaxAttempts = IF(State IN ('Leased', 'Pending'), MaxAttempts, @maxAttempts),
-              PayloadJson = IF(State IN ('Leased', 'Pending'), PayloadJson, NULL),
-              LastError = IF(State IN ('Leased', 'Pending'), LastError, NULL),
-              LeaseOwner = IF(State IN ('Leased', 'Pending'), LeaseOwner, NULL),
-              LeaseExpiresAt = IF(State IN ('Leased', 'Pending'), LeaseExpiresAt, NULL),
-              UpdatedAt = IF(State = 'Leased', UpdatedAt, UTC_TIMESTAMP(6)),
-              State = IF(State = 'Leased', 'Leased', 'Pending')
+            {OnDuplicateJobSql}
             """, new { type = type.ToString(), entityId, key, priority, dueAt = dueAt.UtcDateTime, maxAttempts }, tx, cancellationToken: ct));
+
+    /// <summary>The request-mode fetch of several sources in one statement.</summary>
+    public static Task EnqueueFetchesAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyCollection<long> sourceIds, DateTimeOffset dueAt, int priority,
+        int maxAttempts, CancellationToken ct) =>
+        c.ExecuteAsync(new CommandDefinition($"""
+            INSERT INTO ScheduledJobs (JobType, EntityId, IdempotencyKey, State, Priority, DueAt, Attempts, MaxAttempts, PayloadJson, CreatedAt, UpdatedAt)
+            SELECT @type, s.SourceId, CONCAT(@prefix, s.SourceId), 'Pending', @priority, @dueAt, 0, @maxAttempts, NULL, UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)
+            FROM (SELECT Id AS SourceId FROM Sources WHERE Id IN @sourceIds ORDER BY Id) s
+            {OnDuplicateJobSql}
+            """, new { type = nameof(JobType.FetchSource), prefix = AdminSourceService.FetchKeyPrefix, sourceIds, priority, dueAt = dueAt.UtcDateTime, maxAttempts },
+            tx, cancellationToken: ct));
 
     /// <summary>
     /// Writes the audit row inside the caller's transaction, so the change and its audit commit together. The audit log
@@ -70,23 +86,44 @@ internal static class AdminTransactional
         return audit is AuditLog ? InsertAuditAsync(c, tx, entry, now) : audit.WriteAsync(entry, now, CancellationToken.None);
     }
 
-    internal static Task InsertAuditAsync(MySqlConnection c, MySqlTransaction tx, AuditEntry e, DateTimeOffset now) =>
-        c.ExecuteAsync(new CommandDefinition("""
-            INSERT INTO AuditLogs (At, ActorUserId, ActorName, Action, TargetType, TargetId, Reason, BeforeJson, AfterJson, CorrelationId)
-            VALUES (@At, @ActorUserId, @ActorName, @Action, @TargetType, @TargetId, @Reason, @Before, @After, @CorrelationId)
-            """, new
+    /// <summary>As <see cref="AuditAsync"/> for several targets of one action and reason, in one statement.</summary>
+    public static async Task AuditManyAsync(this IAuditLog audit, MySqlConnection c, MySqlTransaction tx, AdminActor actor, string action, string targetType,
+        string reason, IReadOnlyCollection<(string TargetId, object? Before, object? After)> targets, DateTimeOffset now)
+    {
+        var entries = targets
+            .Select(t => new AuditEntry(actor.Name, actor.UserId, action, targetType, t.TargetId, reason.Trim(), t.Before, t.After, actor.CorrelationId)).ToList();
+        if (entries.Count == 0) return;
+        if (audit is AuditLog) await InsertAuditAsync(c, tx, entries, now);
+        else foreach (var e in entries) await audit.WriteAsync(e, now, CancellationToken.None);
+    }
+
+    internal static Task InsertAuditAsync(MySqlConnection c, MySqlTransaction tx, AuditEntry e, DateTimeOffset now) => InsertAuditAsync(c, tx, [e], now);
+
+    private static Task InsertAuditAsync(MySqlConnection c, MySqlTransaction tx, IReadOnlyList<AuditEntry> entries, DateTimeOffset now)
+    {
+        // Only parameter names are composed; every value is a parameter.
+        var args = new DynamicParameters();
+        args.Add("At", now.UtcDateTime);
+        var values = new List<string>(entries.Count);
+        for (var i = 0; i < entries.Count; i++)
         {
-            At = now.UtcDateTime,
-            e.ActorUserId,
-            ActorName = SourceRepository.Cap(e.ActorName, 100),
-            Action = SourceRepository.Cap(e.Action, 100),
-            TargetType = SourceRepository.Cap(e.TargetType, 64),
-            TargetId = SourceRepository.Cap(e.TargetId, 64),
-            Reason = SourceRepository.Cap(e.Reason, 1000),
-            Before = ToJson(e.Before),
-            After = ToJson(e.After),
-            CorrelationId = SourceRepository.Cap(e.CorrelationId, 64),
-        }, tx, cancellationToken: CancellationToken.None));
+            var e = entries[i];
+            values.Add($"(@At, @ActorUserId{i}, @ActorName{i}, @Action{i}, @TargetType{i}, @TargetId{i}, @Reason{i}, @Before{i}, @After{i}, @CorrelationId{i})");
+            args.Add($"ActorUserId{i}", e.ActorUserId);
+            args.Add($"ActorName{i}", SourceRepository.Cap(e.ActorName, 100));
+            args.Add($"Action{i}", SourceRepository.Cap(e.Action, 100));
+            args.Add($"TargetType{i}", SourceRepository.Cap(e.TargetType, 64));
+            args.Add($"TargetId{i}", SourceRepository.Cap(e.TargetId, 64));
+            args.Add($"Reason{i}", SourceRepository.Cap(e.Reason, 1000));
+            args.Add($"Before{i}", ToJson(e.Before));
+            args.Add($"After{i}", ToJson(e.After));
+            args.Add($"CorrelationId{i}", SourceRepository.Cap(e.CorrelationId, 64));
+        }
+
+        return c.ExecuteAsync(new CommandDefinition(
+            "INSERT INTO AuditLogs (At, ActorUserId, ActorName, Action, TargetType, TargetId, Reason, BeforeJson, AfterJson, CorrelationId) VALUES "
+            + string.Join(", ", values), args, tx, cancellationToken: CancellationToken.None));
+    }
 
     /// <summary>Same form as <see cref="AuditLog"/>: web-cased JSON, replaced by a marker beyond 16,000 characters.</summary>
     internal static string? ToJson(object? o)

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Dapper;
@@ -21,7 +22,7 @@ namespace IPAHub.Infrastructure.Admin;
 /// changed by PATCH, whose side effects (design section 8) commit with the change; the private feed token of an unlisted
 /// source is managed by <see cref="AdminFeedTokenService"/>.
 /// </summary>
-public sealed class AdminSourceService(
+public sealed partial class AdminSourceService(
     Db db,
     ISourceRepository sources,
     IJobQueue jobs,
@@ -43,51 +44,74 @@ public sealed class AdminSourceService(
     /// <summary>Attempt budget of a requested fetch: the job queue's default.</summary>
     public const int FetchMaxAttempts = 5;
 
-    public static string FetchKey(long sourceId) => $"fetch:{sourceId}";
+    internal const string FetchKeyPrefix = "fetch:";
+
+    public static string FetchKey(long sourceId) => $"{FetchKeyPrefix}{sourceId}";
 
     // ------------------------------------------------------------------ sources
 
-    public async Task<AdminResult<Page<AdminSourceDto>>> ListAsync(string? q, string? status, string? trust, string? rights, string? visibility,
-        string? cursor, int? limit, CancellationToken ct)
+    /// <summary>Page size of <see cref="ListAsync"/> when none is asked for, and the largest one.</summary>
+    public const int ListDefaultLimit = 200;
+    public const int ListMaxLimit = 1000;
+
+    /// <summary>The filter of <see cref="ListAsync"/>, shared by the page and its total.</summary>
+    private const string ListFilterSql = """
+        (@status IS NULL OR Status = @status)
+          AND (@trust IS NULL OR TrustState = @trust)
+          AND (@rights IS NULL OR RightsState = @rights)
+          AND (@visibility IS NULL OR Visibility = @visibility)
+          AND (@like IS NULL OR Name LIKE @like OR CanonicalUrl LIKE @like)
+        """;
+
+    /// <summary>A page of sources by id: ascending, or descending for <paramref name="order"/> "desc". The cursor is the id of
+    /// the last source of the previous page, so a page never repeats or skips a source while others are added.</summary>
+    public async Task<AdminResult<AdminSourcePageDto>> ListAsync(string? q, string? status, string? trust, string? rights, string? visibility,
+        string? cursor, int? limit, string? order, CancellationToken ct)
     {
-        if (AdminCursor.TryCreate(cursor, limit, out var page) is { } pageError) return AdminResult<Page<AdminSourceDto>>.Invalid(pageError);
-        if (!AdminValidation.TryParseFilter<SourceStatus>(status, out var st)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown status.");
-        if (!AdminValidation.TryParseFilter<TrustState>(trust, out var tr)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown trust state.");
-        if (!AdminValidation.TryParseFilter<RightsState>(rights, out var rs)) return AdminResult<Page<AdminSourceDto>>.Invalid("Unknown rights state.");
-        if (!AdminValidation.TryParseFilter<SourceVisibility>(visibility, out var vis)) return AdminResult<Page<AdminSourceDto>>.Invalid(UnknownVisibility);
+        var take = limit ?? ListDefaultLimit;
+        if (take is < 1 or > ListMaxLimit) return AdminResult<AdminSourcePageDto>.Invalid($"limit must be between 1 and {ListMaxLimit}.");
+        long? after = null;
+        if (!string.IsNullOrEmpty(cursor))
+        {
+            if (!long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id < 1)
+                return AdminResult<AdminSourcePageDto>.Invalid("The cursor is not valid.");
+            after = id;
+        }
+
+        if (!AdminValidation.TryOneOf(order, ["asc", "desc"], out var direction)) return AdminResult<AdminSourcePageDto>.Invalid("order must be asc or desc.");
+        if (!AdminValidation.TryParseFilter<SourceStatus>(status, out var st)) return AdminResult<AdminSourcePageDto>.Invalid("Unknown status.");
+        if (!AdminValidation.TryParseFilter<TrustState>(trust, out var tr)) return AdminResult<AdminSourcePageDto>.Invalid("Unknown trust state.");
+        if (!AdminValidation.TryParseFilter<RightsState>(rights, out var rs)) return AdminResult<AdminSourcePageDto>.Invalid("Unknown rights state.");
+        if (!AdminValidation.TryParseFilter<SourceVisibility>(visibility, out var vis)) return AdminResult<AdminSourcePageDto>.Invalid(UnknownVisibility);
         var term = q?.Trim();
-        if (term is { Length: > 200 }) return AdminResult<Page<AdminSourceDto>>.Invalid("q must be at most 200 characters.");
+        if (term is { Length: > 200 }) return AdminResult<AdminSourcePageDto>.Invalid("q must be at most 200 characters.");
 
         await using var c = await db.OpenAsync(ct);
-        var rows = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition($"""
-            SELECT {SourceRepository.Columns} FROM Sources
-            WHERE (@before IS NULL OR Id < @before)
-              AND (@status IS NULL OR Status = @status)
-              AND (@trust IS NULL OR TrustState = @trust)
-              AND (@rights IS NULL OR RightsState = @rights)
-              AND (@visibility IS NULL OR Visibility = @visibility)
-              AND (@like IS NULL OR Name LIKE @like OR CanonicalUrl LIKE @like)
-            ORDER BY Id DESC
-            LIMIT @take
-            """, new
+        var args = new
         {
-            before = page.BeforeId,
+            after,
             status = st?.ToString(),
             trust = tr?.ToString(),
             rights = rs?.ToString(),
             visibility = vis?.ToString(),
             like = string.IsNullOrEmpty(term) ? null : AdminValidation.LikeContains(term),
-            take = page.Limit + 1,
-        }, cancellationToken: ct))).ToList();
-        var (items, next) = AdminCursor.Slice(rows, page, r => r.Id);
+            take = take + 1,
+        };
+        var keyset = direction == "desc" ? "(@after IS NULL OR Id < @after) ORDER BY Id DESC" : "(@after IS NULL OR Id > @after) ORDER BY Id";
+        var rows = (await c.QueryAsync<SourceRepository.Row>(new CommandDefinition(
+            $"SELECT {SourceRepository.Columns} FROM Sources WHERE {ListFilterSql} AND {keyset} LIMIT @take", args, cancellationToken: ct))).ToList();
+        var total = await c.ExecuteScalarAsync<long>(new CommandDefinition($"SELECT COUNT(*) FROM Sources WHERE {ListFilterSql}", args, cancellationToken: ct));
+        // The extra row only says that there is a next page.
+        var items = rows.Take(take).ToList();
+        var next = rows.Count > take ? Id(items[^1].Id) : null;
         var ids = items.Select(r => r.Id).ToArray();
         var settings = ids.Length == 0
             ? new Dictionary<long, string?>()
             : (await c.QueryAsync<(long Id, string? SettingsJson)>(new CommandDefinition(
                 "SELECT Id, SettingsJson FROM Sources WHERE Id IN @ids", new { ids }, cancellationToken: ct))).ToDictionary(r => r.Id, r => r.SettingsJson);
         var revision = await AdminSupport.CatalogRevisionAsync(c, ct);
-        return AdminResult<Page<AdminSourceDto>>.Ok(new Page<AdminSourceDto>(
-            items.Select(r => AdminSupport.ToDto(r.ToRecord(), settings.GetValueOrDefault(r.Id))).ToList(), next, revision));
+        return AdminResult<AdminSourcePageDto>.Ok(new AdminSourcePageDto(
+            items.Select(r => AdminSupport.ToDto(r.ToRecord(), settings.GetValueOrDefault(r.Id))).ToList(), next, total, revision));
     }
 
     public async Task<AdminResult<AdminSourceDto>> GetAsync(long id, CancellationToken ct)
@@ -301,7 +325,7 @@ public sealed class AdminSourceService(
                 // when it applies new content, so an unchanged upstream (304 or same hash) would otherwise keep them
                 // unpublished. Moderation decisions (Excluded, TakenDown) are left alone, as the writer does.
                 if (RightsGrantPromotionSql(b, a) is { } promote)
-                    await c.ExecuteAsync(new CommandDefinition(promote, new { id }, tx, cancellationToken: ct));
+                    await c.ExecuteAsync(new CommandDefinition(promote, new { ids = new[] { id } }, tx, cancellationToken: ct));
 
                 var oldSettings = await AdminSupport.SettingsJsonAsync(c, id, tx, ct);
                 var newSettings = oldSettings;
@@ -355,7 +379,7 @@ public sealed class AdminSourceService(
     /// after the update: only rows whose application, variant and version are not placeholders
     /// (<see cref="SourceVisibilityTransitions.NoPlaceholderSql"/>). A grant to a source that is Unlisted after the update:
     /// every PendingReview row, as before (nothing it lists is public; the private feed shows them).
-    /// The statement takes one parameter, <c>@id</c> (the source).
+    /// The statement takes one parameter, <c>@ids</c> (the sources).
     /// </summary>
     public static string? RightsGrantPromotionSql(SourceRecord before, SourceRecord after)
     {
@@ -366,7 +390,7 @@ public sealed class AdminSourceService(
 
     /// <summary>Promotes every PendingReview row of the source (an unlisted source after a rights grant).</summary>
     public const string PromoteAllSql =
-        "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId = @id AND Eligibility = 'PendingReview'";
+        "UPDATE VersionSources SET Eligibility = 'Eligible' WHERE SourceId IN @ids AND Eligibility = 'PendingReview'";
 
     /// <summary>Promotes the PendingReview rows of the source whose application, variant and version are not placeholders
     /// (a listed source after a rights grant).</summary>
@@ -376,7 +400,7 @@ public sealed class AdminSourceService(
         JOIN Variants v ON v.Id = ver.VariantId
         JOIN Applications a ON a.Id = v.ApplicationId
         SET vs.Eligibility = 'Eligible'
-        WHERE vs.SourceId = @id AND vs.Eligibility = 'PendingReview' AND {SourceVisibilityTransitions.NoPlaceholderSql}
+        WHERE vs.SourceId IN @ids AND vs.Eligibility = 'PendingReview' AND {SourceVisibilityTransitions.NoPlaceholderSql}
         """;
 
     /// <summary>The audit After view of a source update that cleared the private feed token (Unlisted to Listed): the

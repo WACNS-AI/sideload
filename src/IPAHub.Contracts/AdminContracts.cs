@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Text.Json.Serialization;
+
 namespace IPAHub.Contracts.Admin;
 
 // Admin API contract (/api/v1/admin). Every mutation requires a reason (spec §13) and is audited.
@@ -57,6 +60,14 @@ public sealed record AdminSourceDto(
     string Visibility = SourceVisibilities.Listed,
     PrivateFeedInfoDto? PrivateFeed = null);
 
+/// <summary>GET /admin/sources: one page by id. <c>NextCursor</c> is the id of the last item, null on the last page;
+/// <c>Total</c> counts every source that matches the filters, not only this page.</summary>
+public sealed record AdminSourcePageDto(
+    [property: Description("The sources of this page.")] IReadOnlyList<AdminSourceDto> Items,
+    [property: Description("Send it as cursor to get the next page. Null on the last page.")] string? NextCursor,
+    [property: Description("Every source that matches the filters, not only this page.")] long Total,
+    long CatalogRevision);
+
 /// <summary>What the admin pages may show of a source's private feed token: that one exists, never the token itself.</summary>
 public sealed record PrivateFeedInfoDto(string Prefix, DateTimeOffset CreatedAt);
 
@@ -103,6 +114,45 @@ public sealed record BulkSourceRequest(IReadOnlyList<long> Ids, string Action, s
 /// <summary>Affected: sources changed (or, in a preview, that would change). Failed: sources a set-* action could not
 /// change when applied (each source is its own transaction); always 0 in a preview and for the status actions.</summary>
 public sealed record BulkResultDto(int Affected, bool Applied, int Failed = 0);
+
+/// <summary>POST /admin/sources/bulk-update: sets the same values on every source that matches a filter. <c>DryRun</c> is
+/// true unless it is sent as false; a real run needs <c>ExpectedCount</c>, the <c>Matched</c> of the dry run. An unknown
+/// field anywhere in the request is refused.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SourceBulkUpdateRequest(
+    [property: Description("Which sources: those that match every given field. At least one field.")] SourceBulkFields? Filter,
+    [property: Description("The values to set. At least one field.")] SourceBulkFields? Set,
+    [property: Description("Why you are making this change, 3 to 1000 characters. Kept in the audit log.")] string? Reason,
+    [property: Description("True when left out: only count, change nothing. Send false to make the change.")] bool? DryRun = null,
+    [property: Description("Required when dryRun is false: the matched count of the dry run. 409 when it is no longer the number of matches.")] int? ExpectedCount = null);
+
+/// <summary>The fields a bulk update can filter on and set; null fields are left out. <c>Status</c> is a SourceStatus,
+/// <c>Rights</c> a RightsState and <c>VerificationStatus</c> a TrustState name ("Verified" is short for PublisherVerified).
+/// <c>Published</c> is the visibility: true is Listed, false is Unlisted.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record SourceBulkFields(
+    [property: Description("Source status, for example PendingApproval or Active.")] string? Status = null,
+    [property: Description("Unknown, Permitted, Restricted or Revoked.")] string? Rights = null,
+    [property: Description("The trust of the source: Unreviewed, PublisherVerified (or Verified), CommunityReviewed, Quarantined or Blocked.")] string? VerificationStatus = null,
+    [property: Description("The visibility: true is Listed, false is Unlisted. Status, rights and trust must also allow publication.")] bool? Published = null);
+
+/// <summary>A real run answers <c>Matched</c> and <c>Updated</c> only. A dry run answers <c>Matched</c>, how many of them
+/// would change (<c>WouldUpdate</c>), how many cannot take the requested status (<c>NotAllowed</c>; a real run is refused
+/// while there are any) and the matched sources counted by their current values.</summary>
+public sealed record SourceBulkUpdateResultDto(
+    [property: Description("The sources that match the filter now.")] int Matched,
+    [property: Description("Real run: the sources changed. Those already in the target state are skipped.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Updated = null,
+    [property: Description("Dry run: the matches that would change.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? WouldUpdate = null,
+    [property: Description("Dry run: the matches that cannot move to the requested status. A real run answers 409 while there are any.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? NotAllowed = null,
+    [property: Description("Dry run: matches by current status.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, int>? ByStatus = null,
+    [property: Description("Dry run: matches by current rights.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, int>? ByRights = null,
+    [property: Description("Dry run: matches by current trust.")]
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, int>? ByVerificationStatus = null);
 
 public sealed record CandidateDto(
     long Id,

@@ -274,6 +274,7 @@
           var q = filters();
           q.cursor = cursor;
           q.limit = C.pageLimit;
+          q.order = 'desc';
           return IH.api('GET', '/admin/sources', { query: q });
         },
         render: renderTable

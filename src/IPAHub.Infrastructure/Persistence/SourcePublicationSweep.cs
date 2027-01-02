@@ -30,26 +30,29 @@ public static class SourcePublicationSweep
 
     /// <summary>Sweeps the applications <paramref name="sourceId"/> supplied a field or tags for, or lists. Returns the
     /// number of applications whose published display fields or tags changed.</summary>
-    public static async Task<int> ApplyAsync(Db db, long sourceId, DateTimeOffset now, CancellationToken ct)
+    public static Task<int> ApplyAsync(Db db, long sourceId, DateTimeOffset now, CancellationToken ct) => ApplyAsync(db, [sourceId], now, ct);
+
+    /// <summary>As the single-source sweep, for several sources: an application they share is swept once.</summary>
+    public static async Task<int> ApplyAsync(Db db, IReadOnlyCollection<long> sourceIds, DateTimeOffset now, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
         // Plain read: each batch re-reads its applications under their bundle locks.
         var apps = (await c.QueryAsync<(long Id, string Bundle)>(new CommandDefinition("""
             SELECT a.Id, a.CanonicalBundleId FROM Applications a
-            WHERE a.DisplaySourceId = @sourceId
-               OR a.SubtitleSourceId = @sourceId OR a.DescriptionSourceId = @sourceId OR a.IconSourceId = @sourceId
-               OR a.DeveloperSourceId = @sourceId OR a.CategorySourceId = @sourceId
+            WHERE a.DisplaySourceId IN @sourceIds
+               OR a.SubtitleSourceId IN @sourceIds OR a.DescriptionSourceId IN @sourceIds OR a.IconSourceId IN @sourceIds
+               OR a.DeveloperSourceId IN @sourceIds OR a.CategorySourceId IN @sourceIds
             UNION
             SELECT a.Id, a.CanonicalBundleId FROM ApplicationTagSources ats JOIN Applications a ON a.Id = ats.ApplicationId
-            WHERE ats.SourceId = @sourceId
+            WHERE ats.SourceId IN @sourceIds
             UNION
             SELECT a.Id, a.CanonicalBundleId FROM VersionSources vs
             JOIN Versions ver ON ver.Id = vs.VersionId
             JOIN Variants v ON v.Id = ver.VariantId
             JOIN Applications a ON a.Id = v.ApplicationId
-            WHERE vs.SourceId = @sourceId AND vs.AbsentSince IS NULL
+            WHERE vs.SourceId IN @sourceIds AND vs.AbsentSince IS NULL
               AND EXISTS (SELECT 1 FROM ApplicationTagSources x WHERE x.ApplicationId = a.Id)
-            """, new { sourceId }, cancellationToken: ct))).ToList();
+            """, new { sourceIds }, cancellationToken: ct))).ToList();
 
         var changed = 0;
         foreach (var batch in Batches(apps, BatchSize))
