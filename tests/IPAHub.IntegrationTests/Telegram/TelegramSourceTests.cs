@@ -485,6 +485,7 @@ public sealed class TelegramSourceTests(MySqlFixture db) : IClassFixture<MySqlFi
         await ApproveAsync(id);
         await SyncAsync(id);
         Assert.Single(_telegram.CopiedAt);
+        Assert.Equal("b.ipa", Assert.Single(_telegram.Kept.Values).Name);
 
         options.MaxReadsPerDay = 1;
         _telegram.Asked.Clear();

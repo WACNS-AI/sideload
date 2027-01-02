@@ -30,6 +30,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     private const int PagesPerScan = 20;
     private const int ReadsPerRun = 100;
     private static readonly TimeSpan Budget = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan CopyReserve = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan ReadLimit = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan RecheckEvery = TimeSpan.FromHours(1);
 
@@ -84,17 +85,20 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
                 {
                     await DeleteAsync(lease, gone, ct);
                     var known = new Dictionary<long, TelegramChannelInfo>();
+                    // Discovery and metadata reads must hand over to copying even when there is a large backlog.
+                    var readBudget = pace.MayCopy(options.CurrentValue) && channels.Any(c => c.MayCopy)
+                        ? Budget - CopyReserve : Budget;
                     foreach (var channel in due.OrderBy(c => c.TriedAt ?? DateTime.MinValue))
                     {
-                        if (watch.Elapsed > Budget || !pace.MayRead(options.CurrentValue, newPosts: true)) break;
-                        await ScanAsync(lease.Reader, channel, known, changed, watch, ct);
+                        if (watch.Elapsed >= readBudget || !pace.MayRead(options.CurrentValue, newPosts: true)) break;
+                        await ScanAsync(lease.Reader, channel, known, changed, watch, readBudget, ct);
                     }
 
                     // A channel that just failed is left alone until its next look.
                     channels = await store.ChannelsAsync(ct);
                     foreach (var file in await ToReadAsync(channels, ct))
                     {
-                        if (watch.Elapsed > Budget) break;
+                        if (watch.Elapsed >= readBudget) break;
                         if (file.LinkUrl is null && !pace.MayRead(options.CurrentValue)) continue;
                         await ReadAsync(lease.Reader, channels.First(c => c.SourceId == file.SourceId), file, known, changed, ct);
                     }
@@ -171,7 +175,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
         return known[channel.SourceId] = info;
     }
 
-    private async Task ScanAsync(ITelegramReader reader, TelegramChannelRow channel, Dictionary<long, TelegramChannelInfo> known, HashSet<long> changed, Stopwatch watch, CancellationToken ct)
+    private async Task ScanAsync(ITelegramReader reader, TelegramChannelRow channel, Dictionary<long, TelegramChannelInfo> known, HashSet<long> changed, Stopwatch watch, TimeSpan readBudget, CancellationToken ct)
     {
         await SaveChannelAsync("INSERT INTO TelegramChannels (SourceId, TriedAt) VALUES (@SourceId, @now) ON DUPLICATE KEY UPDATE TriedAt = @now",
             new { channel.SourceId, now = Now() }, ct);
@@ -202,14 +206,14 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
                     }
 
                     await KeepPlaceAsync();
-                    if (watch.Elapsed > Budget || !pace.MayRead(options.CurrentValue, newPosts: true)) break;
+                    if (watch.Elapsed >= readBudget || !pace.MayRead(options.CurrentValue, newPosts: true)) break;
                 }
 
-                more &= pace.MayRead(options.CurrentValue, newPosts: true);
+                more &= watch.Elapsed < readBudget && pace.MayRead(options.CurrentValue, newPosts: true);
             }
 
             await KeepPlaceAsync();
-            for (var i = 0; i < PagesPerScan && !channel.Complete && watch.Elapsed <= Budget && pace.MayRead(options.CurrentValue); i++)
+            for (var i = 0; i < PagesPerScan && !channel.Complete && watch.Elapsed < readBudget && pace.MayRead(options.CurrentValue); i++)
             {
                 var page = await PacedAsync(reader, () => reader.HistoryAsync(info, channel.OldestId, 0, ct), ct);
                 foreach (var post in page) any |= await SavePostAsync(channel.SourceId, post, recheck: false, ct);
@@ -221,7 +225,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
             // The posts not read yet come first. What the first look found needs no second look yet.
             if (channel.Complete && channel.ScannedAt is null) await RecheckedAsync(channel.SourceId, ct);
             else if (channel.Complete && (channel.RecheckedId > 0 || channel.RecheckedAt is null || Now() - channel.RecheckedAt >= RecheckEvery))
-                any |= await RecheckAsync(reader, info, channel, changed, watch, ct);
+                any |= await RecheckAsync(reader, info, channel, changed, watch, readBudget, ct);
 
             if (any) changed.Add(channel.SourceId);
 
@@ -263,14 +267,14 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
     /// <summary>Posts can be edited later, and Telegram does not tell, so everything known is looked up again. A file the publisher replaced
     /// goes; one whose post was deleted stays when Sideload has a copy or it is hosted elsewhere. One look does a part of a big channel,
     /// and the next one goes on from there, so that this holds up neither the other channels nor the files.</summary>
-    private async Task<bool> RecheckAsync(ITelegramReader reader, TelegramChannelInfo info, TelegramChannelRow channel, HashSet<long> changed, Stopwatch watch, CancellationToken ct)
+    private async Task<bool> RecheckAsync(ITelegramReader reader, TelegramChannelInfo info, TelegramChannelRow channel, HashSet<long> changed, Stopwatch watch, TimeSpan readBudget, CancellationToken ct)
     {
         var any = false;
         var sourceId = channel.SourceId;
         var chunks = (await store.FilesAsync(sourceId, ct)).Where(f => f.RemovedAt is null && f.MessageId > channel.RecheckedId).Select(f => f.MessageId).Distinct().Order().Chunk(100).ToList();
         for (var i = 0; i < chunks.Count; i++)
         {
-            if (i == PagesPerScan || watch.Elapsed > Budget || !pace.MayRead(options.CurrentValue)) return any;
+            if (i == PagesPerScan || watch.Elapsed >= readBudget || !pace.MayRead(options.CurrentValue)) return any;
             var chunk = chunks[i];
             var posts = (await PacedAsync(reader, () => reader.PostsAsync(info, chunk, ct), ct)).ToDictionary(p => p.Id);
             foreach (var id in chunk)
@@ -474,7 +478,7 @@ public sealed partial class TelegramSyncService(Db db, TelegramStore store, Tele
             copies.Add(new Copy(f, true));
         }
 
-        return copies.OrderBy(c => c.ToCloud).ToList();
+        return copies.OrderBy(c => c.ToCloud).ThenByDescending(c => c.File.PostedAt).ThenByDescending(c => c.File.Id).ToList();
     }
 
     private async Task CopyAsync(TelegramConnection.Lease lease, Dictionary<long, TelegramChannelInfo> known, HashSet<long> changed, Stopwatch watch, CancellationToken ct)
