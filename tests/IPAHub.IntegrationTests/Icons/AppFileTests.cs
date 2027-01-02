@@ -345,9 +345,6 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
     [MySqlFact]
     public async Task Apple_TV_builds_are_held_and_the_iphone_build_of_the_same_app_is_listed()
     {
-        static byte[] Built(string bundle, string name, string platform) => IconFixtures.Ipa([("Payload/A.app/Info.plist", IconFixtures.XmlInfo(
-            $"<key>CFBundleIdentifier</key><string>{bundle}</string><key>CFBundleDisplayName</key><string>{name}</string>"
-            + $"<key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleSupportedPlatforms</key><array><string>{platform}</string></array>"))]);
         var id = await AddSource("/latest", _vendor + ".my_app", "App", "Old-name.ipa");
         Serve("/latest", Release("v1", ("A-tv.ipa", Built(_vendor + ".my_app", "App", "AppleTVOS")), ("B-ios.ipa", Built(_vendor + ".my_app", "App", "iPhoneOS")),
             ("C-tv.ipa", Built(_vendor + ".tv", "App TV", "AppleTVOS"))));
@@ -415,5 +412,22 @@ public sealed class AppFileTests(MySqlFixture db) : IClassFixture<MySqlFixture>,
         _web.Pages.Remove(Url("v1", "Fine.ipa"), out _);
         await Fetch(id);
         Assert.Equal(["Fine v1 Fine.ipa", "My App v1 App.ipa"], await Listed(id));
+    }
+
+    private static byte[] Built(string bundle, string name, string platform) => IconFixtures.Ipa([("Payload/A.app/Info.plist", IconFixtures.XmlInfo(
+        $"<key>CFBundleIdentifier</key><string>{bundle}</string><key>CFBundleDisplayName</key><string>{name}</string>"
+        + $"<key>CFBundleShortVersionString</key><string>1.0</string><key>CFBundleSupportedPlatforms</key><array><string>{platform}</string></array>"))]);
+
+    [MySqlFact]
+    public async Task An_Apple_TV_build_gives_way_at_once_when_the_iphone_build_is_there()
+    {
+        var id = await AddSource("/latest", _vendor + ".app", "App", "App-tv.ipa");
+        Serve("/latest", Release("v1", ("App-tv.ipa", Built(_vendor + ".app", "App", "AppleTVOS"))));
+        await Fetch(id);
+        Assert.Equal(["App-tv.ipa"], await Links(id));
+
+        Serve("/latest", Release("v1", ("App-tv.ipa", Built(_vendor + ".app", "App", "AppleTVOS")), ("App-ios.ipa", Built(_vendor + ".app", "App", "iPhoneOS"))));
+        await Fetch(id);
+        Assert.Equal(["App-ios.ipa"], await Links(id));
     }
 }

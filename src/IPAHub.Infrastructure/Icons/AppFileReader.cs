@@ -226,7 +226,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         now = clock.GetUtcNow().UtcDateTime,
     }, cancellationToken: ct));
 
-    /// <summary>A listed file that is now held or turned down is withdrawn at once. Just leaving it out would keep it public for the
+    /// <summary>A listed file that is now held or turned down, or an Apple TV build that gives way to the iPhone build, is withdrawn at once. Just leaving it out would keep it public for the
     /// days a removed listing stays. Before the new states are recorded, so a stop in between repeats it.</summary>
     private async Task WithdrawAsync(long sourceId, IReadOnlyList<SortedFile> sorted, Dictionary<string, Row> rows, Dictionary<string, AppVerdict> verdicts,
         CancellationToken ct)
@@ -234,7 +234,7 @@ public sealed class AppFileReader(Db db, ISafeFetcher fetcher, AppIconFiles icon
         static bool Held(AppFileState? state) => state is AppFileState.Quarantined or AppFileState.Rejected;
         var now = sorted.ToDictionary(s => s.File.Key, s => s.State, StringComparer.Ordinal);
         var urls = rows.Values.Where(r => r.State == nameof(AppFileState.Listed)
-                && (now.TryGetValue(r.FileKey, out var state) ? Held(state) : r.AppKey is not null && Held(verdicts.GetValueOrDefault(r.AppKey)?.Verdict)))
+                && (now.TryGetValue(r.FileKey, out var state) ? Held(state) || (state == AppFileState.SameApp && AppDoubts.IsOtherDevice(r.Doubt)) : r.AppKey is not null && Held(verdicts.GetValueOrDefault(r.AppKey)?.Verdict)))
             .Select(r => r.Url).ToList();
         if (urls.Count > 0)
             await db.InTransactionAsync(async (c, tx) => await WithdrawAsync(c, tx, sourceId, urls, clock.GetUtcNow().UtcDateTime, ct), ct);

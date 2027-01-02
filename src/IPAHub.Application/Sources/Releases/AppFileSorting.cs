@@ -41,7 +41,8 @@ public static partial class AppFileSorting
         var usable = new List<(AppFile File, string Id, string? Name)>();
         foreach (var release in files.GroupBy(f => f.Release))
         {
-            var ownOpened = release.Any(f => facts(f).BundleId is { } id && Same(id, own.BundleId));
+            // A build for another device says nothing about the unopened iPhone build beside it.
+            var ownOpened = release.Any(f => facts(f).BundleId is { } id && Same(id, own.BundleId) && !AppDoubts.IsOtherDevice(facts(f).Doubt));
             foreach (var f in release)
             {
                 var known = facts(f);
@@ -74,10 +75,14 @@ public static partial class AppFileSorting
         var picks = new List<(AppFile File, string Id, string? Name)>();
         foreach (var group in usable.GroupBy(u => (u.File.Release, u.Id)))
         {
-            var ranked = group.OrderByDescending(u => u.File.NameMatches)
+            // A build for another device gives way to any that runs on an iPhone or iPad, whatever the names say.
+            var iphone = group.Where(u => !AppDoubts.IsOtherDevice(facts(u.File).Doubt)).ToList();
+            var builds = iphone.Count > 0 ? iphone : group.ToList();
+            var ranked = builds.OrderByDescending(u => u.File.NameMatches)
                 .ThenByDescending(u => facts(u.File).Doubt is null)
                 .ThenByDescending(u => u.Id == ownId && Key(u.Name) == Key(own.Name))
                 .ThenByDescending(u => u.Id == ownId ? Closeness(u.File.Name, pattern) : 0).ToList();
+            foreach (var other in group.Except(builds)) Put(other.File, AppFileState.SameApp, $"A build for another device of the app in {ranked[0].File.Name}.");
             foreach (var edition in ranked.GroupBy(u => Key(u.Name)))
             {
                 picks.Add(edition.First());

@@ -55,6 +55,11 @@ public static partial class AppDoubts
 
     private static string FileName(string entry) => entry[(entry.LastIndexOf('/') + 1)..] is var n && n.Length > 100 ? n[..100] : n;
 
+    private const string OtherDevice = "The app is made for ";
+
+    /// <summary>Whether a doubt is that of <see cref="InPlatforms"/>: the file does not run on an iPhone or iPad.</summary>
+    public static bool IsOtherDevice(string? doubt) => doubt?.StartsWith(OtherDevice, StringComparison.Ordinal) == true;
+
     /// <summary>Why an app cannot run on an iPhone or iPad, by the platforms its Info.plist states (none stated: not known), or null.</summary>
     public static string? InPlatforms(IEnumerable<string>? platforms)
     {
@@ -69,7 +74,7 @@ public static partial class AppDoubts
             "iphonesimulator" => "the iPhone simulator",
             _ => "another device",
         };
-        return $"The app is made for {made}, not for an iPhone or iPad.";
+        return $"{OtherDevice}{made}, not for an iPhone or iPad.";
     }
 
     /// <summary>Why an app's name suggests a copy or a modified app, or null.</summary>
